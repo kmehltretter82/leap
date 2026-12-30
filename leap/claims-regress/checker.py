@@ -31,11 +31,11 @@ for name, text in {
     lean(f'{name}.lean', '-o', f'{name}.olean')
 (out / 'leanchecker').symlink_to(leap)
 
-ITSELF, UNSEEN = "Itself: while replaying declaration 'double_even':\nunknown constant double_even\n", "Using: while replaying declaration 'double_even':\nunknown constant 'lemma'"
+ITSELF, UNSEEN = "Itself: while replaying declaration 'double_even':\nunknown constant 'double_even'\n", "Using: while replaying declaration 'double_even':\nunknown constant 'lemma'"
 AXIOM = 'the vlean certificate of `stated` is refused: its statement rests on the axiom `U`'
 OTHER_CLAIM = 'is refused: no opening of the claim has the address'
-# `--fresh` first checks all modules in one environment, which refuses two declarations of a name that are not theorems.
-CONFLICT = 'error: fresh replay encountered conflicting non-theorem declarations across modules'
+def again(name, module): return f"environment already contains '{name}' (in module '{module}')"
+def over(name, first, second): return f"environment already contains '{name}' (already declared in module '{first}', redeclared in module '{second}')"
 # The default mode trusts the proofs of imports, which it omits, and finds no certificate in one of those. It reads both proofs of a
 # theorem that it needs and two imports have.
 TRUSTED = object()
@@ -55,11 +55,11 @@ CASES = {
     'below a proof by a lemma of the claim': ([['Cert', 'ByLemma'], ['ByLemma', 'Cert']], twice('double_even', 'ByLemma', 'double_even', 'Cert', 'ByLemma')),
     'beside a proof by a lemma of another proof': ([['ByOther', 'Cert'], ['Cert', 'ByOther']], twice('double_even', 'ByOther', 'double_even', 'Valid', 'ByOther')),
     'an axiom in its statement': ([['Stated']], AXIOM),
-    'an axiom in its statement that another module proves': ([['Stated', 'Proves'], ['Proves', 'Stated']], (CONFLICT, AXIOM)),
-    'an axiom in its statement that is a theorem of another import': ([['StatedOverBoth']], (CONFLICT, OTHER_CLAIM)),
+    'an axiom in its statement that another module proves': ([['Stated', 'Proves'], ['Proves', 'Stated']], AXIOM),
+    'an axiom in its statement that is a theorem of another import': ([['StatedOverBoth']], OTHER_CLAIM),
     # In one module, without imports.
     'alone': ([['Flat']], None),
-    'a recursor that is an unsafe axiom': ([['FlatUnsafeRec']], ('No such recursor Nat.rec', "unknown constant 'Nat.rec'")),
+    'a recursor that is an unsafe axiom': ([['FlatUnsafeRec']], "unknown constant 'Nat.rec'"),
     'a quotient without its induction': ([['FlatNoInd']], "without the 'Quot.ind' that belongs to it"),
     'a quotient with an unsafe constructor': ([['FlatUnsafeMk']], "'Quot.mk'"),
     'a quotient without its constructor': ([['FlatNoMk']], "'Quot.mk'"),
@@ -67,30 +67,30 @@ CASES = {
     'the same recursor twice': ([['FlatTwoRec']], "FlatTwoRec declares 'True.rec' twice"),
     'the same constant of the quotient twice': ([['FlatTwoInd']], "FlatTwoInd declares 'Quot.ind' twice"),
     'an axiom in place of a constructor of lists': ([['FlatOwnNil']], None),
-    'that axiom twice': ([['FlatOwnNilTwice']], (CONFLICT, 'FlatOwnNilTwice declares a name twice')),
-    'that axiom twice in an import': ([['OverSupport']], (CONFLICT, 'SupportNilTwice declares a name twice')),
+    'that axiom twice': ([['FlatOwnNilTwice']], again('List.nil', 'FlatOwnNilTwice')),
+    'that axiom twice in an import': ([['OverSupport']], again('List.nil', 'SupportNilTwice')),
     'a definition in place of a constructor of lists': ([['FlatNilByTheorem']], None),
-    'that definition by an axiom that is a theorem too': ([['FlatNilByAxiomFirst']], (CONFLICT, 'FlatNilByAxiomFirst declares a name twice')),
-    'that definition by a theorem that is an axiom too': ([['FlatNilByTheoremFirst']], (CONFLICT, 'FlatNilByTheoremFirst declares a name twice')),
-    'another such axiom twice': ([['FlatOwnConsTwice']], (CONFLICT, 'FlatOwnConsTwice declares a name twice')),
-    'a definition twice that only the kernel looks up': ([['FlatTwoEager']], (CONFLICT, 'FlatTwoEager declares a name twice')),
+    'that definition by an axiom that is a theorem too': ([['FlatNilByAxiomFirst']], again('ReviewU', 'FlatNilByAxiomFirst')),
+    'that definition by a theorem that is an axiom too': ([['FlatNilByTheoremFirst']], again('ReviewU', 'FlatNilByTheoremFirst')),
+    'another such axiom twice': ([['FlatOwnConsTwice']], again('List.cons', 'FlatOwnConsTwice')),
+    'a definition twice that only the kernel looks up': ([['FlatTwoEager']], again('eagerReduce', 'FlatTwoEager')),
     'a recursor of another type': ([['FlatOtherRec']], 'Invalid recursor Nat.rec'),
     'a nested type, which the claim says nothing of': ([['Nested']], 'the vlean certificate of `nested` is refused'),
-    'a nested type without a recursor of its own': ([['NestedNoRec']], (OTHER_CLAIM, "unknown constant 'Nest.rec_1'")),
-    'a recursor that another module declares': ([['BesideRec']], (CONFLICT, 'Nat.rec')),
+    'a nested type without a recursor of its own': ([['NestedNoRec']], "unknown constant 'Nest.rec_1'"),
+    'a recursor that another module declares': ([['BesideRec']], over('Nat.rec', 'Init.Prelude', 'SecondRec')),
     # `Other` has the axiom that `Lone` proves below its import. That is refused over the module's own imports, whatever the claim.
-    'an ordinary theorem that an import has as an axiom': ([['Cert', 'Lone'], ['Lone', 'Cert']], (CONFLICT, "environment already contains 'T'")),
+    'an ordinary theorem that an import has as an axiom': ([['Cert', 'Lone'], ['Lone', 'Cert']], over('T', 'Other', 'Lone')),
     'a type that two modules have between them': ([['OverBlock']], "missing constructor 'Block.mk'"),
 }
 # Without claims, as leap is without them, also where `VLean` is imported.
 PLAIN = {
     'two proofs': ([['Valid', 'Again'], ['Again', 'Valid'], ['VLean.Core', 'Valid', 'Again']], None),
-    'a proof by itself beside another': ([['Valid', 'Itself'], ['Itself', 'Valid']], 'unknown constant double_even'),
+    'a proof by itself beside another': ([['Valid', 'Itself'], ['Itself', 'Valid']], "unknown constant 'double_even'"),
     'alone, by a proof': ([['Plain']], None),
     # Theorems about the axiom behind claims are no certificates.
     'theorems about the axiom': ([['Ordinary']], None),
-    'one that an import has as an axiom, for itself': ([['Third']], CONFLICT),
-    'an ordinary theorem that an import has as an axiom, without a claim': ([['Lone']], CONFLICT),
+    'one that an import has as an axiom, for itself': ([['Third']], over('T', 'First', 'Third')),
+    'an ordinary theorem that an import has as an axiom, without a claim': ([['Lone']], over('T', 'Other', 'Lone')),
 }
 
 
