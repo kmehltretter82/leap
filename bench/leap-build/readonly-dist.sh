@@ -71,9 +71,10 @@ HOME="$work/bundle-home" LEAP_TOOLCHAIN="$dist/toolchain" \
   || { cat "$work/bundle.log" >&2; echo "readonly-dist: bundle-programs failed" >&2; exit 1; }
 rm -f "$dist/toolchain/.readers.lock" "$dist/toolchain/.update.lock"
 
-# Verify bundle-programs populated programs/native-slots/ and wrote no sidecars into bin/native/.
+# Verify bundle-programs populated programs/native-slots/, programs/exe-world-base.bin, and wrote no sidecars into bin/native/.
 bundled_slots=$(find "$dist/programs/native-slots" -name '*.slots-*' 2> /dev/null | wc -l)
 [ "$bundled_slots" -gt 0 ] || { echo "readonly-dist: bundle-programs produced no programs/native-slots/*.slots-*" >&2; exit 1; }
+[ "$(uname -s)" != Linux ] || [ -s "$dist/programs/exe-world-base.bin" ] || { echo "readonly-dist: bundle-programs produced no programs/exe-world-base.bin" >&2; exit 1; }
 stray_slots=$(find "$dist/bin/native" -name '*.slots-*' 2> /dev/null | wc -l)
 [ "$stray_slots" -eq 0 ] || { echo "readonly-dist: bundle-programs left $stray_slots sidecars in bin/native" >&2; exit 1; }
 
