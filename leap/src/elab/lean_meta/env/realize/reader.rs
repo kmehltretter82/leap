@@ -745,6 +745,7 @@ impl Reader<'_> {
             Retired { record, epoch, bound_to_layer }).collect();
         self.rt.host.exts.retired_revision = side.records_revision;
         self.rt.host.exts.retired_views.clear();
+        self.rt.host.exts.discards += 1;
         self.rt.host.exts.discarded = side.discarded.into_iter().map(|(name, versions)| (
             name,
             versions.into_iter().map(|(epoch, forms)| (

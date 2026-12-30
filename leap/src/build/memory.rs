@@ -186,20 +186,35 @@ fn capture(_root: u32, _file_pss: &mut FilePss, _module: bool) -> (Memory, TreeR
 /// physical memory).
 #[cfg(target_os = "macos")]
 fn capture(root: u32, _file_pss: &mut FilePss, _module: bool) -> (Memory, TreeRss, Vec<Process>) {
+    use leap_sys::memory::{child_pids, process_memory, process_name, worker_role};
+    capture_macos(root, child_pids, process_memory, process_name, worker_role)
+}
+
+#[cfg(target_os = "macos")]
+fn capture_macos(
+    root: u32,
+    child_pids: impl Fn(u32) -> io::Result<Vec<u32>>,
+    process_memory: impl Fn(u32) -> io::Result<leap_sys::memory::ProcessMemory>,
+    process_name: impl Fn(u32) -> Option<String>,
+    worker_role: impl Fn(u32) -> Option<&'static str>,
+) -> (Memory, TreeRss, Vec<Process>) {
     let mut seen = BTreeSet::from([root]);
     let mut todo = vec![root];
     let mut processes = Vec::new();
     while let Some(pid) = todo.pop() {
-        if let Ok(children) = leap_sys::memory::child_pids(pid) {
+        if let Ok(children) = child_pids(pid) {
             for child in children {
                 if seen.insert(child) {
                     todo.push(child);
                 }
             }
         }
-        match leap_sys::memory::process_memory(pid) {
+        match process_memory(pid) {
             Ok(mem) => {
-                let name = leap_sys::memory::process_name(pid).unwrap_or_else(|| format!("pid-{pid}"));
+                let mut name = process_name(pid).unwrap_or_else(|| format!("pid-{pid}"));
+                if name == "leap-elab" && let Some(role) = worker_role(pid) {
+                    name = role.into();
+                }
                 processes.push(Process {
                     pid,
                     name,
@@ -586,6 +601,45 @@ mod tests {
         let grown = WRITTEN as u64 * 9 / 10;
         assert!(between >= before + grown, "{before} {between}");
         assert!(after >= before + grown, "{before} {after}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_worker_roles_label_root_and_descendants() {
+        let children = |pid| Ok(if pid == 1 { (2..=9).collect() } else { Vec::new() });
+        let memory = |pid| match pid {
+            8 => Err(io::Error::from_raw_os_error(libc::ESRCH)),
+            9 => Err(io::Error::from_raw_os_error(libc::ENOENT)),
+            _ => Ok(leap_sys::memory::ProcessMemory { rss: u64::from(pid) * 10, phys_footprint: u64::from(pid) }),
+        };
+        let name = |pid| match pid {
+            6 => Some("cc".into()),
+            7 => None,
+            _ => Some("leap-elab".into()),
+        };
+        let role = |pid| match pid {
+            1 | 2 => Some("build-worker"),
+            3 => Some("kernel-worker"),
+            4 => Some("native-env"),
+            5 => None, // Exited after the memory and short name were read.
+            _ => panic!("unexpected argument lookup for pid {pid}"),
+        };
+        let sample = |role: fn(u32) -> Option<&'static str>| {
+            let (memory, tree, processes) = capture_macos(1, children, memory, name, role);
+            assert_eq!((tree.rss, tree.workers_rss), (Some(10), Some(270)));
+            assert_eq!((memory.private, memory.workers_private), (Some(1), Some(27)));
+            serde_json::to_value(processes).unwrap()
+        };
+        let mut expected = sample(|_| None);
+        let rows = expected.as_array_mut().unwrap();
+        assert_eq!(rows.len(), 7);
+        for row in rows {
+            if let Some(pid @ 1..=4) = row["pid"].as_u64() {
+                assert_eq!(row["name"], "leap-elab");
+                row["name"] = role(pid as u32).unwrap().into();
+            }
+        }
+        assert_eq!(sample(role), expected);
     }
 
     #[cfg(target_os = "macos")]

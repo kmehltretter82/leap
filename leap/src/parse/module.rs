@@ -372,6 +372,7 @@ impl Frontend {
         match e {
             Entry::Parser { decl, .. } => {
                 let (_, p) = ps.parser_of_decl(src, &cats, *decl)?;
+                super::parsers::complete_info(&mut ps.g, src, p)?;
                 let info = ps.g.info(p);
                 entries.extend(info.tokens.iter().map(|t| (Entry::Token(t.clone()), kind)));
                 entries.extend(super::kind_set::order(src.names(), &info.kinds).into_iter().map(|k| (Entry::Kind(k), Kind::Global)));

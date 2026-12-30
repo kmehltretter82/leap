@@ -26,17 +26,17 @@ use crate::syntax::Syntax;
 
 pub type R<T> = Result<T, Error>;
 
-/// A syntax command's error: its message and the syntax it is at (`throwErrorAt`, or the innermost `withRef`), the
+/// A syntax command's exception and the syntax an error is at (`throwErrorAt`, or the innermost `withRef`), the
 /// command's when none.
 #[derive(Debug)]
 pub struct Error {
-    pub message: crate::meta::ErrMsg,
+    pub ex: crate::meta::Ex,
     pub at: Option<Syntax>,
 }
 
 impl Error {
     pub fn at(stx: &Stx, message: impl Into<String>) -> Error {
-        Error { message: message.into().into(), at: None }.or_at(stx)
+        Error::from(message.into()).or_at(stx)
     }
     /// `withRef stx`: `stx` as the error's syntax unless it has a positioned one.
     pub fn or_at(mut self, stx: &Stx) -> Error {
@@ -49,38 +49,31 @@ impl Error {
 
 impl From<String> for Error {
     fn from(message: String) -> Error {
-        Error { message: message.into(), at: None }
+        Error { ex: crate::meta::Ex::error(message), at: None }
     }
 }
 
-/// An elaborator error: its text, at its reference.
+/// An elaborator's exception, an error at its reference.
 impl From<crate::meta::Ex> for Error {
-    fn from(e: crate::meta::Ex) -> Error {
-        match e.report_message() {
-            Ok(m) => Error { at: m.reference().cloned(), message: m },
-            Err(e) => Error { message: format!("{e:?}").into(), at: None },
-        }
+    fn from(ex: crate::meta::Ex) -> Error {
+        Error { at: ex.error_msg().and_then(|m| m.reference()).cloned(), ex }
     }
 }
 
 impl From<&str> for Error {
     fn from(message: &str) -> Error {
-        Error { message: message.into(), at: None }
+        Error::from(message.to_owned())
     }
-}
-
-struct KernelRecovery {
-    axiom: Const,
-    preliminary: Option<super::lean_meta::PreliminaryConstant>,
 }
 
 /// The constants and publication actions of a generated `meta def`.
 pub struct Definition {
     consts: Vec<(Const, Exported)>,
-    kernel_replacements: Vec<KernelRecovery>,
+    /// What the kernel refuses of `consts`, whose terms are closed (`prepare_publication`).
+    refusals: Vec<(Name, super::command::LocalRefusal)>,
     check_limits: rustc_hash::FxHashMap<Name, crate::kernel::worker::CheckLimit>,
     groups: Vec<super::decl::PreDefGroup>,
-    /// Whether an error left a `sorry` in the value: Lean doesn't compile it, and its attributes fail.
+    /// Whether an error left a `sorry` in the value, or metavariables: Lean doesn't compile it, and its attributes fail.
     has_error: bool,
 }
 
@@ -156,7 +149,7 @@ pub trait Host {
     /// Run `f`, in which a ` ``(…) ` can name section variables (`quotPrecheck.allowSectionVars`).
     fn with_section_variables_in_quotations<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T;
     /// `Term.expandCDot? e info`: `e`'s `·`s of the hygiene info `info` as a function, `None` when it has none.
-    fn expand_cdot(&mut self, e: &Stx, info: Option<Name>) -> R<Option<Stx>>;
+    fn expand_cdot(&mut self, reference: &Stx, e: &Stx, info: Option<Name>) -> R<Option<Stx>>;
     /// `checkDeprecatedCore c` at `stx`: the warning when the constant `c` is deprecated.
     fn check_deprecated_const(&mut self, stx: &Stx, c: Name) -> R<()>;
     /// Run `f` with deprecation checks suppressed when `deprecated` is true (`withoutCheckDeprecated`).
@@ -176,7 +169,8 @@ pub trait Host {
 pub struct Out {
     /// Constants with the exported forms captured where each declaration was elaborated.
     pub consts: Vec<(Const, Exported)>,
-    kernel_replacements: Vec<KernelRecovery>,
+    /// What the kernel refuses of `consts`, whose terms are closed (`prepare_publication`).
+    refusals: Vec<(Name, super::command::LocalRefusal)>,
     check_limits: rustc_hash::FxHashMap<Name, crate::kernel::worker::CheckLimit>,
     groups: Vec<super::decl::PreDefGroup>,
     pub parser: Vec<(Entry, Kind)>,

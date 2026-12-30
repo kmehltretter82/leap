@@ -12,7 +12,7 @@ Where the Lean text here and the Lean files differ, the Lean files stand.
 
 ### 1.1 What the reader is given
 
-**The calls.** `Call` and `CallReturn` in `Statement/KernelAPI.lean` specify the session calls and their results. They cover input creation, the four builders for names, universe levels and term nodes, declaration, flush, checkpoint, commit and rollback, the three queries, inspections, the two naming calls and the two memory calls.
+**The calls.** `Call` and `CallReturn` in `Statement/KernelAPI.lean` specify the session calls and their results. They cover input creation, the five builders for names, universe levels and term nodes, declaration, flush, checkpoint, commit and rollback, the three queries, inspections, the two naming calls and the two memory calls.
 
 **A transcript** lists the calls that returned normally, in return order, with their results.
 
@@ -77,7 +77,7 @@ structure ValidHandleInterp (tr : Transcript) (ms : Nat → InputId → HandleIn
     ((ms i iid).readDecl raw).isSome
 ```
 
-`BuilderAgrees m ev m'` is, for `mkStrName prefix s` returning `n`: `∃ p, m.name prefix = some p ∧ m'.name n = some (.str p s)` (never satisfied vacuously by `none = none`); likewise a numeric component; for `level u` returning `l`: each child handle reads in `m` and `m'.level l = some …` is the resulting level tree; for `node x` returning `e`: each child handle reads in `m` and `m'.term e = some …` is the resulting term tree.
+`BuilderAgrees m ev m'` is, for `mkStrName prefix s` returning `n`: `∃ p, m.name prefix = some p ∧ m'.name n = some (.str p s)` (never satisfied vacuously by `none = none`); likewise a numeric component; for `level u` returning `l`: each child handle reads in `m` and `m'.level l = some …` is the resulting level tree; for either `node x` or `appendNode x` returning `e`: each child handle reads in `m` and `m'.term e = some …` is the resulting term tree. A transcript may contain both builders. Neither promises a fresh handle or reuse of a previous one.
 
 `InspectionAgrees` is the same existential equations read from the return of `nameKey`, `getLevel` and `getNode`. `≤` is extension of the three maps.
 
@@ -452,7 +452,7 @@ namespace Leap.Statement
 /-- The input targeted by a call (`none` for `newInput`, whose created `InputId` is its return). -/
 def Call.targetInput : Call → Option InputId
   | .newInput _ => none
-  | .mkStrName iid _ _ | .mkNumName iid _ _ | .level iid _ | .node iid _
+  | .mkStrName iid _ _ | .mkNumName iid _ _ | .level iid _ | .node iid _ | .appendNode iid _
   | .declare iid _ | .flush iid
   | .checkpoint iid | .commitCheckpoint iid _ | .rollbackCheckpoint iid _
   | .whnfUnder iid _ _ _ | .inferUnder iid _ _ _ | .defEqUnder iid _ _ _ _

@@ -562,6 +562,16 @@ pub(super) fn current_snapshot_tasks<C: Core>(rt: &mut Rt<MetaHost<C>>) -> Runti
     Ok(Obj::array_of(std::iter::empty()))
 }
 
+/// The unreported messages of `task`, a `SnapshotTask SnapshotTree`, and of the tasks below it, as far as these are done.
+fn finished_messages(task: Ref<'_>, found: &mut Vec<Obj<LeanMsg>>) {
+    // One that failed says so when it is reported.
+    let Ok(Some(tree)) = lean_rt::tasks::try_result(task.field(3)) else { return };
+    let (snapshot, children) = (tree.field(0), tree.field(1));
+    let log: Ref<'_, lean::MessageLog> = snapshot.field(1).field(0).downcast().expect("a snapshot's messages");
+    let Ok(_) = super::state::pa_map_ref(log.unreported(), &mut |m| -> Result<_, std::convert::Infallible> { found.push(m.to_owned()); Ok(m.to_owned()) });
+    for child in children.as_array().expect("a snapshot's children").iter() { finished_messages(child, found); }
+}
+
 pub(super) fn current<C: Core>(rt: &mut Rt<MetaHost<C>>) -> RuntimeResult<Obj<lean::MessageLog>> {
     if let Some(log) = &rt.elab().messages.lean { return Ok(log.0.clone()); }
     if let Some(caller) = rt.host.message_scope.clone() { return caller.get(rt); }
@@ -688,6 +698,29 @@ impl<C: Core> Elab<C> {
         })();
         drop(meta);
         reported.map_err(|Trap(t)| t)
+    }
+
+    /// Whether one of the snapshot tasks in `tasks` is done and has an error.
+    pub(in crate::elab) fn finished_task_failed(tasks: &LeanSnapshotTasks) -> bool {
+        let mut found = Vec::new();
+        tasks.0.borrow().iter().for_each(|task| finished_messages(task, &mut found));
+        found.iter().any(|m| m.borrow().severity() == 2)
+    }
+
+    /// Append the messages of those snapshot tasks in `tasks` that are done, in tree preorder, and wait for none.
+    pub(in crate::elab) fn append_finished_tasks(&mut self, tasks: &LeanSnapshotTasks) -> R<()> {
+        let mut found = Vec::new();
+        tasks.0.borrow().iter().for_each(|task| finished_messages(task, &mut found));
+        if found.is_empty() { return Ok(()); }
+        let mut meta = Meta::enter(self).expect("a snapshot task belongs to a live runtime");
+        let rt = &mut meta.rt;
+        let appended = (|| {
+            let mut log = current(rt)?;
+            for message in found { log = lean_rt::calls::message_log_add(rt, message, log)?; }
+            install(rt, log.borrow())
+        })();
+        drop(meta);
+        appended.map_err(|Trap(t)| crate::meta::Ex::error(t))
     }
 
     /// Whether the Lean meta runtime is loaded in this process.
@@ -1251,6 +1284,12 @@ pub(super) fn render_texts<C: Core>(rt: &mut Rt<MetaHost<C>>) {
     for m in unrendered {
         let lean = m.lean.as_ref().expect("a message without text is Lean's");
         let environment = lean.environment.take().expect("an unformatted message keeps its environment");
+        // Formatting can run code, so that each occurrence is formatted once.
+        let early = &mut rt.elab().rendered_early;
+        if let Some(at) = early.iter().position(|e| e.lean.as_ref().is_some_and(|e| e.message().same(lean.message()))) {
+            m.text.set(early.remove(at).text().to_owned()).expect("the message's text is unset");
+            continue;
+        }
         let text = environment.with(rt, |rt| lean_rt::calls::message_text(rt, lean.message.clone(), Erased));
         let text = match text {
             Ok(text) => text.borrow().as_str().to_owned(),

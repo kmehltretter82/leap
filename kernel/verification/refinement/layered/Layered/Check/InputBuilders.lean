@@ -728,62 +728,10 @@ theorem input_node_sound {inp inp' : parse.Input} {nd : expr_ast.Node} {idx : U3
     EnvOK inp'.t inp'.env ctx rows := by
   have htn : term.Terms.node inp.t nd = Result.ok (idx, inp'.t) ∧ inp' = { inp with t := inp'.t } := by
     unfold parse.Input.node at h
-    cases nd <;> simp only [bind_ok, lift] at h
-    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
-      cases Result.ok_injective hsv
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
-      cases Result.ok_injective hsv
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
-      cases Result.ok_injective hsv
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨_, -, h⟩ := bind_eq_ok h
-      obtain ⟨_, -, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, h⟩ := bind_eq_ok h
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
-      cases Result.ok_injective hsv
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
-      cases Result.ok_injective hsv
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
-      cases Result.ok_injective hsv
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
-      cases Result.ok_injective hsv
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨_, -, h⟩ := bind_eq_ok h
-      obtain ⟨_, -, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, h⟩ := bind_eq_ok h
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
-      cases Result.ok_injective hsv
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
-      cases Result.ok_injective hsv
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
+    obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨⟨_, _⟩, hn, h⟩ := bind_eq_ok h
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+    exact ⟨hn, rfl⟩
   obtain ⟨hn, hfr⟩ := htn
   obtain ⟨hok', hx, hu, -⟩ := terms_node_store_ok hok hn
   obtain ⟨-, -, -, hden⟩ := terms_node_ok hok.terms hraw hn
