@@ -6,6 +6,7 @@
 //! - `unfinished/HEAD-EXPORT`: the work of a run that did not finish, which goes on when the same is proved again on top of
 //!   the same proofs. Once there is a later proof, nobody can use it.
 use super::graph::Found;
+use super::machine::Machine;
 use super::source::{Selection, of_vlean};
 use super::{Refusal, Workspace, at, count, refuse, write_atomic};
 use crate::elab::decl_places::{Component, FullName};
@@ -45,17 +46,7 @@ impl Tools {
         let mut vlean = Command::new(&self.vlean);
         vlean.arg("--json").args(args).env("XDG_CACHE_HOME", self.dir.join("cache")).stdin(Stdio::null()).stdout(create(&out)?).stderr(create(log)?);
         super::super::prepare_managed_child(&mut vlean);
-        let mut child = vlean.spawn().map_err(at(&self.vlean))?;
-        let mut guard = super::super::ActiveChildGuard::arm(child.id());
-        let (since, mut told) = (Instant::now(), 0);
-        let status = loop {
-            super::super::check_received_signal();
-            if let Some(status) = child.try_wait().map_err(at(&self.vlean))? { break status; }
-            std::thread::sleep(Duration::from_millis(20));
-            let minutes = since.elapsed().as_secs() / 60;
-            if minutes > told { told = minutes; eprintln!("Still {what}, for {}.", count(minutes as usize, "minute")); }
-        };
-        guard.disarm();
+        let status = watch(vlean.spawn().map_err(at(&self.vlean))?, what).map_err(at(&self.vlean))?;
         Ok((status.success(), std::fs::read_to_string(&out).map_err(at(&out))?))
     }
 
@@ -66,10 +57,25 @@ impl Tools {
     }
 }
 
+/// Wait for `child`, which is doing `what`, and end it with this command. It has been prepared for that.
+pub(super) fn watch(mut child: std::process::Child, what: &str) -> std::io::Result<std::process::ExitStatus> {
+    let mut guard = super::super::ActiveChildGuard::arm(child.id());
+    let (since, mut told) = (Instant::now(), 0);
+    let status = loop {
+        super::super::check_received_signal();
+        if let Some(status) = child.try_wait()? { break status; }
+        std::thread::sleep(Duration::from_millis(20));
+        let minutes = since.elapsed().as_secs() / 60;
+        if minutes > told { told = minutes; eprintln!("Still {what}, for {}.", count(minutes as usize, "minute")); }
+    };
+    guard.disarm();
+    Ok(status)
+}
+
 /// What vlean says when an export has another definition of something that vlean has built in. It does so before it proves anything.
 const OTHER_DEFINITION: &str = "reserved kernel name at another address";
 
-fn failure(what: &str, log: &Path) -> Refusal {
+pub(super) fn failure(what: &str, log: &Path) -> Refusal {
     let text = std::fs::read_to_string(log).unwrap_or_default();
     if text.contains(OTHER_DEFINITION) {
         return Refusal { code: "leanVersion", message: format!("vlean cannot prove this with Lean {}. The theorems, or their proofs, rest on a \
@@ -323,6 +329,9 @@ impl State {
         Ok(found)
     }
 
+    /// The root of the library.
+    pub fn library(&self) -> &str { &self.library }
+
     fn unfinished(&self) -> PathBuf { self.dir.join("unfinished") }
 
     /// Where the kernel export of a run goes.
@@ -561,27 +570,50 @@ impl Job<'_> {
         Ok(Plan { counts: super::Counts { library: plan.skipped.len() - earlier, earlier, new: plan.covered.len() }, from, has_claims })
     }
 
-    /// Prove what is new for the theorems `shown`. The proof of everything, which is kept.
-    pub fn prove(&self, plan: &Plan, shown: &[&str]) -> Result<PathBuf, Refusal> {
+    /// Prove what is new for the theorems `shown`, on `machine` if there is one. The proof of everything, which is kept.
+    pub fn prove(&self, plan: &Plan, shown: &[&str], machine: Option<&Machine>) -> Result<PathBuf, Refusal> {
         if plan.counts.new == 0 && !plan.has_claims { return Ok(plan.from.clone()); }
         self.tell_of_others();
         let list = self.dir.join(Self::FOR);
         write_atomic(&list, (shown.join("\n") + "\n").as_bytes()).map_err(at(&list))?;
         let all = self.dir.join("all.vlean");
         if plan.counts.new > 0 {
-            let (work, options, extension) = (self.dir.join("work"), self.options(), self.dir.join("new.vlean"));
-            let mut args = vec!["prove".as_ref(), self.export.as_os_str(), "--initial".as_ref(), plan.from.as_os_str(), "--work-dir".as_ref(), work.as_os_str(), "-o".as_ref(), extension.as_os_str()];
-            args.extend(options.iter().map(|o| o.as_os_str()));
-            self.tools.must("proving", &args, &self.log("prove"))?;
+            let options = self.options();
+            let extension = match machine {
+                Some(machine) => self.prove_on(machine, &plan.from)?,
+                None => {
+                    let (work, extension) = (self.dir.join("work"), self.dir.join("new.vlean"));
+                    let mut args = vec!["prove".as_ref(), self.export.as_os_str(), "--initial".as_ref(), plan.from.as_os_str(), "--work-dir".as_ref(), work.as_os_str(), "-o".as_ref(), extension.as_os_str()];
+                    args.extend(options.iter().map(|o| o.as_os_str()));
+                    self.tools.must("proving", &args, &self.log("prove"))?;
+                    extension
+                }
+            };
             let compose = self.dir.join("compose");
             let mut args = vec!["aggregate".as_ref(), plan.from.as_os_str(), extension.as_os_str(), "-o".as_ref(), all.as_os_str(), "--work-dir".as_ref(), compose.as_os_str()];
             args.extend(options.iter().map(|o| o.as_os_str()));
-            self.tools.must("putting the proofs together", &args, &self.log("aggregate"))?;
+            let done = self.tools.must("putting the proofs together", &args, &self.log("aggregate"));
+            // The proof can have taken long, so it stays when this fails for another reason.
+            done.map_err(|e| match machine {
+                Some(machine) => Refusal { message: format!("{}\nThe proof from {} is kept. {}", e.message, machine.host(), machine.again(&self.dir, &extension)), ..e },
+                None => e,
+            })?;
+            if let Some(machine) = machine { machine.forget(&self.dir); }
         }
         let mut last = None;
         if plan.has_claims { last = Some(self.state.add(&plan.from)?); }
         if plan.counts.new > 0 { last = Some(self.state.add(&all)?); }
         Ok(last.expect("claims or something new"))
+    }
+
+    /// Have `machine` prove what is new on top of `from`. The extension, which is here once all of it has arrived.
+    fn prove_on(&self, machine: &Machine, from: &Path) -> Result<PathBuf, Refusal> {
+        let extension = self.dir.join("gpu.vlean");
+        if extension.is_file() { return Ok(extension); }
+        let layers = self.state.layers.borrow();
+        let bases: Vec<&Path> = layers.iter().map(PathBuf::as_path).filter(|layer| *layer != from).collect();
+        machine.prove(&self.dir, self.export, Some(from).filter(|from| *from != self.tools.library), &bases, &extension)?;
+        Ok(extension)
     }
 
     /// Drop the work, once nobody needs it.
