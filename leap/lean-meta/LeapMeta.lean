@@ -3036,7 +3036,7 @@ def decodedExtensions : IO (Array Name) := do
       namespacesExt.name, Elab.Term.elabAsElim.ext.name, matchPatternAttr.ext.name, customEliminatorExt.ext.name,
       unificationHintExtension.ext.name, Elab.Term.elabWithoutExpectedTypeAttr.ext.name,
       Rfl.reflExt.ext.name, Monotonicity.monotoneExt.ext.name, congrExtension.ext.name, defaultInstanceExtension.name,
-      aliasExtension.name, Meta.recExt.name, Structural.eqnInfoExt.name, structuralRecArgPosExt.name, WF.eqnInfoExt.name,
+      aliasExtension.name, Meta.recExt.name, Structural.eqnInfoExt.name, WF.eqnInfoExt.name,
       PartialFixpoint.eqnInfoExt.name, declRangeExt.name, extraModUses.name, indirectModUseExt.name, Meta.coeDeclAttr.ext.name]
 
 /-! Records into entries: the extension entries a record of the build's own modules holds, for the meta layer's states
@@ -3216,11 +3216,6 @@ def extraModUsesOfDecl (env : Environment) (declName : Name) (isMeta isExporting
     out := out.push (env.header.modules[modIdx]!.module, isExporting, false)
   return out
 
-/-- The entries `registerEqnsInfo` makes of the structural recursion `n`: its equation info, and the position of its
-recursive argument, by which `whnfCore` tells whether an application of it unfolds. -/
-unsafe def structuralEntries (n : Name) (info : Structural.EqnInfo) : Array RecordEntry :=
-  #[recordEntry Structural.eqnInfoExt.name (n, info), recordEntry structuralRecArgPosExt.name (n, info.recArgPos)]
-
 /-- The structural predefinition, recursion argument and fixed parameters used by smart unfolding and equations. -/
 unsafe def structuralEqnEntries (n : Name) (levelParams : Array Name) (type value : Expr) (recArgPos : Nat)
     (declNames : Array Name) (numFixed : Nat) (perms : Array FixedParamPerm) (revDeps : Array (Array (Array Nat))) :
@@ -3231,7 +3226,7 @@ unsafe def structuralEqnEntries (n : Name) (levelParams : Array Name) (type valu
     type, value, recArgPos, declNames
     fixedParamPerms := { numFixed, perms, revDeps }
   }
-  return structuralEntries n info
+  return #[recordEntry Structural.eqnInfoExt.name (n, info)]
 
 /-- The well-founded recursion definition (`registerEqnsInfo`'s cleaned predefinition), its clique, non-recursive
 definition, argument packer and fixed parameters, used by equations and functional induction. -/
@@ -3478,8 +3473,7 @@ def recordExtensions : IO (Array Name) := do
       sparseCasesOnInfoExtName,
       coeExt.ext.name, Rfl.reflExt.ext.name, Monotonicity.monotoneExt.ext.name, congrExtension.ext.name,
       defaultInstanceExtension.name, aliasExtension.name, Meta.recExt.name, auxRecExt.name, Meta.matcherLikeExt.name,
-      Meta.completionBlackListExt.name, Structural.eqnInfoExt.name, structuralRecArgPosExt.name, WF.eqnInfoExt.name,
-      PartialFixpoint.eqnInfoExt.name, declRangeExt.name,
+      Meta.completionBlackListExt.name, Structural.eqnInfoExt.name, WF.eqnInfoExt.name, PartialFixpoint.eqnInfoExt.name, declRangeExt.name,
       indirectModUseExt.name, extraModUses.name] ++
       (← grindExtensions).map (·.2.ext.name)
 
@@ -3684,7 +3678,7 @@ unsafe def newRecords (env₀ env : Environment) (changed : Array Name) (recent 
     for (n, info) in (Structural.eqnInfoExt.getState env).toList do
       unless old.contains n do
         out := out.push (record [("structuralRec", nameToJson n), ("recArgPos", info.recArgPos)],
-          structuralEntries n info)
+          #[recordEntry Structural.eqnInfoExt.name (n, info)])
   if changed.contains WF.eqnInfoExt.name then
     let old := WF.eqnInfoExt.getState env₀
     for (n, info) in (WF.eqnInfoExt.getState env).toList do
