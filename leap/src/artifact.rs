@@ -62,7 +62,7 @@ fn format_digest() -> blake3::Hash {
 
 /// `bench/artifact-format.py` reads this digest to compare revisions without running BLAKE3.
 /// A test checks it against [`format_digest`].
-pub const FORMAT_DIGEST: &str = "11f4e98886e123ca5cd9ee31fea765c4faba68bd6de1191f48535e3e83b8abe9";
+pub const FORMAT_DIGEST: &str = "c50ff7c4695ac27917cc9f3d3d2b573de21460facd61fceb39ef75f3b642c57b";
 
 /// Derive the toolchain identity for a format digest on `(os, arch)`.
 fn toolchain_for(digest: &Hash, os: &str, arch: &str) -> Hash {
