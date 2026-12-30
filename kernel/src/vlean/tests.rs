@@ -69,11 +69,10 @@ fn base24_digits_match_reference() {
 #[test]
 fn vlean_hash_vectors_file() {
     assert_eq!(encoding::HASH_VERSION, 6);
-    let path = std::path::Path::new("/home/agent/code/vlean/crates/vlean-hash/vectors/vectors.json");
-    if !path.exists() {
-        return;
-    }
-    let text = std::fs::read_to_string(path).unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/vlean-hash-vectors.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("missing vlean hash vectors fixture {}: {e}", path.display()));
     let mut doc = crate::json::Document::default();
     let root = doc.parse(&text).unwrap();
     let cases = root.field("cases").unwrap().elements().unwrap();
@@ -707,13 +706,98 @@ fn in_kernel_hasher_relocated_copy_hashes_original_name() {
     assert!(matches!(h_amb.theorem(n_amb, &[], both), Err(HashError::AmbiguousDisplayName(_))));
 }
 
+/// Checked-in Lean 4.36 export fixture (`vleanSample` + `Nat.add` + `List`, 52 declarations).
+/// Produced with `elan run leanprover/lean4:v4.36.0 leanexport VLeanSample -- vleanSample Nat.add List`
+/// from:
+/// ```lean
+/// theorem vleanSample :
+///     (@propext True True (Iff.intro (fun h => h) (fun h => h)) = Eq.refl True) ∧
+///     (Classical.choice (Nonempty.intro (0 : Nat)) = 0 ∨ True) ∧
+///     (@Quot.sound Nat (fun _ _ => True) 0 0 True.intro = Eq.refl (Quot.mk (fun _ _ => True) 0)) →
+///     True :=
+///   fun _ => True.intro
+/// ```
+fn vlean_sample_export_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vlean-sample.ndjson")
+}
+
 #[test]
-fn in_kernel_hasher_rh_challenge_export() {
-    let path = std::path::Path::new("/home/agent/scratch/vlean/rh/challenge.ndjson");
-    if !path.exists() {
-        return;
+fn in_kernel_hasher_sample_export() {
+    let path = vlean_sample_export_path();
+    let file = std::fs::File::open(&path)
+        .unwrap_or_else(|e| panic!("missing vlean sample fixture {}: {e}", path.display()));
+    let len = file.metadata().unwrap().len();
+    let mut input = Input::new_default(NonZeroUsize::new(4).unwrap());
+    input.read(std::io::BufReader::new(file), Some(len)).unwrap();
+    input.flush().unwrap();
+
+    let sample_name = input.env.name("vleanSample");
+    let sample_decl = input.env.get(sample_name).unwrap().clone();
+    let plan = TestPlan::from_input(&input);
+    let allowed_axioms = [
+        input.spelling("propext"),
+        input.spelling("Classical.choice"),
+        input.spelling("Quot.sound"),
+    ];
+    let mut hasher = plan.hasher(&input);
+    let mut budget = crate::limits::Budget::from(crate::limits::Limits::none());
+    let sample_claim_name = [hasher::NamePart::Str("vleanSample".to_owned())];
+    let sh = hasher
+        .certify_theorem(
+            &sample_claim_name,
+            &sample_decl.params,
+            sample_decl.ty,
+            pins::AXIOM_PROPEXT | pins::AXIOM_CLASSICAL_CHOICE | pins::AXIOM_QUOT_SOUND,
+            allowed_axioms,
+            plan.implicit_pins,
+            &mut budget,
+        )
+        .unwrap();
+    assert_eq!(
+        to_hex(&sh.address),
+        "0d5241c3403639be561cb64132de0b456a9a14af640c04fa3c159ee628c18f4d",
+        "vleanSample address mismatch against vlean-import"
+    );
+    assert_eq!(
+        to_hex(&sh.info),
+        "46780e1e241e0e464eec3c8c767b9b40006f165367cc4a6877df3c3a68f0df2e",
+        "vleanSample info mismatch against vlean-import"
+    );
+    let ai = hasher.decl_addr_info(sample_name).unwrap();
+    assert_eq!(sh.address, ai.address);
+    assert_eq!(sh.info, ai.info);
+
+    // Verify every Lean 4.36 pinned address (and Quot info) present in the sample export.
+    let mut pins_checked = 0usize;
+    for i in 0..pins::PIN_COUNT {
+        let pin = pins::PinId::from_index(i).unwrap();
+        let spelling = pin.spelling();
+        let expected = pin.address();
+        assert_eq!(expected, pins::PINNED_DIGESTS[i]);
+        if let Some(n) = input.spelling(spelling) {
+            let actual = hasher.address(n).unwrap();
+            assert_eq!(actual, expected, "pin mismatch for {spelling}");
+            if let Some(exp_info) = pin.quot_info() {
+                let qai = hasher.decl_addr_info(n).unwrap();
+                assert_eq!(qai.info, exp_info, "Quot info pin mismatch for {spelling}");
+            }
+            pins_checked += 1;
+        }
     }
-    let file = std::fs::File::open(path).unwrap();
+    assert!(pins_checked >= 15, "expected at least 15 Lean 4.36 pins in sample export, got {pins_checked}");
+}
+
+/// Full Riemann hypothesis comparison against an explicit Lean 4.36 export file.
+///
+/// Invoke via `kernel/tests/vlean_rh_check.py /path/to/challenge.ndjson` (sets `VLEAN_RH_NDJSON`).
+/// Fails if the variable is unset or the file does not exist.
+#[test]
+#[ignore]
+fn rh_challenge_export_from_env() {
+    let path = std::env::var("VLEAN_RH_NDJSON")
+        .expect("set VLEAN_RH_NDJSON to a Lean 4.36 RH challenge NDJSON export file");
+    let file = std::fs::File::open(&path)
+        .unwrap_or_else(|e| panic!("failed to open VLEAN_RH_NDJSON={path}: {e}"));
     let len = file.metadata().unwrap().len();
     let mut input = Input::new_default(NonZeroUsize::new(4).unwrap());
     input.read(std::io::BufReader::new(file), Some(len)).unwrap();
@@ -752,7 +836,6 @@ fn in_kernel_hasher_rh_challenge_export() {
     let ai = hasher.decl_addr_info(rh_name).unwrap();
     assert_eq!(sh.address, ai.address);
     assert_eq!(sh.info, ai.info);
-    // Also verify every pinned address (and Quot info) present in the environment!
     for i in 0..pins::PIN_COUNT {
         let pin = pins::PinId::from_index(i).unwrap();
         let spelling = pin.spelling();
@@ -767,7 +850,38 @@ fn in_kernel_hasher_rh_challenge_export() {
             }
         }
     }
-    eprintln!("riemannHypothesis certified-hashed in {elapsed:?}: {addr_hex}");
+
+    // Exercise certified admission and duplicate replay on the full RH statement.
+    install_vlean_core(&mut input).unwrap();
+    let (ty_propext, val_propext, ty_choice, val_choice, ty_qsound, val_qsound) =
+        build_classical_axiom_lets(&mut input);
+    let spine = build_cert_spine(&mut input, "riemannHypothesis", "rh-claim-bytes", rh_decl.ty);
+    let let_q = input.node(Node::Let(ty_qsound, val_qsound, spine));
+    let let_c = input.node(Node::Let(ty_choice, val_choice, let_q));
+    let let_p = input.node(Node::Let(ty_propext, val_propext, let_c));
+    let expected_mask =
+        pins::AXIOM_PROPEXT | pins::AXIOM_CLASSICAL_CHOICE | pins::AXIOM_QUOT_SOUND;
+    let _guard = verifier::test_hook::install(move |addr, _info, mask, claim| {
+        if to_hex(&addr) == "3ce705e034b7e6c30f5148f80d350c7f2eecde4e1f9bc0570b772d183fb3891d"
+            && mask == expected_mask
+            && claim == b"rh-claim-bytes"
+        {
+            VerifyVerdict::Accepted
+        } else {
+            VerifyVerdict::Refused(RefusalReason::OpeningMismatch, "mismatch".into())
+        }
+    });
+    let cp = input.checkpoint().unwrap();
+    let dup_ok = input.str_name(0, "_leanchecker_dup_0");
+    input
+        .declare(Declaration::Theorem {
+            signature: Signature { name: dup_ok, params: rh_decl.params.clone(), ty: rh_decl.ty },
+            value: let_p,
+        })
+        .unwrap();
+    input.flush().unwrap();
+    input.rollback(cp).unwrap();
+    eprintln!("riemannHypothesis certified-hashed and admitted in {elapsed:?}: {addr_hex}");
 }
 
 /// Compare every declaration's `(address, info)` in an NDJSON export against a `dump_addresses` TSV.
@@ -1861,20 +1975,16 @@ fn export_name_lit_grammar_and_escaping() {
     assert!(err.contains("guillemets"), "unexpected error: {err}");
 }
 
-#[test]
-fn classical_certificate_lets_and_hand_attacks() {
-    let path = std::path::Path::new("/home/agent/scratch/vlean/rh/challenge.ndjson");
-    if !path.exists() {
-        return;
-    }
-    let file = std::fs::File::open(path).unwrap();
-    let len = file.metadata().unwrap().len();
-    let mut input = Input::new_default(NonZeroUsize::new(4).unwrap());
-    input.read(std::io::BufReader::new(file), Some(len)).unwrap();
-    input.flush().unwrap();
-    install_vlean_core(&mut input).unwrap();
-
-    // Build canonical types for the three standard axiom lets.
+fn build_classical_axiom_lets(
+    input: &mut Input,
+) -> (
+    crate::term::Expr,
+    crate::term::Expr,
+    crate::term::Expr,
+    crate::term::Expr,
+    crate::term::Expr,
+    crate::term::Expr,
+) {
     let prop = input.node(Node::Sort(0));
     let one = input.level(crate::term::Univ::Succ(0));
     let type0 = input.node(Node::Sort(one));
@@ -1960,11 +2070,81 @@ fn classical_certificate_lets_and_hand_attacks() {
     };
     let val_qsound = input.node(Node::Const(n_qsound, universe_args(&[one])));
 
-    // Certify `riemannHypothesis` via synthetic duplicate replay (`_leanchecker_dup_0`) with
-    // checkpoint + rollback and all 3 classical lets (`claim_name = "riemannHypothesis"` != `d.name`).
-    let rh_name = input.env.name("riemannHypothesis");
+    (ty_propext, val_propext, ty_choice, val_choice, ty_qsound, val_qsound)
+}
+
+#[test]
+fn classical_certificate_lets_and_hand_attacks() {
+    let path = vlean_sample_export_path();
+    let file = std::fs::File::open(&path)
+        .unwrap_or_else(|e| panic!("missing vlean sample fixture {}: {e}", path.display()));
+    let len = file.metadata().unwrap().len();
+    let mut input = Input::new_default(NonZeroUsize::new(4).unwrap());
+    input.read(std::io::BufReader::new(file), Some(len)).unwrap();
+    input.flush().unwrap();
+
+    // `vlean-sample.ndjson` includes real Lean 4.36 `Nat` and `List` but omits `String`/`Char` to
+    // stay small (~47 KB); declare minimal `String`/`Char` literal support matching `string-ordinary`.
+    let prop = input.node(Node::Sort(0));
+    let one = input.level(crate::term::Univ::Succ(0));
+    let type0 = input.node(Node::Sort(one));
+    let b0 = input.node(Node::Bound(0));
+    let n_nat = input.env.name("Nat");
+    let n_nat_zero = input.env.name("Nat.zero");
+    let n_list = input.env.name("List");
+    let e_nat = input.node(Node::Const(n_nat, universe_args(&[])));
+    let e_nat_zero = input.node(Node::Const(n_nat_zero, universe_args(&[])));
+    let n_string = input.str_name(0, "String");
+    let n_char = input.str_name(0, "Char");
+    let n_char_of_nat = input.str_name(n_char, "ofNat");
+    let n_string_of_list = input.str_name(n_string, "ofList");
+    for name in [n_string, n_char] {
+        input
+            .declare(Declaration::Definition {
+                signature: Signature { name, params: vec![], ty: type0 },
+                value: e_nat,
+                hints: Hints::Abbrev,
+                safety: Safety::Safe,
+            })
+            .unwrap();
+    }
+    let e_char = input.node(Node::Const(n_char, universe_args(&[])));
+    let e_string = input.node(Node::Const(n_string, universe_args(&[])));
+    let char_of_nat_ty = input.node(Node::Pi(e_nat, e_char));
+    let char_of_nat_val = input.node(Node::Lam(e_nat, b0));
+    input
+        .declare(Declaration::Definition {
+            signature: Signature { name: n_char_of_nat, params: vec![], ty: char_of_nat_ty },
+            value: char_of_nat_val,
+            hints: Hints::Abbrev,
+            safety: Safety::Safe,
+        })
+        .unwrap();
+    let e_list0 = input.node(Node::Const(n_list, universe_args(&[0])));
+    let list_char = input.node(Node::App(e_list0, e_char));
+    let sol_ty = input.node(Node::Pi(list_char, e_string));
+    let sol_val = input.node(Node::Lam(list_char, e_nat_zero));
+    input
+        .declare(Declaration::Definition {
+            signature: Signature { name: n_string_of_list, params: vec![], ty: sol_ty },
+            value: sol_val,
+            hints: Hints::Abbrev,
+            safety: Safety::Safe,
+        })
+        .unwrap();
+    install_vlean_core(&mut input).unwrap();
+
+    let n_eq = input.env.name("Eq");
+    let n_choice = input.env.name("Classical.choice");
+    let e_eq1 = input.node(Node::Const(n_eq, universe_args(&[one])));
+    let (ty_propext, val_propext, ty_choice, val_choice, ty_qsound, val_qsound) =
+        build_classical_axiom_lets(&mut input);
+
+    // Certify `vleanSample` via synthetic duplicate replay (`_leanchecker_dup_0`) with
+    // checkpoint + rollback and all 3 classical lets (`claim_name = "vleanSample"` != `d.name`).
+    let rh_name = input.env.name("vleanSample");
     let rh_decl = input.env.get(rh_name).unwrap().clone();
-    let spine = build_cert_spine(&mut input, "riemannHypothesis", "rh-claim-bytes", rh_decl.ty);
+    let spine = build_cert_spine(&mut input, "vleanSample", "sample-claim-bytes", rh_decl.ty);
     let let_q = input.node(Node::Let(ty_qsound, val_qsound, spine));
     let let_c = input.node(Node::Let(ty_choice, val_choice, let_q));
     let let_p = input.node(Node::Let(ty_propext, val_propext, let_c));
@@ -1972,9 +2152,9 @@ fn classical_certificate_lets_and_hand_attacks() {
     let expected_mask =
         pins::AXIOM_PROPEXT | pins::AXIOM_CLASSICAL_CHOICE | pins::AXIOM_QUOT_SOUND;
     let _guard = verifier::test_hook::install(move |addr, _info, mask, claim| {
-        if to_hex(&addr) == "3ce705e034b7e6c30f5148f80d350c7f2eecde4e1f9bc0570b772d183fb3891d"
+        if to_hex(&addr) == "0d5241c3403639be561cb64132de0b456a9a14af640c04fa3c159ee628c18f4d"
             && mask == expected_mask
-            && claim == b"rh-claim-bytes"
+            && claim == b"sample-claim-bytes"
         {
             VerifyVerdict::Accepted
         } else {
@@ -2054,7 +2234,7 @@ fn classical_certificate_lets_and_hand_attacks() {
 
     // Attack 5: loose bound variable referencing the let binder inside `p_expr`.
     let cp = input.checkpoint().unwrap();
-    let loose_spine = build_cert_spine(&mut input, "riemannHypothesis", "rh-claim-bytes", b0);
+    let loose_spine = build_cert_spine(&mut input, "vleanSample", "sample-claim-bytes", b0);
     let loose_let = input.node(Node::Let(ty_propext, val_propext, loose_spine));
     let n_a5 = input.str_name(0, "_leanchecker_dup_a5");
     input
@@ -2067,7 +2247,7 @@ fn classical_certificate_lets_and_hand_attacks() {
     assert_eq!(err.vlean_refusal().unwrap().reason, RefusalReason::InvalidCertificate);
     input.rollback(cp).unwrap();
 
-    // Attack 6: missing classical axiom permission (`mask = 0` when RH uses classical axioms)
+    // Attack 6: missing classical axiom permission (`mask = 0` when vleanSample uses classical axioms)
     // produces structured `HashError::ForbiddenAxiom` with human-readable name (no Debug handles).
     let cp = input.checkpoint().unwrap();
     let n_a6 = input.str_name(0, "_leanchecker_dup_a6");
@@ -2814,8 +2994,10 @@ fn changed_437_pins_refused_with_pin_mismatch() {
     let mut input = setup_vlean_env(true);
     install_vlean_core(&mut input).unwrap();
 
-    // Declare `autoParam` and `Nat.gcd` with bodies that do not match the verifier's Lean 4.36 pins
-    // (modeling Lean 4.37's changed definitions while pins stay aligned with the 4.36 embedded key).
+    // Declare all seven Lean 4.37-changed pins (`String`, `String.ofList`, `autoParam`, `Nat.gcd`,
+    // `Nat.land`, `Nat.lor`, `Nat.xor`) with definitions that diverge from the verifier's Lean 4.36
+    // embedded pins. (`String` is already declared as an axiom in `setup_vlean_env`, which diverges
+    // from Lean 4.36's inductive `String`.)
     let prop = input.node(Node::Sort(0));
     let one = input.level(crate::term::Univ::Succ(0));
     let type0 = input.node(Node::Sort(one));
@@ -2825,11 +3007,16 @@ fn changed_437_pins_refused_with_pin_mismatch() {
     let e_true = input.node(Node::Const(n_true, universe_args(&[])));
     let n_string = input.spelling("String").unwrap();
     let e_string = input.node(Node::Const(n_string, universe_args(&[])));
+    let b0 = input.node(Node::Bound(0));
+    let b1 = input.node(Node::Bound(1));
+
+    // `setup_vlean_env` already declares `String` and `String.ofList` with non-4.36 definitions.
+    let n_string_of_list = input.spelling("String.ofList").unwrap();
+    let nat_to_nat = input.node(Node::Pi(e_nat, e_nat));
 
     // `def autoParam (p : Prop) : Prop := p` (divergent from Lean 4.36's `autoParam`)
     let n_auto_param = input.str_name(0, "autoParam");
     let ap_ty = input.node(Node::Pi(prop, prop));
-    let b0 = input.node(Node::Bound(0));
     let ap_val = input.node(Node::Lam(prop, b0));
     input
         .declare(Declaration::Definition {
@@ -2840,21 +3027,28 @@ fn changed_437_pins_refused_with_pin_mismatch() {
         })
         .unwrap();
 
-    // `def Nat.gcd : Nat → Nat → Nat := fun a _ => a` (valid signature, divergent from Lean 4.36's `Nat.gcd`)
-    let n_nat_gcd = input.str_name(n_nat, "gcd");
-    let nat_to_nat = input.node(Node::Pi(e_nat, e_nat));
-    let gcd_ty = input.node(Node::Pi(e_nat, nat_to_nat));
-    let b1 = input.node(Node::Bound(1));
-    let gcd_inner = input.node(Node::Lam(e_nat, b1));
-    let gcd_val = input.node(Node::Lam(e_nat, gcd_inner));
-    input
-        .declare(Declaration::Definition {
-            signature: Signature { name: n_nat_gcd, params: vec![], ty: gcd_ty },
-            value: gcd_val,
-            hints: crate::env::Hints::Regular(1),
-            safety: crate::declaration::Safety::Safe,
-        })
-        .unwrap();
+    // Divergent definitions for the four changed 4.37 `Nat` arithmetic pins: `gcd`, `land`, `lor`, `xor`.
+    let nat_bin_ty = input.node(Node::Pi(e_nat, nat_to_nat));
+    let nat_bin_inner = input.node(Node::Lam(e_nat, b1));
+    let nat_bin_val = input.node(Node::Lam(e_nat, nat_bin_inner));
+    let mut nat_op_names = Vec::new();
+    for (op, pin) in [
+        ("gcd", pins::PinId::NatGcd),
+        ("land", pins::PinId::NatLand),
+        ("lor", pins::PinId::NatLor),
+        ("xor", pins::PinId::NatXor),
+    ] {
+        let n_op = input.str_name(n_nat, op);
+        input
+            .declare(Declaration::Definition {
+                signature: Signature { name: n_op, params: vec![], ty: nat_bin_ty },
+                value: nat_bin_val,
+                hints: crate::env::Hints::Regular(1),
+                safety: crate::declaration::Safety::Safe,
+            })
+            .unwrap();
+        nat_op_names.push((op, n_op, pin));
+    }
     input.flush().unwrap();
 
     let calls = Arc::new(AtomicUsize::new(0));
@@ -2864,86 +3058,180 @@ fn changed_437_pins_refused_with_pin_mismatch() {
         VerifyVerdict::Accepted
     });
 
-    // 1. Statement reaching changed `autoParam`: refused with `HashError::PinMismatch(PinId::AutoParam)`.
-    let cp = input.checkpoint().unwrap();
-    let e_ap = input.node(Node::Const(n_auto_param, universe_args(&[])));
-    let ty_ap = input.node(Node::App(e_ap, e_true));
-    let val_ap = build_cert_spine(&mut input, "thmAutoParam", "claim", ty_ap);
-    let n_thm_ap = input.str_name(0, "thmAutoParam");
-    input
-        .declare(Declaration::Theorem {
-            signature: Signature { name: n_thm_ap, params: vec![], ty: ty_ap },
-            value: val_ap,
-        })
-        .unwrap();
-    let err = input.flush().unwrap_err();
-    let diag = err.vlean_refusal().expect("vlean refusal diagnostic");
-    assert_eq!(diag.reason, RefusalReason::HashError);
-    assert_eq!(diag.hash_error, Some(HashError::PinMismatch(pins::PinId::AutoParam)));
-    assert!(diag.hashes.is_none());
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-    input.rollback(cp).unwrap();
-
-    // 2. Statement reaching changed `Nat.gcd`: refused with `HashError::PinMismatch(PinId::NatGcd)`.
-    let cp = input.checkpoint().unwrap();
-    let e_gcd = input.node(Node::Const(n_nat_gcd, universe_args(&[])));
     let e_zero = input.node(Node::Nat(std::sync::Arc::new(BigUint::from(0u32))));
-    let gcd0 = input.node(Node::App(e_gcd, e_zero));
-    let gcd00 = input.node(Node::App(gcd0, e_zero));
-    let ty_gcd = input.node(Node::Let(e_nat, gcd00, e_true));
-    let val_gcd = build_cert_spine(&mut input, "thmNatGcd", "claim", ty_gcd);
-    let n_thm_gcd = input.str_name(0, "thmNatGcd");
-    input
-        .declare(Declaration::Theorem {
-            signature: Signature { name: n_thm_gcd, params: vec![], ty: ty_gcd },
-            value: val_gcd,
-        })
-        .unwrap();
-    let err = input.flush().unwrap_err();
-    let diag = err.vlean_refusal().expect("vlean refusal diagnostic");
-    assert_eq!(diag.reason, RefusalReason::HashError);
-    assert_eq!(diag.hash_error, Some(HashError::PinMismatch(pins::PinId::NatGcd)));
-    assert!(diag.hashes.is_none());
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-    input.rollback(cp).unwrap();
 
-    // 3. Statement reaching a `Node::Str` literal (`String` / `String.ofList` changed in 4.37):
-    //    refused with `HashError::PinMismatch` on the string-interface pin closure.
-    let cp = input.checkpoint().unwrap();
-    let e_str_lit = input.node(Node::Str(std::sync::Arc::new(String::from("v437"))));
-    let ty_str = input.node(Node::Let(e_string, e_str_lit, e_true));
-    let val_str = build_cert_spine(&mut input, "thmStrPin", "claim", ty_str);
-    let n_thm_str = input.str_name(0, "thmStrPin");
-    input
-        .declare(Declaration::Theorem {
-            signature: Signature { name: n_thm_str, params: vec![], ty: ty_str },
-            value: val_str,
-        })
-        .unwrap();
-    let err = input.flush().unwrap_err();
-    let diag = err.vlean_refusal().expect("vlean refusal diagnostic");
-    assert_eq!(diag.reason, RefusalReason::HashError);
-    assert!(
-        matches!(
-            diag.hash_error,
-            Some(HashError::PinMismatch(
-                pins::PinId::String
-                    | pins::PinId::StringOfList
-                    | pins::PinId::Char
-                    | pins::PinId::CharOfNat
-                    | pins::PinId::List
-                    | pins::PinId::ListNil
-                    | pins::PinId::ListCons
-            ))
-        ),
-        "expected PinMismatch on string interface pin, got {:?}",
-        diag.hash_error
-    );
-    assert!(diag.hashes.is_none());
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-    input.rollback(cp).unwrap();
+    // 1. Direct `String` reference -> `PinId::String`.
+    {
+        let cp = input.checkpoint().unwrap();
+        let ty = input.node(Node::Pi(e_string, e_true));
+        let val = build_cert_spine(&mut input, "thmPinString", "claim", ty);
+        let n_thm = input.str_name(0, "thmPinString");
+        input
+            .declare(Declaration::Theorem {
+                signature: Signature { name: n_thm, params: vec![], ty },
+                value: val,
+            })
+            .unwrap();
+        let err = input.flush().unwrap_err();
+        let diag = err.vlean_refusal().expect("vlean refusal diagnostic");
+        assert_eq!(diag.reason, RefusalReason::HashError);
+        assert_eq!(diag.hash_error, Some(HashError::PinMismatch(pins::PinId::String)));
+        assert!(diag.hashes.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        input.rollback(cp).unwrap();
+    }
 
-    // 4. Control: statement reaching no changed pin (`True`) succeeds and invokes the verifier once.
+    // 2. Direct `String.ofList` reference -> refused with `PinMismatch` (hits `String.ofList` or
+    //    its changed `String`/`Char`/`List` dependencies, matching stock Lean 4.37.0) and 0 verifier calls.
+    {
+        let cp = input.checkpoint().unwrap();
+        let e_sol = input.node(Node::Const(n_string_of_list, universe_args(&[])));
+        let sol_ty = input.env.get(n_string_of_list).unwrap().ty;
+        let ty = input.node(Node::Let(sol_ty, e_sol, e_true));
+        let val = build_cert_spine(&mut input, "thmPinStringOfList", "claim", ty);
+        let n_thm = input.str_name(0, "thmPinStringOfList");
+        input
+            .declare(Declaration::Theorem {
+                signature: Signature { name: n_thm, params: vec![], ty },
+                value: val,
+            })
+            .unwrap();
+        let err = input.flush().unwrap_err();
+        let diag = err.vlean_refusal().expect("vlean refusal diagnostic");
+        assert_eq!(diag.reason, RefusalReason::HashError);
+        assert!(
+            matches!(
+                diag.hash_error,
+                Some(HashError::PinMismatch(
+                    pins::PinId::StringOfList
+                        | pins::PinId::String
+                        | pins::PinId::Char
+                        | pins::PinId::List
+                ))
+            ),
+            "expected PinMismatch for String.ofList closure, got {:?}",
+            diag.hash_error
+        );
+        assert!(diag.hashes.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        input.rollback(cp).unwrap();
+    }
+
+    // 2b. Isolate `PinId::StringOfList` directly (without `String`/`List`/`Char` in its own type)
+    //     so `HashError::PinMismatch(PinId::StringOfList)` itself is explicitly exercised.
+    {
+        let mut isolated = Input::new_default(NonZeroUsize::MIN);
+        let i_prop = isolated.node(Node::Sort(0));
+        let i_b0 = isolated.node(Node::Bound(0));
+        let i_str = isolated.str_name(0, "String");
+        let i_sol = isolated.str_name(i_str, "ofList");
+        let i_sol_ty = isolated.node(Node::Pi(i_prop, i_prop));
+        let i_sol_val = isolated.node(Node::Lam(i_prop, i_b0));
+        isolated
+            .declare(Declaration::Definition {
+                signature: Signature { name: i_sol, params: vec![], ty: i_sol_ty },
+                value: i_sol_val,
+                hints: crate::env::Hints::Regular(1),
+                safety: crate::declaration::Safety::Safe,
+            })
+            .unwrap();
+        isolated.flush().unwrap();
+        let e_sol = isolated.node(Node::Const(i_sol, universe_args(&[])));
+        let ty_inner = isolated.node(Node::Pi(i_prop, i_b0));
+        let ty = isolated.node(Node::App(e_sol, ty_inner));
+        let plan = TestPlan::from_input(&isolated);
+        let mut hasher = plan.hasher(&isolated);
+        let mut budget = crate::limits::Budget::from(crate::limits::Limits::none());
+        let cname = [hasher::NamePart::Str("thmOnlyStringOfList".to_owned())];
+        let res = hasher.certify_theorem(&cname, &[], ty, 0, [None, None, None], plan.implicit_pins, &mut budget);
+        assert_eq!(res.unwrap_err(), HashError::PinMismatch(pins::PinId::StringOfList));
+    }
+
+    // 3. Direct `autoParam` reference -> `PinId::AutoParam`.
+    {
+        let cp = input.checkpoint().unwrap();
+        let e_ap = input.node(Node::Const(n_auto_param, universe_args(&[])));
+        let ty = input.node(Node::App(e_ap, e_true));
+        let val = build_cert_spine(&mut input, "thmPinAutoParam", "claim", ty);
+        let n_thm = input.str_name(0, "thmPinAutoParam");
+        input
+            .declare(Declaration::Theorem {
+                signature: Signature { name: n_thm, params: vec![], ty },
+                value: val,
+            })
+            .unwrap();
+        let err = input.flush().unwrap_err();
+        let diag = err.vlean_refusal().expect("vlean refusal diagnostic");
+        assert_eq!(diag.reason, RefusalReason::HashError);
+        assert_eq!(diag.hash_error, Some(HashError::PinMismatch(pins::PinId::AutoParam)));
+        assert!(diag.hashes.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        input.rollback(cp).unwrap();
+    }
+
+    // 4–7. Direct `Nat.gcd`, `Nat.land`, `Nat.lor`, `Nat.xor` references -> exact `PinId::Nat*`.
+    for (op, n_op, expected_pin) in nat_op_names {
+        let cp = input.checkpoint().unwrap();
+        let e_op = input.node(Node::Const(n_op, universe_args(&[])));
+        let op0 = input.node(Node::App(e_op, e_zero));
+        let op00 = input.node(Node::App(op0, e_zero));
+        let ty = input.node(Node::Let(e_nat, op00, e_true));
+        let name = format!("thmPinNat_{op}");
+        let val = build_cert_spine(&mut input, &name, "claim", ty);
+        let n_thm = input.str_name(0, &name);
+        input
+            .declare(Declaration::Theorem {
+                signature: Signature { name: n_thm, params: vec![], ty },
+                value: val,
+            })
+            .unwrap();
+        let err = input.flush().unwrap_err();
+        let diag = err.vlean_refusal().expect("vlean refusal diagnostic");
+        assert_eq!(diag.reason, RefusalReason::HashError, "pin {op}");
+        assert_eq!(diag.hash_error, Some(HashError::PinMismatch(expected_pin)), "pin {op}");
+        assert!(diag.hashes.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        input.rollback(cp).unwrap();
+    }
+
+    // 8. Statement reaching a `Node::Str` literal -> refused on the string-interface pin closure.
+    {
+        let cp = input.checkpoint().unwrap();
+        let e_str_lit = input.node(Node::Str(std::sync::Arc::new(String::from("v437"))));
+        let ty = input.node(Node::Let(e_string, e_str_lit, e_true));
+        let val = build_cert_spine(&mut input, "thmPinStrLit", "claim", ty);
+        let n_thm = input.str_name(0, "thmPinStrLit");
+        input
+            .declare(Declaration::Theorem {
+                signature: Signature { name: n_thm, params: vec![], ty },
+                value: val,
+            })
+            .unwrap();
+        let err = input.flush().unwrap_err();
+        let diag = err.vlean_refusal().expect("vlean refusal diagnostic");
+        assert_eq!(diag.reason, RefusalReason::HashError);
+        assert!(
+            matches!(
+                diag.hash_error,
+                Some(HashError::PinMismatch(
+                    pins::PinId::String
+                        | pins::PinId::StringOfList
+                        | pins::PinId::Char
+                        | pins::PinId::CharOfNat
+                        | pins::PinId::List
+                        | pins::PinId::ListNil
+                        | pins::PinId::ListCons
+                ))
+            ),
+            "expected PinMismatch on string interface pin, got {:?}",
+            diag.hash_error
+        );
+        assert!(diag.hashes.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        input.rollback(cp).unwrap();
+    }
+
+    // 9. Control: statement reaching no changed pin (`True`) succeeds and invokes the verifier once.
     let _ = type0;
     let val_ok = build_cert_spine(&mut input, "thmNoChangedPin", "claim", e_true);
     let n_thm_ok = input.str_name(0, "thmNoChangedPin");
@@ -2955,4 +3243,107 @@ fn changed_437_pins_refused_with_pin_mismatch() {
         .unwrap();
     input.flush().unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn standalone_read_and_check_refuses_vlean_sound_and_certificates() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_c = Arc::clone(&calls);
+    let _hook = verifier::test_hook::install(move |_, _, _, _| {
+        calls_c.fetch_add(1, Ordering::SeqCst);
+        VerifyVerdict::Accepted
+    });
+
+    // Base NDJSON with String, P/P.intro, VLean.Accepted, and the standalone sentinel-sensitive
+    // root names `rec`, `rec_x`, and numeric root `23`.
+    let prefix = "\
+{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n\
+{\"il\":1,\"succ\":0}\n\
+{\"in\":1,\"str\":{\"pre\":0,\"str\":\"String\"}}\n\
+{\"in\":2,\"str\":{\"pre\":0,\"str\":\"VLean\"}}\n\
+{\"in\":3,\"str\":{\"pre\":2,\"str\":\"Accepted\"}}\n\
+{\"in\":4,\"str\":{\"pre\":2,\"str\":\"sound\"}}\n\
+{\"in\":5,\"str\":{\"pre\":0,\"str\":\"rec\"}}\n\
+{\"in\":6,\"str\":{\"pre\":0,\"str\":\"rec_x\"}}\n\
+{\"in\":7,\"num\":{\"pre\":0,\"i\":23}}\n\
+{\"in\":8,\"str\":{\"pre\":0,\"str\":\"P\"}}\n\
+{\"in\":9,\"str\":{\"pre\":8,\"str\":\"intro\"}}\n\
+{\"in\":10,\"str\":{\"pre\":0,\"str\":\"certThm\"}}\n\
+{\"ie\":0,\"sort\":0}\n\
+{\"ie\":1,\"sort\":1}\n\
+{\"ie\":2,\"const\":{\"name\":1,\"us\":[]}}\n\
+{\"ie\":3,\"const\":{\"name\":8,\"us\":[]}}\n\
+{\"ie\":4,\"const\":{\"name\":9,\"us\":[]}}\n\
+{\"ie\":5,\"bvar\":0}\n\
+{\"ie\":6,\"bvar\":1}\n\
+{\"ie\":7,\"bvar\":2}\n\
+{\"ie\":8,\"forallE\":{\"name\":0,\"type\":0,\"body\":0,\"binderInfo\":\"default\"}}\n\
+{\"ie\":9,\"forallE\":{\"name\":0,\"type\":2,\"body\":8,\"binderInfo\":\"default\"}}\n\
+{\"ie\":10,\"forallE\":{\"name\":0,\"type\":2,\"body\":9,\"binderInfo\":\"default\"}}\n\
+{\"ie\":11,\"lam\":{\"name\":0,\"type\":0,\"body\":5,\"binderInfo\":\"default\"}}\n\
+{\"ie\":12,\"lam\":{\"name\":0,\"type\":2,\"body\":11,\"binderInfo\":\"default\"}}\n\
+{\"ie\":13,\"lam\":{\"name\":0,\"type\":2,\"body\":12,\"binderInfo\":\"default\"}}\n\
+{\"ie\":14,\"const\":{\"name\":3,\"us\":[]}}\n\
+{\"ie\":15,\"app\":{\"fn\":14,\"arg\":7}}\n\
+{\"ie\":16,\"app\":{\"fn\":15,\"arg\":6}}\n\
+{\"ie\":17,\"app\":{\"fn\":16,\"arg\":5}}\n\
+{\"ie\":18,\"forallE\":{\"name\":0,\"type\":17,\"body\":6,\"binderInfo\":\"default\"}}\n\
+{\"ie\":19,\"forallE\":{\"name\":0,\"type\":0,\"body\":18,\"binderInfo\":\"default\"}}\n\
+{\"ie\":20,\"forallE\":{\"name\":0,\"type\":2,\"body\":19,\"binderInfo\":\"default\"}}\n\
+{\"ie\":21,\"forallE\":{\"name\":0,\"type\":2,\"body\":20,\"binderInfo\":\"default\"}}\n\
+{\"ie\":22,\"const\":{\"name\":4,\"us\":[]}}\n\
+{\"ie\":23,\"const\":{\"name\":5,\"us\":[]}}\n\
+{\"ie\":24,\"const\":{\"name\":6,\"us\":[]}}\n\
+{\"ie\":25,\"const\":{\"name\":7,\"us\":[]}}\n\
+{\"ie\":26,\"strVal\":\"claim\"}\n\
+{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}\n\
+{\"axiom\":{\"name\":8,\"levelParams\":[],\"type\":0,\"isUnsafe\":false}}\n\
+{\"axiom\":{\"name\":9,\"levelParams\":[],\"type\":3,\"isUnsafe\":false}}\n\
+{\"def\":{\"name\":5,\"levelParams\":[],\"type\":0,\"value\":3,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[5]}}\n\
+{\"def\":{\"name\":6,\"levelParams\":[],\"type\":0,\"value\":3,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[6]}}\n\
+{\"def\":{\"name\":7,\"levelParams\":[],\"type\":0,\"value\":3,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[7]}}\n\
+{\"opaque\":{\"name\":3,\"levelParams\":[],\"type\":10,\"value\":13,\"isUnsafe\":false,\"all\":[3]}}\n";
+
+    // Sanity check: the prefix without `VLean.sound` (including `rec`, `rec_x`, `23`, and
+    // `VLean.Accepted`) is accepted by standalone `read_and_check` in OFF mode.
+    let (ok_res, _) = Input::new(NonZeroUsize::MIN, false).read_and_check(prefix.as_bytes(), None);
+    ok_res.expect("prefix without VLean.sound must be accepted in standalone OFF mode");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    let base = format!(
+        "{prefix}{{\"axiom\":{{\"name\":4,\"levelParams\":[],\"type\":21,\"isUnsafe\":false}}}}\n"
+    );
+
+    // 1. Export containing `VLean.sound` alone is refused by `read_and_check` in standalone OFF mode.
+    let (res, _) = Input::new(NonZeroUsize::MIN, false).read_and_check(base.as_bytes(), None);
+    let err = res.expect_err("standalone OFF read_and_check must refuse VLean.sound");
+    assert!(err.to_string().contains("VLean.sound"), "unexpected error: {err}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // 2. Exports with a theorem certifying `rec`, `rec_x`, or numeric root `23` via `VLean.sound`
+    //    are refused without ever calling the verifier.
+    for (label, prop_ie, claim_name_str) in [
+        ("rec", 23u32, "rec"),
+        ("rec_x", 24u32, "rec_x"),
+        ("23", 25u32, "23"),
+        ("distinct_over_rec", 23u32, "certThm"),
+    ] {
+        let with_cert = format!(
+            "{base}\
+{{\"ie\":27,\"strVal\":\"{claim_name_str}\"}}\n\
+{{\"ie\":28,\"app\":{{\"fn\":22,\"arg\":27}}}}\n\
+{{\"ie\":29,\"app\":{{\"fn\":28,\"arg\":26}}}}\n\
+{{\"ie\":30,\"app\":{{\"fn\":29,\"arg\":{prop_ie}}}}}\n\
+{{\"ie\":31,\"app\":{{\"fn\":30,\"arg\":4}}}}\n\
+{{\"thm\":{{\"name\":10,\"levelParams\":[],\"type\":{prop_ie},\"value\":31}}}}\n"
+        );
+        let (res, _) =
+            Input::new(NonZeroUsize::MIN, false).read_and_check(with_cert.as_bytes(), None);
+        let err = res.expect_err(&format!("standalone OFF must refuse certified export ({label})"));
+        assert!(err.to_string().contains("VLean.sound"), "case {label}: {err}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "verifier must never be called ({label})");
+    }
 }
