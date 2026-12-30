@@ -330,14 +330,25 @@ impl Published {
         let mut tail_ok = true;
         loop {
             if o.is_scalar() || images.in_startup_pack(o.addr()) { return Some(tail_ok); }
+            let mut single_field = [Ref::scalar(0)];
             let fields = match o.graph_node() {
                 lean_rt::obj::GraphNode::Compound(fields) => {
                     if fields.is_empty() { return Some(tail_ok); }
                     fields
                 }
                 lean_rt::obj::GraphNode::Leaf => return Some(tail_ok),
-                lean_rt::obj::GraphNode::Ref | lean_rt::obj::GraphNode::Thunk => {
+                lean_rt::obj::GraphNode::Ref => {
                     return Some(tail_ok && o.ref_count() <= 0);
+                }
+                lean_rt::obj::GraphNode::Thunk => {
+                    if o.ref_count() <= 0 {
+                        return Some(tail_ok);
+                    }
+                    let Some(v) = o.thunk_value_ref() else {
+                        return Some(false);
+                    };
+                    single_field[0] = v;
+                    &single_field[..]
                 }
                 lean_rt::obj::GraphNode::Promise => return Some(false),
                 lean_rt::obj::GraphNode::Task => {
@@ -433,17 +444,28 @@ impl Published {
                 }
                 continue;
             }
+            let mut single_field = [Ref::scalar(0)];
             let fields = match o.graph_node() {
                 lean_rt::obj::GraphNode::Compound(fields) => {
                     if fields.is_empty() { continue; }
                     fields
                 }
                 lean_rt::obj::GraphNode::Leaf => continue,
-                lean_rt::obj::GraphNode::Ref | lean_rt::obj::GraphNode::Thunk => {
+                lean_rt::obj::GraphNode::Ref => {
                     if o.ref_count() > 0 {
                         if let Some(top) = self.open.last_mut() { *top = false; } else { root_ok = false; }
                     }
                     continue;
+                }
+                lean_rt::obj::GraphNode::Thunk => {
+                    if o.ref_count() <= 0 { continue; }
+                    if let Some(v) = o.thunk_value_ref() {
+                        single_field[0] = v;
+                        &single_field[..]
+                    } else {
+                        if let Some(top) = self.open.last_mut() { *top = false; } else { root_ok = false; }
+                        continue;
+                    }
                 }
                 lean_rt::obj::GraphNode::Promise => {
                     if let Some(top) = self.open.last_mut() { *top = false; } else { root_ok = false; }
@@ -546,14 +568,25 @@ impl Published {
         if prior.is_scalar() {
             return self.immutable_fresh_rec(o, is_root, depth, images, persistent);
         }
+        let mut single_field = [Ref::scalar(0)];
         let fields = match o.graph_node() {
             lean_rt::obj::GraphNode::Compound(fields) => {
                 if fields.is_empty() { return Some(true); }
                 fields
             }
             lean_rt::obj::GraphNode::Leaf => return Some(true),
-            lean_rt::obj::GraphNode::Ref | lean_rt::obj::GraphNode::Thunk => {
+            lean_rt::obj::GraphNode::Ref => {
                 return Some(o.ref_count() <= 0);
+            }
+            lean_rt::obj::GraphNode::Thunk => {
+                if o.ref_count() <= 0 {
+                    return Some(true);
+                }
+                let Some(v) = o.thunk_value_ref() else {
+                    return Some(false);
+                };
+                single_field[0] = v;
+                &single_field[..]
             }
             lean_rt::obj::GraphNode::Promise => return Some(false),
             lean_rt::obj::GraphNode::Task => {
@@ -665,10 +698,20 @@ impl Published {
                 if let Some(top) = self.open.last_mut() { *top = false; } else { root_ok = false; }
                 continue;
             }
+            let mut single_field = [Ref::scalar(0)];
             let fields = match o.graph_node() {
                 lean_rt::obj::GraphNode::Compound(fields) => fields,
                 lean_rt::obj::GraphNode::Ref | lean_rt::obj::GraphNode::Thunk if rc <= 0 => continue,
-                lean_rt::obj::GraphNode::Promise | lean_rt::obj::GraphNode::Ref | lean_rt::obj::GraphNode::Thunk => {
+                lean_rt::obj::GraphNode::Thunk => {
+                    if let Some(v) = o.thunk_value_ref() {
+                        single_field[0] = v;
+                        &single_field[..]
+                    } else {
+                        if let Some(top) = self.open.last_mut() { *top = false; } else { root_ok = false; }
+                        continue;
+                    }
+                }
+                lean_rt::obj::GraphNode::Promise | lean_rt::obj::GraphNode::Ref => {
                     if let Some(top) = self.open.last_mut() { *top = false; } else { root_ok = false; }
                     continue;
                 }
@@ -1168,14 +1211,18 @@ impl Objects {
                 lean_rt::obj::GraphNode::Compound(fs) => stack.extend(fs.iter().copied()),
                 lean_rt::obj::GraphNode::Thunk => {
                     if n.ref_count() > 0 {
-                        assert!(!pure_only, "verify_escaped_graph saw mutable Thunk in pure graph");
-                        assert_eq!(n.cell_context(), lean_rt::obj::ESCAPED_CONTEXT, "verify_escaped_graph saw unescaped thunk");
-                        let tracked = self.escaped_cells.contains(&n.addr())
-                            || (allow_refs && self.escaped_ref_cells.contains(&n.addr()));
-                        assert!(tracked, "verify_escaped_graph saw untracked thunk cell");
-                        if let Some((v, f)) = n.cell_contents() {
-                            if let Some(v) = v { stack.push(holder.keep(v)); }
-                            if let Some(f) = f { stack.push(holder.keep(f)); }
+                        if let Some(v) = n.thunk_value_ref() {
+                            stack.push(v);
+                        } else {
+                            assert!(!pure_only, "verify_escaped_graph saw mutable Thunk in pure graph");
+                            assert_eq!(n.cell_context(), lean_rt::obj::ESCAPED_CONTEXT, "verify_escaped_graph saw unescaped thunk");
+                            let tracked = self.escaped_cells.contains(&n.addr())
+                                || (allow_refs && self.escaped_ref_cells.contains(&n.addr()));
+                            assert!(tracked, "verify_escaped_graph saw untracked thunk cell");
+                            if let Some((v, f)) = n.cell_contents() {
+                                if let Some(v) = v { stack.push(holder.keep(v)); }
+                                if let Some(f) = f { stack.push(holder.keep(f)); }
+                            }
                         }
                     }
                 }
@@ -1495,6 +1542,22 @@ impl Objects {
                     return Some(DeltaClass::Pure);
                 }
                 let addr = o.addr();
+                if let Some(v) = o.thunk_value_ref() {
+                    if depth >= 512 || !self.published.path.push(addr) {
+                        return None;
+                    }
+                    let inner = self.escaped_delta_rec::<ALLOW_REFS>(v, Ref::scalar(0), false, depth + 1, images);
+                    self.published.path.pop(addr);
+                    let inner = inner?;
+                    if is_root || rc != 1 {
+                        match inner {
+                            DeltaClass::Pure => self.published.retain(o),
+                            DeltaClass::EscapedThunk => { self.escaped.insert(Root::of(o)); }
+                            DeltaClass::EscapedRef => { self.escaped_with_refs.insert(Root::of(o)); }
+                        }
+                    }
+                    return Some(inner);
+                }
                 let already_escaped = o.cell_context() == lean_rt::obj::ESCAPED_CONTEXT;
                 if already_escaped {
                     if self.escaped_cells.contains(&addr) {
@@ -2015,8 +2078,9 @@ impl Objects {
                 } else {
                     None
                 };
+                let forced_thunk = matches!(node.shape, Shape::Cell { is_thunk: true, value: true, fun: false });
                 let mut stable = !node.had_escaped_child && !node.had_escaped_ref_child
-                    && !matches!(node.shape, Shape::Cell { .. } | Shape::Promise | Shape::Extensions { .. });
+                    && !matches!(node.shape, Shape::Cell { is_thunk: false, .. } | Shape::Cell { fun: true, .. } | Shape::Promise | Shape::Extensions { .. });
                 let mut escaped_thunk_safe = !node.had_escaped_ref_child && match node.shape {
                     Shape::Compound | Shape::Native { .. } | Shape::Cell { is_thunk: true, .. } | Shape::Task { .. } | Shape::Plain => true,
                     Shape::Extensions { immutable_version } => immutable_version,
@@ -2092,7 +2156,7 @@ impl Objects {
                     values.insert(key, Out::UnchangedUnstable);
                     continue;
                 }
-                if compound && unchanged && shell.is_none() {
+                if (compound || (forced_thunk && stable)) && unchanged && shell.is_none() {
                     if stable {
                         let rc = o.ref_count();
                         if rc == 0 {
