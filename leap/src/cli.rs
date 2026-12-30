@@ -1337,8 +1337,15 @@ fn extract_log_tail(text: &str, max_lines: usize) -> String {
 /// End with the error `summary` of a build that wrote `log`, which stays where a finished build has its own.
 fn fail_with_log(summary: &str, log: &Path) -> ! {
     let kept = log.with_file_name("build.log");
-    let log = if std::fs::rename(log, &kept).is_ok() { &kept } else { log };
-    fail(&error_with_log(summary, log))
+    match std::fs::rename(log, &kept) {
+        Ok(()) => fail(&error_with_log(summary, &kept)),
+        // It goes with this process.
+        Err(_) => fail(&with_tail(summary, &log_tail(log))),
+    }
+}
+
+fn with_tail(summary: &str, tail: &str) -> String {
+    if tail.is_empty() { summary.to_owned() } else { format!("{summary}:\n{tail}") }
 }
 
 fn log_tail(log: &Path) -> String {
@@ -1349,12 +1356,8 @@ fn log_tail(log: &Path) -> String {
 fn error_with_log(summary: &str, log: &Path) -> String {
     let tail = log_tail(log);
     let is_temporary = TEMP_DIRS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|dir| log.starts_with(dir));
-    match (is_temporary || !log.is_file(), tail.is_empty()) {
-        (true, true) => summary.to_owned(),
-        (true, false) => format!("{summary}:\n{tail}"),
-        (false, true) => format!("{summary} (see {})", log.display()),
-        (false, false) => format!("{summary} (log: {}):\n{tail}", log.display()),
-    }
+    if is_temporary || !log.is_file() { return with_tail(summary, &tail); }
+    if tail.is_empty() { format!("{summary} (see {})", log.display()) } else { format!("{summary} (log: {}):\n{tail}", log.display()) }
 }
 
 pub fn main(args: &[String]) -> i32 {
@@ -10113,13 +10116,13 @@ fn write_log_line(cfg: BuildCfg, line: &str, transient: bool) {
     use std::io::Write;
     let write_to = |w: &mut dyn Write| {
         if cfg.use_ansi && transient {
-            let _ = write!(w, "{ANSI_CLEAR_LINE}{line}");
+            write!(w, "{ANSI_CLEAR_LINE}{line}").printed();
             TRANSIENT_STREAM.store(stream_code(cfg.stream), std::sync::atomic::Ordering::Release);
         } else {
             clear_transient_on(cfg.stream, w);
-            let _ = writeln!(w, "{line}");
+            writeln!(w, "{line}").printed();
         }
-        let _ = w.flush();
+        w.flush().printed();
     };
     match cfg.stream {
         LogStream::Build => {
@@ -10127,7 +10130,7 @@ fn write_log_line(cfg: BuildCfg, line: &str, transient: bool) {
             write_to(&mut out);
         }
         LogStream::Other => {
-            let mut err = std::io::stderr().lock();
+            let mut err = notices();
             write_to(&mut err);
         }
     }

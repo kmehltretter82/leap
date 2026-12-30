@@ -11282,6 +11282,12 @@ fn disk_full_skips_what_a_build_can_do_without() {
     assert_eq!(ended, Some(1), "{text}");
     let log = text.split_once("(log: ").or_else(|| text.split_once("(see ")).and_then(|(_, rest)| rest.split_once(')')).map(|(log, _)| log);
     assert!(log.is_some_and(|log| std::path::Path::new(log).is_file()), "{text}");
+    // Where it can't have its place, the log goes with the command, and isn't named.
+    full_disk_project(&dir);
+    std::fs::create_dir_all(dir.join("project/.lake/leap/build.log")).unwrap();
+    let (ended, text) = full_disk_build(&dir, &[("LD_PRELOAD", shim.as_os_str()), ("FULL_PATH", "abort-build".as_ref())]);
+    assert_eq!(ended, Some(1), "{text}");
+    assert!(text.contains("error: the build ended with") && !text.contains("(log: ") && !text.contains("(see "), "{text}");
 }
 
 /// Wherever a disk fills up, a build ends with one error that names a file and the cause, or without one, and the next build finds
