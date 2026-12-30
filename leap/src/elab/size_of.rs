@@ -165,12 +165,19 @@ impl<C: Core> Elab<C> {
     }
 
     fn nat_lit_one(&mut self) -> Expr {
-        self.m.st().mk(E::Nat(1))
+        let nat = self.mk_const_app("Nat", &[], &[]);
+        let one = self.m.st().mk(E::Nat(1));
+        let inst = self.mk_const_app("instOfNatNat", &[], &[one]);
+        self.mk_const_app("OfNat.ofNat", &[crate::level::LevelStore::ZERO], &[nat, one, inst])
     }
 
-    /// `mkNatAdd a b`: `Nat.add a b`.
+    /// `mkNatAdd a b` on `Nat`.
     fn nat_add(&mut self, a: Expr, b: Expr) -> Expr {
-        self.mk_const_app("Nat.add", &[], &[a, b])
+        let z = crate::level::LevelStore::ZERO;
+        let nat = self.mk_const_app("Nat", &[], &[]);
+        let add = self.mk_const_app("instAddNat", &[], &[]);
+        let inst = self.mk_const_app("instHAdd", &[z], &[nat, add]);
+        self.mk_const_app("HAdd.hAdd", &[z, z, z], &[nat, nat, nat, inst, a, b])
     }
 
     /// `mkSizeOfApp x`: `SizeOf.sizeOf.{u} ty inst x`.
