@@ -189,6 +189,7 @@ impl File {
         e.module = self.module;
         e.module_file = self.module_file;
         e.in_file = self.in_file;
+        e.reset_command_aux_names();
         e.file_text = self.text.clone();
         e.file_lines = self.lines.clone();
         e.project_options = self.project_options.clone();
