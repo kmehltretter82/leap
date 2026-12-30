@@ -295,8 +295,9 @@ fn find_exe_on_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Resolve bundled paranoid checkers matching stock `Lake/CLI/Check.lean:892-901`.
-fn resolve_bundled_paranoid_kernels(elan_bin: Option<&Path>) -> Result<Vec<(String, Vec<String>)>, String> {
+/// Resolve bundled paranoid checkers matching stock `Lake/CLI/Check.lean, bundledKernels`.
+fn resolve_bundled_paranoid_kernels() -> Result<Vec<(String, Vec<String>)>, String> {
+    let elan_bin = crate::cli::caller_lean_toolchain().join("bin");
     let specs: &[(&str, &str, &[&str])] = &[
         ("Lean paranoid", "leanchecker-paranoid", &["--silent", "--from-export"]),
         ("lean4lean", "lean4lean", &["--import"]),
@@ -306,10 +307,8 @@ fn resolve_bundled_paranoid_kernels(elan_bin: Option<&Path>) -> Result<Vec<(Stri
     ];
     let mut out = Vec::with_capacity(specs.len());
     for &(label, bin, extra) in specs {
-        let found = elan_bin
-            .map(|d| d.join(bin))
-            .filter(|p| p.is_file())
-            .or_else(|| find_exe_on_path(bin));
+        let path = elan_bin.join(bin);
+        let found = path.is_file().then_some(path).or_else(|| find_exe_on_path(bin));
         let Some(exe) = found else {
             return Err(format!("`--paranoid` requires `{bin}` (for `{label}`), which was not found"));
         };
@@ -401,6 +400,12 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         ));
     }
 
+    if (from_export.is_none() || opts.paranoid)
+        && let Err(e) = crate::cli::init_lean_patch_for_dir(&project_dir)
+    {
+        return cannot_run(&e);
+    }
+
     let toolchain_set = if from_export.is_none() {
         match crate::cli::try_toolchain_set() {
             Ok(s) => Some(s),
@@ -410,22 +415,8 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         None
     };
 
-    let elan_bin = toolchain_set
-        .as_deref()
-        .and_then(|s| s.join("bin").is_dir().then(|| s.join("bin")))
-        .or_else(|| {
-            std::env::var_os("ELAN_HOME")
-                .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".elan")))
-                .map(|elan| {
-                    let tc_name = env!("LEAN_TOOLCHAIN").replace('/', "--").replace(':', "---");
-                    elan.join("toolchains").join(tc_name).join("bin")
-                })
-                .filter(|p| p.is_dir())
-        });
-
     let bundled_kernels = if opts.paranoid {
-        match resolve_bundled_paranoid_kernels(elan_bin.as_deref()) {
+        match resolve_bundled_paranoid_kernels() {
             Ok(ks) => ks,
             Err(e) => return cannot_run(&e),
         }
@@ -548,11 +539,6 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
     }
     if let Some(ref tc_dir) = host_elan_toolchains {
         base_ro.push(tc_dir.clone());
-    }
-    if let Some(ref eb) = elan_bin
-        && let Some(tc_root) = eb.parent()
-    {
-        base_ro.push(tc_root.to_path_buf());
     }
     let path_deps = manifest_in_tree_path_deps(&project_dir);
     let mut base_rw: Vec<PathBuf> = vec![sandbox_tmp.path().to_path_buf()];
@@ -950,6 +936,11 @@ fn run_external_checker(
     ro.push(cfg_path.clone());
     if let Some(parent) = exe.parent() {
         ro.push(parent.to_path_buf());
+        // The checkers link against the project toolchain's shared libraries.
+        let toolchain = crate::cli::caller_lean_toolchain();
+        if parent == toolchain.join("bin") {
+            ro.push(toolchain.join("lib"));
+        }
     }
     let policy = SandboxPolicy {
         ro_paths: ro,

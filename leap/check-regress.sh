@@ -104,6 +104,38 @@ theorem clean_ok : 1 + 1 = 2 := rfl
 theorem clean_prop (p : Prop) (h : p) : p := h
 EOF
 
+# A release supplies an empty elan sysroot and a dependency set with bin/cadical.
+# Only the caller's elan installation contains the project's external checkers.
+DIST="$TMP/release"
+mkdir -p "$DIST/bin" "$DIST/elan/toolchains"
+cp "$LEAP_ELAB" "$DIST/bin/leap-elab"
+ln -s leap-elab "$DIST/bin/leap"
+ln -s "$(dirname "$LEAP_ELAB")/native" "$DIST/bin/native"
+ln -s "$(realpath "$LEAP_TOOLCHAIN")" "$DIST/toolchain"
+paranoid_project() {
+  local v=$1 tc="leanprover--lean4---v$1" dir="$TMP/paranoid-$1"
+  mkdir -p "$dir/elan/toolchains" "$DIST/elan/toolchains/$tc" || return 1
+  ln -s "$ELAN_HOME/toolchains/$tc" "$dir/elan/toolchains/$tc" || return 1
+  cp "$CLEAN"/{lakefile.toml,lake-manifest.json} "$dir/" || return 1
+  # Exercise every checker without replaying all of Init in each.
+  printf '%s\n' 'prelude' 'theorem clean_prop (p : Prop) (h : p) : p := h' > "$dir/Clean.lean"
+  echo "leanprover/lean4:v$v" > "$dir/lean-toolchain"
+  env -u LEAP_TOOLCHAIN HOME="$TMP/home" ELAN_HOME="$dir/elan" PATH=/usr/bin:/bin \
+    "$DIST/bin/leap" check -d "$dir" --paranoid --json > "$dir/report.json" || { cat "$dir/report.json" >&2; return 1; }
+  python3 - "$dir/report.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    d = json.load(f)
+assert d["sandboxed"] and d["judgement"] == "accepted", d
+reports = d["report"]["kernel_reports"]
+for name in ["Lean default", "Lean paranoid", "lean4lean", "nanoda", "con-leche", "con-ron"]:
+    assert reports[name]["judgement"] == "success", reports
+PY
+}
+while read -r version; do
+  check "clean-paranoid-$version" paranoid_project "$version"
+done < <(awk '!/^[[:space:]]*(#|$)/ {print $1}' "$HERE/lean-meta/lean-patches.tsv")
+
 check "clean-leap-check" bash -lc '
   out=$(HOME="'"$TMP/home"'" LEAP_TOOLCHAIN="'"$LEAP_TOOLCHAIN"'" "'"$LEAP"'" check -d "'"$CLEAN"'" 2>"'"$TMP/c1.err"'")
   grep -q "Resolving dependencies" <<< "$out" &&

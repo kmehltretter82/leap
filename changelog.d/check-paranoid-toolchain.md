@@ -1,0 +1,1 @@
+- `leap check --paranoid` finds the checkers that elan installed for the project's Lean version even when their directory is missing from `PATH` (#1649).

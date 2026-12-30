@@ -2496,12 +2496,18 @@ fn run_toolchain(args: &[String], leading: &CliOptions) -> i32 {
     }
 }
 
+/// The caller's elan installation, even when the release supplies its own empty sysroot.
+fn caller_elan_home() -> PathBuf {
+    CALLER_ELAN_HOME.get().cloned().unwrap_or_else(|| std::env::var_os("ELAN_HOME").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".elan"))
+}
+
+pub(crate) fn caller_lean_toolchain() -> PathBuf {
+    caller_elan_home().join("toolchains").join(toolchain_name())
+}
+
 fn elan_leap_linked() -> bool {
-    let elan = CALLER_ELAN_HOME
-        .get()
-        .and_then(|v| v.clone())
-        .or_else(|| std::env::var_os("ELAN_HOME").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".elan"));
+    let elan = caller_elan_home();
     elan.join("toolchains/leap").exists()
 }
 
