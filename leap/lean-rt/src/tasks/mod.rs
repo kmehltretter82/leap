@@ -832,6 +832,13 @@ pub(crate) fn run_event_completions<H: Host>(rt: &mut Rt<H>) -> R<bool> {
     Ok(dispatched)
 }
 
+/// Start every queued task, each until it ends or first waits. A task keeps what the fiber it started in works for, so
+/// that none may start in a scope that can end before it does.
+pub fn start_queued<H: Host>(rt: &mut Rt<H>) -> R<()> {
+    while run_ready(rt)? {}
+    Ok(())
+}
+
 fn run_ready<H: Host>(rt: &mut Rt<H>) -> R<bool> {
     loop {
         run_dropped_promises(rt)?;

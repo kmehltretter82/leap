@@ -3912,6 +3912,8 @@ mod tests {
 
     /// What a finished command has takes the place of what was shown of it before. A message whose text is made anew each time
     /// it is formatted comes once, and one of a task that ends late comes at its place, also after an edit further down.
+    /// The kernel checks `slow` so long that, once the Lean code is loaded, its linters run when the tasks of `late` are
+    /// queued, and end before these do.
     #[test]
     fn a_finished_command_has_its_messages_once_and_in_order() {
         const CHILD: &str = "LEAP_TEST_FINISHED_MESSAGES_CHILD";
@@ -3921,26 +3923,35 @@ mod tests {
             assert_eq!(run_child("run"), "ok");
             return;
         }
-        let text = |last: u32| format!("{}def last : Nat := {last}\n", r#"import Lean
+        let text = |slow: u32, last: u32| format!("{}theorem slow : leaves 13 {slow} < 1000003 := by kernel_decide\n{}def last : Nat := {last}\n", r#"import Lean
 open Lean Elab Tactic Language
 elab "log_task " ms:num text:str : tactic => do
   let log := MessageLog.empty.add { fileName := "", pos := ⟨1, 0⟩, data := m!"{text.getString}" }
   let tree := SnapshotTree.mk { diagnostics := (← Snapshot.Diagnostics.ofMessageLog log) } #[]
   let task ← BaseIO.asTask (do IO.sleep ms.getNat.toUInt32; return tree)
   Core.logSnapshotTask { stx? := none, cancelTk? := none, task }
+elab "kernel_decide" : tactic => do
+  let g ← getMainGoal
+  let p ← g.getType
+  let inst ← Meta.synthInstance (mkApp (mkConst ``Decidable) p)
+  g.assign (mkApp3 (mkConst ``of_decide_eq_true) p inst (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)))
+def leaves : Nat → Nat → Nat
+  | 0, a => a % 1000003
+  | n + 1, a => (leaves n (2 * a) + leaves n (2 * a + 1)) % 1000003
 theorem lazy : True := by
   run_tac logInfo (MessageData.lazy fun _ => do return m!"made at {← IO.monoNanosNow}")
   trivial
-theorem late : True := by
+"#, r#"theorem late : True := by
   log_task 400 "first"
   log_task 0 "second"
   trivial
 "#);
         let dir = std::env::temp_dir().join(format!("leap-finished-messages-{}", std::process::id()));
-        let mut sess = open_session(&dir, &text(0));
+        let mut sess = open_session(&dir, &text(1, 0));
         let mut before: Option<Vec<String>> = None;
-        for version in 1..4 {
-            let text = text(version as u32);
+        for version in 1..6 {
+            // The last two passes elaborate `slow` and `late` again, now that the Lean code they run is loaded.
+            let text = if version < 4 { text(1, version as u32) } else { text(version as u32, 3) };
             let (mut shown, mut made) = (Diags::new(), std::collections::BTreeSet::new());
             let outcome = sess.elaborate(
                 &super::FileMap::new(&text), version, version == 1, &|| false,
@@ -3954,9 +3965,9 @@ theorem late : True := by
             let shown: Vec<String> = shown.into_iter().map(|d| d.3).collect();
             assert!(matches!(&shown[..], [made, first, second] if made.starts_with("made at") && first == "first" && second == "second"), "version {version}: {shown:?}");
             assert_eq!(made.len(), 1, "formatted more than once: {made:?}");
-            // With the two theorems' silent `Goals accomplished!`.
-            assert_eq!(sess.snapshots.iter().map(|s| s.interactive_diags.len()).sum::<usize>(), 3 + 2);
-            if let Some(before) = &before { assert_eq!(*before, shown, "a kept command's messages changed"); }
+            // With the three theorems' silent `Goals accomplished!`.
+            assert_eq!(sess.snapshots.iter().map(|s| s.interactive_diags.len()).sum::<usize>(), 3 + 3);
+            if version < 4 && let Some(before) = &before { assert_eq!(*before, shown, "a kept command's messages changed"); }
             before = Some(shown);
         }
         println!("{MARKER}ok");
