@@ -155,6 +155,9 @@ fn send_to_reporting_writer(message: &str) -> bool {
     }
 }
 
+/// Whether this process builds for another, which has its standard output go to the build's log.
+pub(crate) fn writes_a_log() -> bool { SUPERVISOR.get().is_some() || has_reporting_writer() }
+
 fn has_reporting_writer() -> bool {
     match SUPERVISOR.get() {
         Some(s) if s.pid == std::process::id() => s.parent.lock().unwrap_or_else(|e| e.into_inner()).is_some(),

@@ -28,6 +28,7 @@ pub(crate) mod executable;
 mod setup_file;
 use crate::build::plan::Plan;
 use crate::build::plan_cache;
+use crate::prints::Printed;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -1333,15 +1334,22 @@ fn extract_log_tail(text: &str, max_lines: usize) -> String {
     lines[start..].join("\n")
 }
 
+/// End with the error `summary` of a build that wrote `log`, which stays where a finished build has its own.
 fn fail_with_log(summary: &str, log: &Path) -> ! {
-    fail(&error_with_log(summary, log))
+    let kept = log.with_file_name("build.log");
+    match std::fs::rename(log, &kept) {
+        Ok(()) => fail(&error_with_log(summary, &kept)),
+        // It goes with this process.
+        Err(_) => fail(&format!("{summary}\n{}", log_tail(log))),
+    }
+}
+
+fn log_tail(log: &Path) -> String {
+    std::fs::read(log).map(|text| extract_log_tail(&String::from_utf8_lossy(&text), 20)).unwrap_or_default()
 }
 
 fn error_with_log(summary: &str, log: &Path) -> String {
-    let tail = std::fs::read_to_string(log)
-        .ok()
-        .map(|s| extract_log_tail(&s, 20))
-        .unwrap_or_default();
+    let tail = log_tail(log);
     if tail.is_empty() {
         format!("{summary} (see {})", log.display())
     } else {
@@ -2909,6 +2917,13 @@ pub(crate) fn fail(message: &str) -> ! {
     exit_clean(1)
 }
 
+/// End a command whose output could not be written.
+pub(crate) fn fail_output(error: std::io::Error) -> ! {
+    eprintln!("error: write the output: {error}");
+    cleanup_temp_dirs();
+    std::process::exit(1)
+}
+
 fn fail_usage(message: &str) -> ! {
     clear_any_transient();
     eprintln!("error: {message}");
@@ -3822,8 +3837,8 @@ fn print_resolver_output(cfg: BuildCfg, output: &[u8]) {
     if !output.is_empty() && (cfg.show_info() || cfg.is_raw_lean()) {
         clear_any_transient();
         match cfg.stream {
-            LogStream::Build => std::io::Write::write_all(&mut std::io::stdout(), output).expect("print the resolver's output"),
-            LogStream::Other => std::io::Write::write_all(&mut std::io::stderr(), output).expect("print the resolver's output"),
+            LogStream::Build => std::io::Write::write_all(&mut std::io::stdout(), output).printed(),
+            LogStream::Other => std::io::Write::write_all(&mut std::io::stderr(), output).printed(),
         }
     }
 }
@@ -5540,7 +5555,8 @@ impl Workspace {
             strip_list.push(kept_path);
             let strip_refs: Vec<&Path> = strip_list.iter().map(PathBuf::as_path).collect();
             let inner_given = resolver_given(&resolver, &self.base);
-            std::fs::create_dir_all(entry.parent().expect("the plans' directory")).expect("create the plans' directory");
+            // Without it the plan is made again next time.
+            let _ = std::fs::create_dir_all(entry.parent().expect("the plans' directory"));
             let source_set: std::collections::HashSet<&Path> = plan
                 .modules
                 .iter()
@@ -6406,8 +6422,9 @@ impl Workspace {
             let from_stock: Vec<_> = unbuilt.iter().copied().filter(|m| Some(m.file.as_path()) != checked).collect();
             let oleans = self.compute_plan_oleans(&plan.workspace, &from_stock, &cached, cfg);
             if cfg.olean_only && oleans.is_empty() && !has_any_cached_artifact(&cache, base_view, &unbuilt, &settings, native_keys, &self.dir) {
-                std::fs::create_dir_all(out).expect("create the build directory");
-                std::fs::write(out.join("status.jsonl"), "").expect("write empty status");
+                let status = out.join("status.jsonl");
+                std::fs::create_dir_all(out).and_then(|()| std::fs::write(&status, ""))
+                    .unwrap_or_else(|e| fail(&format!("write {}: {e}", status.display())));
                 for m in &unbuilt {
                     if scope.needed.contains(m.name.as_str()) && !dep_failed.contains(&m.name) {
                         dep_failed.push(m.name.clone());
@@ -7454,7 +7471,7 @@ impl Workspace {
         env.push(("LAKE_NO_CACHE", "1".into()));
         let (code, _, output) = self.run_jobs(&res, &args, &leap, &env);
         if code != 0 {
-            std::io::Write::write_all(&mut std::io::stderr(), format_resolver_output(&output).as_bytes()).expect("print the resolver's output");
+            std::io::Write::write_all(&mut std::io::stderr(), format_resolver_output(&output).as_bytes()).printed();
             exit_clean(1);
         }
         serde_json::from_str(&std::fs::read_to_string(&out).unwrap_or_else(|e| fail(&format!("{}: {e}", out.display()))))
@@ -7512,8 +7529,8 @@ impl Workspace {
         if !output.is_empty() && (code != 0 || cfg.show_info()) {
             let formatted = format_resolver_output(&output);
             match cfg.stream {
-                LogStream::Build if code == 0 => std::io::Write::write_all(&mut std::io::stdout(), formatted.as_bytes()).expect("print target output"),
-                _ => std::io::Write::write_all(&mut std::io::stderr(), formatted.as_bytes()).expect("print target output"),
+                LogStream::Build if code == 0 => std::io::Write::write_all(&mut std::io::stdout(), formatted.as_bytes()).printed(),
+                _ => std::io::Write::write_all(&mut std::io::stderr(), formatted.as_bytes()).printed(),
             }
         }
         if code != 0 { exit_clean(1); }
@@ -7646,8 +7663,8 @@ impl Workspace {
         if !output.is_empty() && (code != 0 || cfg.show_info()) {
             let formatted = format_resolver_output(&output);
             match cfg.stream {
-                LogStream::Build if code == 0 => std::io::Write::write_all(&mut std::io::stdout(), formatted.as_bytes()).expect("print the resolver's output"),
-                _ => std::io::Write::write_all(&mut std::io::stderr(), formatted.as_bytes()).expect("print the resolver's output"),
+                LogStream::Build if code == 0 => std::io::Write::write_all(&mut std::io::stdout(), formatted.as_bytes()).printed(),
+                _ => std::io::Write::write_all(&mut std::io::stderr(), formatted.as_bytes()).printed(),
             }
         }
         if code != 0 { exit_clean(1); }
@@ -10864,20 +10881,20 @@ fn emit_status_row_ref_to_writers(
     if is_target && status != Some("blocked") && let Some(file) = scope.lean_file {
         clear_transient_on(cfg.stream, stderr_w);
         for warning in plan_warnings.get(m).copied().unwrap_or_default() {
-            writeln!(stderr_w, "{warning}").expect("write the build's log");
+            writeln!(stderr_w, "{warning}").printed();
         }
         let lines = format_lean_messages(messages, file);
         let has_error = lines.iter().any(|(severity, _)| *severity == "error");
         if file.json && let Some(jtext) = json_messages {
-            stdout_w.write_all(jtext.as_bytes()).expect("write lean json output");
+            stdout_w.write_all(jtext.as_bytes()).printed();
         } else {
             for (_, text) in &lines {
-                stdout_w.write_all(text.as_bytes()).expect("write lean output");
+                stdout_w.write_all(text.as_bytes()).printed();
             }
         }
         let _ = stdout_w.flush();
         if status == Some("failed") && !has_error {
-            writeln!(stderr_w, "error: {m}: {}", row.reason.unwrap_or("failed")).expect("write lean error");
+            writeln!(stderr_w, "error: {m}: {}", row.reason.unwrap_or("failed")).printed();
         }
         let _ = stderr_w.flush();
         return (status != Some("built") || has_error).then(|| m.to_owned()).into_iter().collect();
@@ -10890,11 +10907,10 @@ fn emit_status_row_ref_to_writers(
             return Vec::new();
         }
         for (_, text) in &lines {
-            stderr_w.write_all(text.as_bytes()).expect("write dependency error");
+            stderr_w.write_all(text.as_bytes()).printed();
         }
         if status == Some("failed") && !has_error {
-            writeln!(stderr_w, "error: {m}: {}", row.reason.unwrap_or("failed"))
-                .expect("write dependency error");
+            writeln!(stderr_w, "error: {m}: {}", row.reason.unwrap_or("failed")).printed();
         }
         let _ = stderr_w.flush();
         return vec![m.to_owned()];
@@ -10919,15 +10935,15 @@ fn emit_status_row_ref_to_writers(
             let icon = if has_output { '⚠' } else { '✔' };
             let verb = if failed { "Running" } else { "Ran" };
             let header = format!("{icon} {progress} {verb} {m}");
-            writeln!(w, "{}", format_status_header(&header, cfg.use_ansi, false, has_output, lv)).expect("write the build's log");
+            writeln!(w, "{}", format_status_header(&header, cfg.use_ansi, false, has_output, lv)).printed();
             if has_output {
                 for warning in warnings {
-                    writeln!(w, "{warning}").expect("write the build's log");
+                    writeln!(w, "{warning}").printed();
                 }
             }
         }
         if verbose_progress && !scope.no_ir_arts.contains(m) {
-            writeln!(w, "✔ {progress} Ran {m}:irArts").expect("write the build's log");
+            writeln!(w, "✔ {progress} Ran {m}:irArts").printed();
         }
         let _ = w.flush();
         return failed.then(|| m.to_owned()).into_iter().collect();
@@ -11000,33 +11016,32 @@ fn emit_status_row_ref_to_writers(
     let header = format!("{icon} {progress} {verb} {label}{elapsed}");
     let styled_header = format_status_header(&header, cfg.use_ansi, row_failed, has_output, max_lv);
     if cfg.use_ansi && !has_output {
-        write!(w, "{ANSI_CLEAR_LINE}{styled_header}").expect("write the build's log");
+        write!(w, "{ANSI_CLEAR_LINE}{styled_header}").printed();
         TRANSIENT_STREAM.store(stream_code(cfg.stream), std::sync::atomic::Ordering::Release);
         let _ = w.flush();
         return failed;
     }
     clear_transient_on(cfg.stream, w);
-    writeln!(w, "{styled_header}").expect("write the build's log");
+    writeln!(w, "{styled_header}").printed();
     if has_output {
         let min_msg_lv = if row_failed { LogLevel::Trace } else { cfg.out_level };
         let trace_line = told_command.filter(|_| min_msg_lv == LogLevel::Trace).or_else(|| row_failed.then(command).flatten());
         for (severity, line) in &lines[..plan_warning_count] {
             if LogLevel::of_severity(severity) >= min_msg_lv {
-                writeln!(w, "{line}").expect("write the build's log");
+                writeln!(w, "{line}").printed();
             }
         }
         if let Some(trace) = trace_line {
-            writeln!(w, "{trace}").expect("write the build's log");
+            writeln!(w, "{trace}").printed();
         }
         for (severity, line) in &lines[plan_warning_count..] {
             if LogLevel::of_severity(severity) >= min_msg_lv {
-                writeln!(w, "{line}").expect("write the build's log");
+                writeln!(w, "{line}").printed();
             }
         }
     }
     if status == Some("failed") && !has_error {
-        writeln!(w, "error: {m}: {}", row.reason.unwrap_or("failed"))
-            .expect("write the build's log");
+        writeln!(w, "error: {m}: {}", row.reason.unwrap_or("failed")).printed();
     }
     // Lake's `irArts` job of the module consumes its import info too, so its log repeats the import info's warnings
     // whenever the module's own job runs or replays. When the module's job fails, the `irArts` job fails with it and
@@ -11044,11 +11059,10 @@ fn emit_status_row_ref_to_writers(
             let icon = if ir_output { '⚠' } else { '✔' };
             let verb = if ir_failed { "Running" } else { "Ran" };
             let header = format!("{icon} {progress} {verb} {m}:irArts");
-            writeln!(w, "{}", format_status_header(&header, cfg.use_ansi, false, ir_output, ir_lv))
-                .expect("write the build's log");
+            writeln!(w, "{}", format_status_header(&header, cfg.use_ansi, false, ir_output, ir_lv)).printed();
             if ir_output {
                 for warning in warnings {
-                    writeln!(w, "{warning}").expect("write the build's log");
+                    writeln!(w, "{warning}").printed();
                 }
             }
         }
@@ -11479,16 +11493,16 @@ fn finish_report(failed: &[String], cfg: BuildCfg) -> bool {
     clear_transient_on(cfg.stream, &mut *w);
     if failed.is_empty() {
         if cfg.stream == LogStream::Build && cfg.show_progress() {
-            writeln!(w, "Build completed successfully.").expect("write the build's log");
+            writeln!(w, "Build completed successfully.").printed();
         }
         let _ = w.flush();
         return false;
     }
-    writeln!(w, "Some required targets logged failures:").expect("write the build's log");
+    writeln!(w, "Some required targets logged failures:").printed();
     for m in failed {
-        writeln!(w, "- {m}").expect("write the build's log");
+        writeln!(w, "- {m}").printed();
     }
-    writeln!(w, "error: build failed").expect("write the build's log");
+    writeln!(w, "error: build failed").printed();
     let _ = w.flush();
     true
 }
@@ -13071,8 +13085,8 @@ pub(crate) fn lake_options(dir: &Path, modules: &[&str]) -> serde_json::Map<Stri
                 .unwrap_or_else(|e| fail(&e.message(dir)));
             let resolver = resolver(&toolchain);
             let list = entry.with_extension(format!("modules-{}", leap_sys::fs::unique_name()));
-            std::fs::create_dir_all(entry.parent().expect("the options' directory")).expect("create the options' directory");
-            std::fs::write(&list, missing.join("\n")).expect("write the modules to resolve");
+            std::fs::create_dir_all(entry.parent().expect("the options' directory")).and_then(|()| std::fs::write(&list, missing.join("\n")))
+                .unwrap_or_else(|e| fail(&format!("write {}: {e}", list.display())));
             let args = [String::from("options"), list.display().to_string(), prefix.display().to_string()];
             let frontend_cache_out = frontend_options_cache_path(&resolver);
             let mut env = resolver_given(&resolver, &toolchain).to_vec();
@@ -13524,7 +13538,7 @@ pub fn meta_export(args: &[String]) -> i32 {
     run.extend(rest.iter().cloned());
     let leap = leap_sys::process::current_exe().expect("this executable");
     let (code, _, output) = run_main(&program, "Leap.TermElab", &run, &leap, &std::env::current_dir().expect("the current directory"), &[]);
-    std::io::Write::write_all(&mut std::io::stdout(), &output).expect("print the exporter's output");
+    std::io::Write::write_all(&mut std::io::stdout(), &output).printed();
     code
 }
 
@@ -13862,7 +13876,7 @@ impl Follow {
             LogStream::Build => Box::new(std::io::stdout().lock()),
             LogStream::Other => Box::new(std::io::stderr().lock()),
         };
-        out.write_all(&new).and_then(|()| out.flush()).expect("print the program's output");
+        out.write_all(&new).and_then(|()| out.flush()).printed();
     }
 }
 
