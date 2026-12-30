@@ -1,10 +1,9 @@
 #![forbid(unsafe_code)]
 //! Pure safe-Rust direct reader for Lean 4 `.olean` / `.olean.server` / `.olean.private` compacted regions.
 //!
-//! Validates the `.olean` header, exact toolchain identity, `data_size`, trailer (`num_closures == 0 && num_libs == 0`),
-//! and non-overlapping base spans on open, then validates every visited object on demand (alignment, bounds, strict DAG
-//! ordering `child_off < parent_off` within a part or into an earlier part, `rc == 0`, constructor tag/arity/size, UTF-8
-//! NUL-terminated strings, and self-owned GMP limbs).
+//! Validates the `.olean` header, exact toolchain identity and non-overlapping base spans on open, then validates every
+//! visited object on demand (alignment, bounds, strict DAG ordering `child_off < parent_off` within a part or into an
+//! earlier part, `rc == 0`, constructor tag/arity/size, UTF-8 NUL-terminated strings, and self-owned GMP limbs).
 //!
 //! Unlike `lean_rt::verified::Image`, this reader performs zero `unsafe`, zero full-file pointer relocation, zero
 //! `AtomicPtr` buffer duplication, and never traverses `ModuleData.entries` (environment extensions).
@@ -15,9 +14,10 @@ use std::borrow::Cow;
 use std::io::{self, Read};
 use std::path::Path;
 
+/// A header's size, then the root's word.
 const HEADER: usize = 88;
-const DATA_OFFSET: usize = HEADER + 8;
-const VERSION: u8 = 4;
+/// The format version of Lean 4.36's images.
+const VERSION: u8 = 2;
 const GMP: u8 = 1;
 const MAX_CTOR_TAG: u8 = 243;
 const ARRAY_TAG: u8 = 246;
@@ -34,7 +34,6 @@ pub(super) struct OleanBufPool {
 struct SafePart<'a> {
     bytes: Cow<'a, [u8]>,
     base: usize,
-    data_end: usize,
     root: usize,
 }
 
@@ -127,7 +126,7 @@ fn parse_part<'a>(
 ) -> Result<SafePart<'a>, String> {
     let at = |what: String| format!("{}: {what}", path.display());
     let len = bytes.len();
-    if len < DATA_OFFSET + 16 || len % 8 != 0 {
+    if len < HEADER + 8 || len % 8 != 0 {
         return Err(at(format!("{len} bytes, not an image")));
     }
     if &bytes[0..5] != b"olean" {
@@ -152,29 +151,17 @@ fn parse_part<'a>(
         )));
     }
     let base = read_u64(&bytes, 80) as usize;
-    let data_size = read_u64(&bytes, HEADER) as usize;
-    if data_size < 8 || data_size % 8 != 0 {
-        return Err(at(format!("data_size {data_size:#x}")));
-    }
-    let Some(data_end) = DATA_OFFSET.checked_add(data_size).filter(|&end| end + 8 == len) else {
-        return Err(at(format!("data_size {data_size:#x} does not match image length {len:#x}")));
-    };
-    let num_closures = read_u32(&bytes, data_end);
-    let num_libs = read_u32(&bytes, data_end + 4);
-    if num_closures != 0 || num_libs != 0 {
-        return Err(at(format!("image trailer has {num_closures} closures and {num_libs} libs")));
-    }
-    if base % 8 != 0 || base.checked_add(data_end).is_none() {
+    if base % 8 != 0 || base.checked_add(len).is_none() {
         return Err(at(format!("base address {base:#x}")));
     }
-    if let Some(p) = earlier.iter().find(|p| base < p.base + p.data_end && p.base < base + data_end) {
+    if let Some(p) = earlier.iter().find(|p| base < p.base + p.bytes.len() && p.base < base + len) {
         return Err(at(format!("base address {base:#x} overlaps an earlier part's at {:#x}", p.base)));
     }
-    if data_end > u32::MAX as usize {
-        return Err(at(format!("{data_end} bytes, more than a part holds")));
+    if len > u32::MAX as usize {
+        return Err(at(format!("{len} bytes, more than a part holds")));
     }
-    let root = read_u64(&bytes, DATA_OFFSET) as usize;
-    Ok(SafePart { bytes, base, data_end, root })
+    let root = read_u64(&bytes, HEADER) as usize;
+    Ok(SafePart { bytes, base, root })
 }
 
 impl<'a> SafeOlean<'a> {
@@ -262,7 +249,7 @@ impl<'a> SafeOlean<'a> {
 
     pub(super) fn root(&self, part_idx: usize) -> Result<ObjRef, String> {
         let p = &self.parts[part_idx];
-        match self.resolve_ptr(p.root as u64, part_idx, p.data_end)? {
+        match self.resolve_ptr(p.root as u64, part_idx, p.bytes.len())? {
             Val::Heap(o) => Ok(o),
             Val::Scalar(_) => Err("olean root is a scalar, not a ModuleData".into()),
         }
@@ -282,17 +269,17 @@ impl<'a> SafeOlean<'a> {
             let mut found: Option<(usize, usize)> = None;
             // Fast path: check `parent_part` first (most pointers are intra-part).
             let cur = &self.parts[parent_part];
-            if addr >= cur.base + DATA_OFFSET + 8 && addr < cur.base + parent_off {
+            if addr >= cur.base + HEADER + 8 && addr < cur.base + parent_off {
                 let off = addr - cur.base;
-                if off + 8 <= cur.data_end {
+                if off + 8 <= cur.bytes.len() {
                     found = Some((parent_part, off));
                 }
             } else {
                 for pi in (0..parent_part).rev() {
                     let ep = &self.parts[pi];
-                    if addr >= ep.base + DATA_OFFSET + 8 && addr < ep.base + ep.data_end {
+                    if addr >= ep.base + HEADER + 8 && addr < ep.base + ep.bytes.len() {
                         let off = addr - ep.base;
-                        if off + 8 <= ep.data_end {
+                        if off + 8 <= ep.bytes.len() {
                             found = Some((pi, off));
                             break;
                         }
@@ -316,7 +303,7 @@ impl<'a> SafeOlean<'a> {
                 if thunk_depth > 64 {
                     return Err("olean thunk chain too deep".into());
                 }
-                if off + 24 > p.data_end {
+                if off + 24 > p.bytes.len() {
                     return Err("truncated olean thunk".into());
                 }
                 if read_u64(pb, off + 16) != 0 {
@@ -332,7 +319,7 @@ impl<'a> SafeOlean<'a> {
                 continue;
             }
             if tag <= MAX_CTOR_TAG {
-                if cs_sz < 8 + 8 * objs || off + cs_sz > p.data_end {
+                if cs_sz < 8 + 8 * objs || off + cs_sz > p.bytes.len() {
                     return Err(format!("olean ctor at {off:#x} invalid size {cs_sz} for {objs} fields"));
                 }
             }
@@ -394,7 +381,7 @@ impl<'a> SafeOlean<'a> {
             return Err(format!("expected Array (tag {ARRAY_TAG}), got tag {}", o.tag));
         }
         let p = &self.parts[o.part];
-        let rest = p.data_end - o.off;
+        let rest = p.bytes.len() - o.off;
         if rest < 24 {
             return Err("truncated olean Array".into());
         }
@@ -422,7 +409,7 @@ impl<'a> SafeOlean<'a> {
             return Err(format!("expected String (tag {STRING_TAG}), got tag {}", o.tag));
         }
         let p = &self.parts[o.part];
-        let rest = p.data_end - o.off;
+        let rest = p.bytes.len() - o.off;
         if rest < 32 {
             return Err("truncated olean String".into());
         }
@@ -465,7 +452,7 @@ impl<'a> SafeOlean<'a> {
             return Err(format!("expected Nat MPZ (tag {MPZ_TAG}), got tag {}", o.tag));
         }
         let p = &self.parts[o.part];
-        let rest = p.data_end - o.off;
+        let rest = p.bytes.len() - o.off;
         if rest < 24 {
             return Err("truncated olean MPZ".into());
         }
@@ -489,7 +476,7 @@ impl<'a> SafeOlean<'a> {
     /// Read `(is_module, imports_array_obj)` from `ModuleData` root of `part_idx`.
     pub(super) fn module_header(&self, part_idx: usize) -> Result<(bool, ObjRef), String> {
         let root = self.root(part_idx)?;
-        self.check_ctor(root, 0, 7, 65, "Lean.ModuleData")?;
+        self.check_ctor(root, 0, 5, 49, "Lean.ModuleData")?;
         let is_module = self.scalar_u8(root, 0) != 0;
         let imports = self.field_heap(root, 0, "ModuleData.imports")?;
         let _ = self.array_len(imports)?;
@@ -499,7 +486,7 @@ impl<'a> SafeOlean<'a> {
     /// Read `(is_module, constants_array_obj)` from `ModuleData` root of `part_idx`.
     pub(super) fn module_constants(&self, part_idx: usize) -> Result<(bool, ObjRef), String> {
         let root = self.root(part_idx)?;
-        self.check_ctor(root, 0, 7, 65, "Lean.ModuleData")?;
+        self.check_ctor(root, 0, 5, 49, "Lean.ModuleData")?;
         let is_module = self.scalar_u8(root, 0) != 0;
         let constants = self.field_heap(root, 2, "ModuleData.constants")?;
         let _ = self.array_len(constants)?;
