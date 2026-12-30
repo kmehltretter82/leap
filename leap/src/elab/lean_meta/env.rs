@@ -17495,9 +17495,15 @@ pub(super) fn run_module_main<C: Core>(rt: &mut Rt<H<C>>, args: &[String], app_p
         }
         let env = environment(rt, module)?;
         rt.host.eval_envs.push(env.clone());
-        let res = run_inits_and_main(rt, env.ref_handle(), main.borrow(), list.borrow());
+        let prep = prepare_inits_and_main(rt, env.ref_handle(), main.borrow());
         rt.host.eval_envs.pop();
-        res
+        drop(env);
+        match prep? {
+            MainPrepared::Exit(code) => Ok(code),
+            MainPrepared::Ready { action, arity, returns_uint32 } => {
+                execute_main(rt, action, arity, returns_uint32, list.borrow())
+            }
+        }
     })();
     rt.host.console_to_process = to_process;
     rt.io.app_path = toolchain_app;
@@ -17569,7 +17575,12 @@ fn run_program_inits<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Option<u32>>
     Ok(None)
 }
 
-fn run_inits_and_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Name>, args: Ref<'_>) -> R<u32> {
+enum MainPrepared {
+    Exit(u32),
+    Ready { action: Obj, arity: u32, returns_uint32: bool },
+}
+
+fn prepare_inits_and_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Name>) -> R<MainPrepared> {
     let opts = super::options::header(rt)?;
     let opts = opts.borrow();
     rt.initializing += 1;
@@ -17578,12 +17589,13 @@ fn run_inits_and_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, le
     if let Err(error) = out?.into_result() {
         let message = lean_rt::calls::io_error_to_string(rt, error)?;
         eprintln!("uncaught exception: {}", message.borrow().as_str());
-        return Ok(1);
+        return Ok(MainPrepared::Exit(1));
     }
-    run_main_in(rt, env, main, args)
+    let (action, arity, returns_uint32) = prepare_main(rt, env, main)?;
+    Ok(MainPrepared::Ready { action, arity, returns_uint32 })
 }
 
-fn run_main_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Name>, args: Ref<'_>) -> R<u32> {
+fn prepare_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Name>) -> R<(Obj, u32, bool)> {
     let value = eval_const_in(rt, env, main)?;
     if value.borrow().tag() == 0 {
         return trap(value.borrow().field(0).str().to_owned());
@@ -17591,6 +17603,11 @@ fn run_main_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Nam
     let f = rt.fun_id_of(main);
     let arity = rt.arity(f).expect("main's loaded IR");
     let action = value.borrow().field(0).to_owned();
+    let returns_uint32 = lean_rt::calls::main_returns_uint32(rt, env.to_owned())?;
+    Ok((action, arity, returns_uint32))
+}
+
+fn execute_main<C: Core>(rt: &mut Rt<H<C>>, action: Obj, arity: u32, returns_uint32: bool, args: Ref<'_>) -> R<u32> {
     let result: Obj = match arity {
         1 => rt.apply_obj(action, [Obj::scalar(0)])?,
         2 => rt.apply_obj(action, [args.to_owned(), Obj::scalar(0)])?,
@@ -17604,13 +17621,18 @@ fn run_main_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Nam
         eprintln!("uncaught exception: {}", message.borrow().as_str());
         return Ok(1);
     }
-    if lean_rt::calls::main_returns_uint32(rt, env.to_owned())? {
+    if returns_uint32 {
         let status = result.borrow().field(0);
         status.is_scalar().then(|| status.unbox()).and_then(|s| u32::try_from(s).ok())
             .ok_or_else(|| Trap("main returned an invalid UInt32".into()))
     } else {
         Ok(0)
     }
+}
+
+fn run_main_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Name>, args: Ref<'_>) -> R<u32> {
+    let (action, arity, returns_uint32) = prepare_main(rt, env, main)?;
+    execute_main(rt, action, arity, returns_uint32, args)
 }
 
 /// Give the declarations local to this evaluation their own runtime names
