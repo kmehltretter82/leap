@@ -7957,6 +7957,8 @@ pub(crate) fn load_dynamic_delta_modules<C: crate::core::Core>(
                 len: kernel_len as u64,
                 hash: kernel_hash,
             };
+            let mapped_k = meta.root_kernels.sources.image_index(k_idx);
+            meta.root_kernels.sources.registered.push((mapped_k, mod_name.clone()));
             meta.root_kernels.sources.imported.push((native, at, false));
             meta.root_kernels.mark_dynamic(k_idx);
             if let Some(mods) = meta.modules.as_mut() {
