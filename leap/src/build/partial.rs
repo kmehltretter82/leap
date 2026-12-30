@@ -1,7 +1,7 @@
 //! Partial artifacts, the leap cache's base tier: an artifact whose file ends at its first theorem-proof node
-//! ([`cut`]). The artifact format puts the Constants section's proof nodes, the Kernel section and the ColdEntries
-//! section last (`artifact::FILE_ORDER`), so the prefix holds everything an importing build reads but theorem proofs,
-//! the kernel's declarations and cold entries; the rest, the artifact's deferred suffix, is a frame of the archive's
+//! ([`cut`]). The artifact format puts the Constants section's proof nodes, the Kernel section, the ColdEntries
+//! section and the Ilean section last (`artifact::FILE_ORDER`), so the prefix holds everything an importing build reads but
+//! theorem proofs, the kernel's declarations, cold entries and references; the rest, the artifact's deferred suffix, is a frame of the archive's
 //! deferred pack on the server. `leap cache get` writes a partial artifact at its place in the user's store with its
 //! record beside the store (`partial/HASH.json`, [`Record`]), from the archive, whose SHA-256 the server's `.sha256`
 //! names: the record binds the artifact, its cut and the digests of its prefix and suffix. The record admits the prefix
@@ -373,8 +373,8 @@ pub(crate) fn check_prefix(bytes: &[u8], hash: &Hash, record: &Record) -> Result
     Artifact::check_prefix(bytes, hash, cut, super::const_section::ConstSectionLayout::proof_nodes_at)
 }
 
-/// Where the artifact `a`'s deferred suffix begins: its Constants section's first theorem-proof node, which the Kernel
-/// and ColdEntries sections follow to the end of the file.
+/// Where the artifact `a`'s deferred suffix begins: its Constants section's first theorem-proof node, which the Kernel,
+/// ColdEntries and Ilean sections follow to the end of the file.
 pub(crate) fn cut(a: &Artifact) -> Result<usize, String> {
     let (at, len, _) = a.place(Section::Constants)?;
     let proofs = super::const_section::ConstSectionLayout::proof_nodes_at(a.section_lazy(Section::Constants)?, len)?;
@@ -481,13 +481,19 @@ fn fetch_frame(d: &Deferred) -> Result<Vec<u8>, String> {
     decode_frame(&d.url, &compressed)
 }
 
-/// The bytes `at..at + len` of `url`, by an HTTP range request.
+/// For how many seconds a request of [`fetch_range`] may bring nothing before it is given up.
+const STALLED: &str = if cfg!(test) { "1" } else { "30" };
+
+/// The bytes `at..at + len` of `url`, by an HTTP range request, however slow, but given up when it stalls ([`STALLED`]).
 fn fetch_range(url: &str, at: u64, len: u64) -> Result<Vec<u8>, String> {
     let mut curl = std::process::Command::new("curl");
-    curl.args(["--silent", "--show-error", "--location", "--fail", "--retry", "2", "--range"])
+    curl.args(["--silent", "--show-error", "--location", "--fail", "--no-buffer", "--retry", "2"])
+        .args(["--connect-timeout", STALLED, "--speed-limit", "1", "--speed-time", STALLED, "--range"])
         .arg(format!("{at}-{}", at + len - 1))
         .arg(url);
-    leap_sys::process::die_with_parent_cmd(&mut curl);
+    // Nothing is set up in the child, whose start would otherwise fork this process and copy its page tables: 40 ms for one with
+    // Mathlib loaded, and a search makes hundreds of requests. A `curl` that outlives this process ends at its closed pipe with the
+    // next bytes that come, which it doesn't hold back (`--no-buffer`), or when it stalls.
     let out = curl.output().map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
         return Err(format!("{url}: {} ({})", String::from_utf8_lossy(&out.stderr).trim(), out.status));
@@ -696,6 +702,23 @@ pub(crate) fn whole(path: &Path, hash: &Hash) -> Result<PathBuf, CacheError> {
     Ok(path.to_path_buf())
 }
 
+/// The file of the artifact `hash` at `path`, of the directory `directory`, open, with its section `section` in it: as it is when it
+/// reaches so far, whatever the cache has beside it, else once the artifact is completed ([`whole`]).
+pub(crate) fn open_with(path: &Path, hash: &Hash, directory: &crate::artifact::Directory, section: Section) -> Result<std::fs::File, CacheError> {
+    let fail = |cause: String| CacheError { artifact: *hash, module: None, theorem: None, cause: format!("{}: {cause}", path.display()) };
+    let open = |path: &Path| -> Result<(std::fs::File, usize), CacheError> {
+        let file = std::fs::File::open(path).map_err(|e| fail(leap_sys::mmap::unless_limit(e).to_string()))?;
+        let len = file.metadata().map_err(|e| fail(e.to_string()))?.len() as usize;
+        Ok((file, len))
+    };
+    let (file, len) = open(path)?;
+    if directory.within(section, len) { return Ok(file); }
+    // The very file that is read: a record that was removed meanwhile leaves the prefix.
+    let (file, len) = open(&whole(path, hash)?)?;
+    if !directory.within(section, len) { return Err(fail(format!("{len} bytes, without its {section:?}, and no record admits it as a prefix"))); }
+    Ok(file)
+}
+
 /// [`whole`], ending the process on a cache failure ([`fatal`]).
 pub(crate) fn whole_or_exit(path: &Path, hash: &Hash) -> PathBuf {
     whole(path, hash).unwrap_or_else(|e| fatal(&e))
@@ -707,6 +730,46 @@ pub(crate) fn whole_artifact(a: Artifact) -> Result<Artifact, CacheError> {
     let path = whole(&a.path, &a.hash)?;
     Artifact::remap(&path, &a.hash, &a.header, a.directory())
         .map_err(|cause| CacheError { artifact: a.hash, module: Some(a.header.module.clone()), theorem: None, cause })
+}
+
+/// Complete any partial artifacts among `items` (`(path_in_set, hash, module_name)`): first batch-complete
+/// those still partial in the user's cache (`complete_all`, fetching each deferred frame once), then link
+/// or complete each partial file in place via [`whole`].
+pub(crate) fn complete_set_artifacts(items: &[(PathBuf, Hash, Option<String>)]) -> Result<(), String> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let cache = crate::artifact::user_cache();
+    if fetch_allowed().is_ok() && crate::elab::lean_meta::cache_base_dir().is_none() {
+        let store = cache.join("artifacts");
+        let batch_hashes: Vec<Hash> = items
+            .iter()
+            .map(|(_, hash, _)| *hash)
+            .filter(|hash| crate::artifact::path(&store, hash).is_file())
+            .collect();
+        if !batch_hashes.is_empty() {
+            let _ = complete_all(&cache, &batch_hashes);
+        }
+    }
+    for (path, hash, module) in items {
+        whole(path, hash).map_err(|mut e| {
+            if e.module.is_none() {
+                e.module = module.clone();
+            }
+            e.to_string()
+        })?;
+    }
+    Ok(())
+}
+
+/// Complete any partial artifacts among `modules` whose file is shorter than their directory's end.
+pub(crate) fn complete_modules(modules: &[&super::deps::Module]) -> Result<(), String> {
+    let items: Vec<(PathBuf, Hash, Option<String>)> = modules
+        .iter()
+        .filter(|m| !std::fs::metadata(&m.path).is_ok_and(|meta| meta.len() >= m.directory.end() as u64))
+        .map(|m| (m.path.clone(), m.hash, Some(m.header.module.clone())))
+        .collect();
+    complete_set_artifacts(&items)
 }
 
 /// Check the artifact `a` against its hash ([`Artifact::verify`]); a partial artifact's prefix against its record
@@ -761,9 +824,55 @@ pub(crate) mod tests {
     use crate::env::{Block, Const, Env, Kind, Store};
 
     /// An artifact whose Constants section has a theorem, so proof nodes end it, with the Records section `records` and
-    /// Kernel and ColdEntries sections.
+    /// Kernel, ColdEntries and Ilean sections.
     pub(in crate::build) fn artifact(store: &Path, records: &[u8]) -> Hash {
         artifact_with(store, records, &[4u8; 5000])
+    }
+
+    /// A server for a test at `address`, stopped when this is dropped.
+    struct Served { address: std::net::SocketAddr, stop: std::sync::Arc<std::sync::atomic::AtomicBool>, thread: Option<std::thread::JoinHandle<()>> }
+
+    impl Drop for Served {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            // The connection it waits for.
+            let _ = std::net::TcpStream::connect(self.address);
+            let _ = self.thread.take().expect("the server's thread").join();
+        }
+    }
+
+    /// A range whose server falls silent after its headers is given up, and one that trickles in is not.
+    #[test]
+    fn a_stalled_range_is_given_up_and_a_slow_one_is_not() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (address, stop) = (listener.local_addr().unwrap(), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let stopped = stop.clone();
+        let thread = std::thread::spawn(move || for stream in listener.incoming() {
+            if stopped.load(std::sync::atomic::Ordering::SeqCst) { return; }
+            let mut stream = stream.unwrap();
+            std::thread::spawn(move || {
+                let mut request = [0u8; 4096];
+                let n = stream.read(&mut request).unwrap();
+                let _ = stream.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 8\r\nContent-Range: bytes 0-7/8\r\n\r\n");
+                if request[..n].starts_with(b"GET /slow") {
+                    for byte in b"12345678" {
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        let _ = stream.write_all(&[*byte]);
+                    }
+                }
+                // Silent until the client goes, but not for ever: a client that does not give up gets a range cut short.
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+                let _ = stream.read(&mut request);
+            });
+        });
+        let server = Served { address, stop, thread: Some(thread) };
+        std::thread::scope(|s| {
+            let stalled = s.spawn(|| fetch_range(&format!("http://{}/stalled", server.address), 0, 8));
+            assert_eq!(fetch_range(&format!("http://{}/slow", server.address), 0, 8).unwrap(), b"12345678");
+            let error = stalled.join().unwrap().unwrap_err();
+            assert!(error.contains("too slow"), "{error}");
+        });
     }
 
     /// [`artifact`] with the ColdEntries section `cold`, which its deferred part holds.
@@ -802,7 +911,8 @@ pub(crate) mod tests {
         let constants = super::super::const_section::write(&st, &[&c, &hidden], &Env::new(vec![]));
         let header = crate::artifact::Header { module: module.into(), origin: crate::artifact::Origin::Built, base: [0; 32], direct: vec![] };
         crate::artifact::store(store, &header, &[], &[(Section::Constants, &constants), (Section::Records, records),
-            (Section::Module, br#"{"cold_entries_exts":["Lean.declRangeExt"]}"#), (Section::Kernel, b"kernel"), (Section::ColdEntries, cold)]).unwrap()
+            (Section::Module, br#"{"cold_entries_exts":["Lean.declRangeExt"]}"#), (Section::Kernel, b"kernel"), (Section::ColdEntries, cold),
+            (Section::Ilean, &super::super::ilean::encode_section(b"{}"))]).unwrap()
     }
 
     /// Frames of a deferred pack each beginning where the one before ends make one run, fetched by one range request.
@@ -1010,7 +1120,7 @@ pub(crate) mod tests {
             let a = Artifact::map(&path, &hash).unwrap();
             assert!(a.is_partial());
             assert_eq!(a.section(Section::Records).unwrap(), b"records");
-            for s in [Section::Constants, Section::Kernel, Section::ColdEntries] {
+            for s in [Section::Constants, Section::Kernel, Section::ColdEntries, Section::Ilean] {
                 assert!(a.section(s).is_err() && a.section_lazy(s).is_err(), "{s:?}");
             }
             let (offset, _, _) = a.place(Section::Constants).unwrap();
@@ -1043,6 +1153,40 @@ pub(crate) mod tests {
             std::fs::remove_file(crate::artifact::partial_record(&cache, &hash)).unwrap();
             assert!(Artifact::map(&path, &hash).is_err() && Artifact::header(&path, &hash).is_err());
             assert!(Artifact::remap(&path, &hash, &header, &directory).is_err());
+        });
+    }
+
+    /// A section of a whole file is read whatever the cache has beside it: a record that doesn't parse, of another cut, or none that can be
+    /// read. Only a prefix without the section is completed, and one that no record admits is an error.
+    #[test]
+    fn a_whole_file_needs_no_record() {
+        in_home("build::partial::tests::a_whole_file_needs_no_record", 0, &[], || {
+            use std::io::Read;
+            let (cache, hash) = user_cache_with_artifact();
+            let served = cache.join("served");
+            std::fs::create_dir_all(&served).unwrap();
+            let url = format!("{}/deferred", super::super::dependency_cache::tests::serve(served.clone()));
+            let path = crate::artifact::path(&cache.join("artifacts"), &hash);
+            let (_, directory) = Artifact::header(&path, &hash).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            let read = || open_with(&path, &hash, &directory, Section::ColdEntries).map(|mut f| { let mut b = Vec::new(); f.read_to_end(&mut b).unwrap(); b });
+            let record = crate::artifact::partial_record(&cache, &hash);
+            std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+            std::fs::write(&record, "no record").unwrap();
+            assert_eq!(read().unwrap(), bytes);
+            std::fs::remove_dir_all(record.parent().unwrap()).unwrap();
+            std::fs::write(record.parent().unwrap(), "no directory").unwrap();
+            assert_eq!(read().unwrap(), bytes);
+            std::fs::remove_file(record.parent().unwrap()).unwrap();
+            let (_, _, frame) = install(&cache, &hash, &url, false);
+            std::fs::write(served.join("deferred"), &frame).unwrap();
+            assert!(std::fs::metadata(&path).unwrap().len() < bytes.len() as u64);
+            assert_eq!(read().unwrap(), bytes);
+            let (offset, len, _) = directory.place(Section::ColdEntries).unwrap();
+            let cut = offset + len - 1;
+            std::fs::write(&path, &bytes[..cut]).unwrap();
+            assert!(read().unwrap_err().cause.contains("without its ColdEntries"));
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), cut as u64, "left as it is");
         });
     }
 

@@ -1083,7 +1083,7 @@ impl Compactor {
     /// A compactor for external `.olean` / `CompactedRegion` files, stamping the active Lean patch header.
     pub fn new(base: usize, deps: Vec<Region>) -> Compactor {
         let active = crate::patches::active();
-        Self::with_header(base, deps, crate::verified::GMP, active.version, active.githash)
+        Self::with_header(base, deps, crate::verified::FLAGS, active.version, active.githash)
     }
 
     /// A compactor for leap's own internal `.leap` artifact sections, stamping the base Lean version header.
