@@ -1,0 +1,1 @@
+- `omega`, `assumption` and other steps that compare a term plus a number of 2^64 or more with a smaller number no longer stop with `maximum recursion depth has been reached` ([#1636](https://github.com/zksecurity/leap/issues/1636)).
