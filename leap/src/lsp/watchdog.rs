@@ -614,6 +614,10 @@ impl Watchdog {
                         let Some(path) = uri_to_path(&change.uri) else { continue };
                         match path.extension().and_then(|e| e.to_str()) {
                             Some("lean") => self.notify_stale_dependents(&change.uri),
+                            // Each worker knows whether its file uses the claim.
+                            Some("vclaim") => for worker in self.workers.values_mut() {
+                                let _ = worker.send(&Message::notification("$/leap/claimChanged", json!({ "uri": change.uri })));
+                            },
                             Some("ilean") => {
                                 // `FileChangeType`: 1 = Created, 2 = Changed, 3 = Deleted
                                 // (`Watchdog.lean:1292-1310`).
@@ -956,7 +960,8 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                 "registerOptions": {
                     "watchers": [
                         { "globPattern": "**/*.lean" },
-                        { "globPattern": "**/*.ilean" }
+                        { "globPattern": "**/*.ilean" },
+                        { "globPattern": "**/*.vclaim" }
                     ]
                 }
             }]

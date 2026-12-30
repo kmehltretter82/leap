@@ -223,6 +223,19 @@ pub fn try_available_memory() -> Option<u64> {
     }
 }
 
+/// The memory that a process elsewhere on this machine can still take: the system's available memory, whatever limits this
+/// process has.
+pub fn machine_available_memory() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        macos_available_memory().expect("available memory from host_statistics64")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        fs::read_to_string("/proc/meminfo").ok().and_then(|text| mem_available(&text)).expect("MemAvailable in /proc/meminfo")
+    }
+}
+
 /// The bytes of the `MemAvailable` line of `/proc/meminfo`'s text.
 #[cfg(any(target_os = "linux", test))]
 fn mem_available(meminfo: &str) -> Option<u64> {

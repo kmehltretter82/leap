@@ -215,7 +215,7 @@ def check(release: Release) -> None:
                 raise Refused(f"{build}'s metadata.json is not its tarball's")
             record = json.loads((build / "build.json").read_text())
             recorded = record["binaries"]
-            for binary in ("leap-elab", "leap-launch", "leap-unpack"):
+            for binary in ("leap-elab", "leap-launch", "leap-unpack", "leap-claim-verifier"):
                 member = tar.getmember(f"{name}/bin/{binary}")
                 if not member.isfile() or not member.mode & 0o100:
                     raise Refused(f"{build}'s {binary} is not a regular executable")

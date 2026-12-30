@@ -1,5 +1,6 @@
 use leap_elab::artifact;
 mod build;
+mod claims;
 mod cli;
 mod launch;
 mod lsp;
