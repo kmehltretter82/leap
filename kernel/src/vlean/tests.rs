@@ -3372,3 +3372,297 @@ fn standalone_read_and_check_refuses_vlean_sound_and_certificates() {
         assert_eq!(calls.load(Ordering::SeqCst), 0, "verifier must never be called ({label})");
     }
 }
+
+#[test]
+fn append_node_unshared_handles_cert_and_hash_parity() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    // Build `VLean.Accepted` and `VLean.sound` entirely with `append_node` (unshared handles) in
+    // OFF mode -> OFF guard still refuses canonical `VLean.sound` installation.
+    {
+        let mut off_input = setup_vlean_env(false);
+        let prop = off_input.append_node(Node::Sort(0));
+        let n_string = off_input.str_name(0, "String");
+        let e_string_1 = off_input.append_node(Node::Const(n_string, universe_args(&[])));
+        let e_string_2 = off_input.append_node(Node::Const(n_string, universe_args(&[])));
+        assert_ne!(e_string_1, e_string_2);
+        let n_vlean = off_input.str_name(0, "VLean");
+        let n_acc = off_input.str_name(n_vlean, "Accepted");
+        let n_sound = off_input.str_name(n_vlean, "sound");
+
+        let b0 = off_input.append_node(Node::Bound(0));
+        let b1 = off_input.append_node(Node::Bound(1));
+        let b2 = off_input.append_node(Node::Bound(2));
+        let acc_ty_2 = off_input.append_node(Node::Pi(prop, prop));
+        let acc_ty_1 = off_input.append_node(Node::Pi(e_string_2, acc_ty_2));
+        let acc_ty = off_input.append_node(Node::Pi(e_string_1, acc_ty_1));
+        let acc_val_2 = off_input.append_node(Node::Lam(prop, b0));
+        let acc_val_1 = off_input.append_node(Node::Lam(e_string_2, acc_val_2));
+        let acc_val = off_input.append_node(Node::Lam(e_string_1, acc_val_1));
+        off_input
+            .declare(Declaration::Opaque {
+                signature: Signature { name: n_acc, params: vec![], ty: acc_ty },
+                value: acc_val,
+                unsafe_: false,
+            })
+            .unwrap();
+        let e_acc = off_input.append_node(Node::Const(n_acc, universe_args(&[])));
+        let a1 = off_input.append_node(Node::App(e_acc, b2));
+        let a2 = off_input.append_node(Node::App(a1, b1));
+        let a3 = off_input.append_node(Node::App(a2, b0));
+        let s4 = off_input.append_node(Node::Pi(a3, b1));
+        let s3 = off_input.append_node(Node::Pi(prop, s4));
+        let s2 = off_input.append_node(Node::Pi(e_string_2, s3));
+        let sound_ty = off_input.append_node(Node::Pi(e_string_1, s2));
+        let err = off_input
+            .declare(Declaration::Axiom {
+                signature: Signature { name: n_sound, params: vec![], ty: sound_ty },
+                unsafe_: false,
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("VLean.sound"), "unexpected OFF error: {err}");
+    }
+
+    // In ON mode on `vlean-sample.ndjson`, build `VLean.Core`, a compound statement `d.ty`, an
+    // unshared copy `p_expr != d.ty`, unshared `VLean.sound`/`True.intro` handles, and unshared
+    // permission `let` types & values with `append_node`; verify identical `(address, info, mask)`
+    // to the `Input::node` path, plus refusal on loose let bvar and mismatched `p_expr`.
+    let path = vlean_sample_export_path();
+    let file = std::fs::File::open(&path).unwrap();
+    let len = file.metadata().unwrap().len();
+    let mut input = Input::new_default(NonZeroUsize::new(4).unwrap());
+    input.read(std::io::BufReader::new(file), Some(len)).unwrap();
+    input.flush().unwrap();
+
+    // Install minimal String/Char literal support matching `classical_certificate_lets_and_hand_attacks`.
+    let prop = input.append_node(Node::Sort(0));
+    let one = input.level(crate::term::Univ::Succ(0));
+    let type0 = input.append_node(Node::Sort(one));
+    let b0 = input.append_node(Node::Bound(0));
+    let n_nat = input.env.name("Nat");
+    let n_nat_zero = input.env.name("Nat.zero");
+    let n_list = input.env.name("List");
+    let e_nat = input.append_node(Node::Const(n_nat, universe_args(&[])));
+    let e_nat_zero = input.append_node(Node::Const(n_nat_zero, universe_args(&[])));
+    let n_string = input.str_name(0, "String");
+    let n_char = input.str_name(0, "Char");
+    let n_char_of_nat = input.str_name(n_char, "ofNat");
+    let n_string_of_list = input.str_name(n_string, "ofList");
+    for name in [n_string, n_char] {
+        input
+            .declare(Declaration::Definition {
+                signature: Signature { name, params: vec![], ty: type0 },
+                value: e_nat,
+                hints: Hints::Abbrev,
+                safety: Safety::Safe,
+            })
+            .unwrap();
+    }
+    let e_char = input.append_node(Node::Const(n_char, universe_args(&[])));
+    let e_string = input.append_node(Node::Const(n_string, universe_args(&[])));
+    let char_of_nat_ty = input.append_node(Node::Pi(e_nat, e_char));
+    let char_of_nat_val = input.append_node(Node::Lam(e_nat, b0));
+    input
+        .declare(Declaration::Definition {
+            signature: Signature { name: n_char_of_nat, params: vec![], ty: char_of_nat_ty },
+            value: char_of_nat_val,
+            hints: Hints::Abbrev,
+            safety: Safety::Safe,
+        })
+        .unwrap();
+    let e_list0 = input.append_node(Node::Const(n_list, universe_args(&[0])));
+    let list_char = input.append_node(Node::App(e_list0, e_char));
+    let sol_ty = input.append_node(Node::Pi(list_char, e_string));
+    let sol_val = input.append_node(Node::Lam(list_char, e_nat_zero));
+    input
+        .declare(Declaration::Definition {
+            signature: Signature { name: n_string_of_list, params: vec![], ty: sol_ty },
+            value: sol_val,
+            hints: Hints::Abbrev,
+            safety: Safety::Safe,
+        })
+        .unwrap();
+
+    // Install `VLean.Accepted` and `VLean.sound` using unshared `append_node` handles.
+    let n_vlean = input.str_name(0, "VLean");
+    let n_acc = input.str_name(n_vlean, "Accepted");
+    let n_sound = input.str_name(n_vlean, "sound");
+    let b1 = input.append_node(Node::Bound(1));
+    let b2 = input.append_node(Node::Bound(2));
+    let e_string_a = input.append_node(Node::Const(n_string, universe_args(&[])));
+    let e_string_b = input.append_node(Node::Const(n_string, universe_args(&[])));
+    assert_ne!(e_string_a, e_string_b);
+    let acc_ty_2 = input.append_node(Node::Pi(prop, prop));
+    let acc_ty_1 = input.append_node(Node::Pi(e_string_b, acc_ty_2));
+    let acc_ty = input.append_node(Node::Pi(e_string_a, acc_ty_1));
+    let acc_val_2 = input.append_node(Node::Lam(prop, b0));
+    let acc_val_1 = input.append_node(Node::Lam(e_string_b, acc_val_2));
+    let acc_val = input.append_node(Node::Lam(e_string_a, acc_val_1));
+    input
+        .declare(Declaration::Opaque {
+            signature: Signature { name: n_acc, params: vec![], ty: acc_ty },
+            value: acc_val,
+            unsafe_: false,
+        })
+        .unwrap();
+    let e_acc = input.append_node(Node::Const(n_acc, universe_args(&[])));
+    let a1 = input.append_node(Node::App(e_acc, b2));
+    let a2 = input.append_node(Node::App(a1, b1));
+    let a3 = input.append_node(Node::App(a2, b0));
+    let s4 = input.append_node(Node::Pi(a3, b1));
+    let s3 = input.append_node(Node::Pi(prop, s4));
+    let s2 = input.append_node(Node::Pi(e_string_b, s3));
+    let sound_ty = input.append_node(Node::Pi(e_string_a, s2));
+    input
+        .declare(Declaration::Axiom {
+            signature: Signature { name: n_sound, params: vec![], ty: sound_ty },
+            unsafe_: false,
+        })
+        .unwrap();
+    input.flush().unwrap();
+
+    // Build two structurally identical `And True True` types: one via `node`, one via `append_node`
+    // with distinct handles for every `And` and `True` occurrence.
+    let n_and = input.env.name("And");
+    let n_true = input.env.name("True");
+    let n_ti = input.env.name("True.intro");
+    let ty_dedup = {
+        let e_and = input.node(Node::Const(n_and, universe_args(&[])));
+        let e_t = input.node(Node::Const(n_true, universe_args(&[])));
+        let a1 = input.node(Node::App(e_and, e_t));
+        input.node(Node::App(a1, e_t))
+    };
+    let ty_unshared = {
+        let e_and = input.append_node(Node::Const(n_and, universe_args(&[])));
+        let e_t1 = input.append_node(Node::Const(n_true, universe_args(&[])));
+        let e_t2 = input.append_node(Node::Const(n_true, universe_args(&[])));
+        assert_ne!(e_t1, e_t2);
+        let a1 = input.append_node(Node::App(e_and, e_t1));
+        input.append_node(Node::App(a1, e_t2))
+    };
+    let p_expr_unshared = {
+        let e_and = input.append_node(Node::Const(n_and, universe_args(&[])));
+        let e_t1 = input.append_node(Node::Const(n_true, universe_args(&[])));
+        let e_t2 = input.append_node(Node::Const(n_true, universe_args(&[])));
+        let a1 = input.append_node(Node::App(e_and, e_t1));
+        input.append_node(Node::App(a1, e_t2))
+    };
+    assert_ne!(ty_dedup, ty_unshared);
+    assert_ne!(ty_unshared, p_expr_unshared);
+
+    // Build unshared propext permission let (`append_node`) and unshared `VLean.sound` spine.
+    let n_iff = input.env.name("Iff");
+    let n_eq = input.env.name("Eq");
+    let n_propext = input.env.name("propext");
+    let e_iff = input.append_node(Node::Const(n_iff, universe_args(&[])));
+    let e_eq1 = input.append_node(Node::Const(n_eq, universe_args(&[one])));
+    let prop_2 = input.append_node(Node::Sort(0));
+    assert_ne!(prop, prop_2);
+    let iff_ab = {
+        let x = input.append_node(Node::App(e_iff, b1));
+        input.append_node(Node::App(x, b0))
+    };
+    let eq_prop_ab = {
+        let x = input.append_node(Node::App(e_eq1, prop_2));
+        let y = input.append_node(Node::App(x, b2));
+        input.append_node(Node::App(y, b1))
+    };
+    let ty_propext_unshared = {
+        let r2 = input.append_node(Node::Pi(iff_ab, eq_prop_ab));
+        let r1 = input.append_node(Node::Pi(prop_2, r2));
+        input.append_node(Node::Pi(prop, r1))
+    };
+    let val_propext_unshared = input.append_node(Node::Const(n_propext, universe_args(&[])));
+
+    let make_unshared_spine = |inp: &mut Input, cname: &str, p_e: crate::term::Expr| {
+        let head = inp.append_node(Node::Const(n_sound, universe_args(&[])));
+        let name_lit = inp.append_node(Node::Str(Arc::new(cname.to_owned())));
+        let claim_lit = inp.append_node(Node::Str(Arc::new("append-claim".to_owned())));
+        let ev = inp.append_node(Node::Const(n_ti, universe_args(&[])));
+        let f1 = inp.append_node(Node::App(head, name_lit));
+        let f2 = inp.append_node(Node::App(f1, claim_lit));
+        let f3 = inp.append_node(Node::App(f2, p_e));
+        inp.append_node(Node::App(f3, ev))
+    };
+
+    let seen = Arc::new(Mutex::new(Vec::<(Digest, Digest, u8)>::new()));
+    let seen_c = Arc::clone(&seen);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_c = Arc::clone(&calls);
+    let _hook = verifier::test_hook::install(move |addr, info, mask, _| {
+        calls_c.fetch_add(1, Ordering::SeqCst);
+        seen_c.lock().unwrap().push((addr, info, mask));
+        VerifyVerdict::Accepted
+    });
+
+    // 1. Deduplicated (`Input::node`) certificate with `propext` let.
+    let (ty_propext_dedup, val_propext_dedup, _, _, _, _) = build_classical_axiom_lets(&mut input);
+    assert_ne!(ty_propext_dedup, ty_propext_unshared);
+    assert_ne!(val_propext_dedup, val_propext_unshared);
+    let cp = input.checkpoint().unwrap();
+    let spine_dedup = build_cert_spine(&mut input, "appendCert", "append-claim", ty_dedup);
+    let val_dedup = input.node(Node::Let(ty_propext_dedup, val_propext_dedup, spine_dedup));
+    let n_t1 = input.str_name(0, "appendCertDedup");
+    input
+        .declare(Declaration::Theorem {
+            signature: Signature { name: n_t1, params: vec![], ty: ty_dedup },
+            value: val_dedup,
+        })
+        .unwrap();
+    input.flush().unwrap();
+    input.rollback(cp).unwrap();
+
+    // 2. Unshared (`Input::append_node`) certificate with `ty_unshared != p_expr_unshared`.
+    let cp = input.checkpoint().unwrap();
+    let spine_unshared = make_unshared_spine(&mut input, "appendCert", p_expr_unshared);
+    let val_unshared =
+        input.append_node(Node::Let(ty_propext_unshared, val_propext_unshared, spine_unshared));
+    let n_t2 = input.str_name(0, "appendCertUnshared");
+    input
+        .declare(Declaration::Theorem {
+            signature: Signature { name: n_t2, params: vec![], ty: ty_unshared },
+            value: val_unshared,
+        })
+        .unwrap();
+    input.flush().unwrap();
+    input.rollback(cp).unwrap();
+
+    let recorded = seen.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0], recorded[1], "append_node and node must yield identical (addr, info, mask)");
+    assert_eq!(recorded[0].2, pins::AXIOM_PROPEXT);
+
+    // 3. Unshared `append_node` certificate with loose let-bound variable (`b0`) is still refused.
+    let cp = input.checkpoint().unwrap();
+    let loose_spine = make_unshared_spine(&mut input, "appendCert", b0);
+    let loose_val =
+        input.append_node(Node::Let(ty_propext_unshared, val_propext_unshared, loose_spine));
+    let n_t3 = input.str_name(0, "appendCertLoose");
+    input
+        .declare(Declaration::Theorem {
+            signature: Signature { name: n_t3, params: vec![], ty: ty_unshared },
+            value: loose_val,
+        })
+        .unwrap();
+    let err = input.flush().unwrap_err();
+    assert_eq!(err.vlean_refusal().unwrap().reason, RefusalReason::InvalidCertificate);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    input.rollback(cp).unwrap();
+
+    // 4. Unshared `append_node` certificate with mismatched `p_expr` (`True` vs `And True True`) is refused.
+    let cp = input.checkpoint().unwrap();
+    let e_true_unshared = input.append_node(Node::Const(n_true, universe_args(&[])));
+    let mismatch_spine = make_unshared_spine(&mut input, "appendCert", e_true_unshared);
+    let n_t4 = input.str_name(0, "appendCertMismatch");
+    input
+        .declare(Declaration::Theorem {
+            signature: Signature { name: n_t4, params: vec![], ty: ty_unshared },
+            value: mismatch_spine,
+        })
+        .unwrap();
+    let err = input.flush().unwrap_err();
+    assert_eq!(err.vlean_refusal().unwrap().reason, RefusalReason::InvalidCertificate);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    input.rollback(cp).unwrap();
+}
