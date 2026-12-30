@@ -1364,7 +1364,7 @@ private theorem m6SessionEnter_ok (P : PagesPred) {st : MultiProcess.HostState} 
     obtain ⟨x, hx, _, _, hpair⟩ := hat
     cases Option.some.inj hpair
     exact hs.1 iid x hx
-  | mkNumName iid _ _ | level iid _ | node iid _ | declare iid _ | flush iid
+  | mkNumName iid _ _ | level iid _ | node iid _ | appendNode iid _ | declare iid _ | flush iid
   | checkpoint iid | releaseCheckingMemory iid | inspect iid _ | viewOp iid _ | takeRelease iid =>
     exact hs.1 iid args hat
 
@@ -1431,7 +1431,7 @@ private theorem m6SessionLeave_ok (P : PagesPred) {st st' : MultiProcess.HostSta
     cases op with
     | declarationName _ | displayName _ =>
       cases Option.some.inj hlv; exact m6HostStateOK_updateInput hs hret
-  | mkStrName _ _ _ | mkNumName _ _ _ | level _ _ | node _ _ | declare _ _ | flush _
+  | mkStrName _ _ _ | mkNumName _ _ _ | level _ _ | node _ _ | appendNode _ _ | declare _ _ | flush _
   | whnfUnder _ _ _ _ | inferUnder _ _ _ _ | defEqUnder _ _ _ _ _ | releaseCheckingMemory _ | takeRelease _ =>
     cases Option.some.inj hlv; exact m6HostStateOK_updateInput hs hret
 

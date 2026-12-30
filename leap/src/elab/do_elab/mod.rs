@@ -1496,10 +1496,6 @@ impl<C: Core> Elab<C> {
 
     // Syntax.
 
-    fn do_hole(&self) -> Syntax {
-        Syntax::node(self.k.hole, vec![Syntax::atom("_")])
-    }
-
     fn null(&self, xs: Vec<Syntax>) -> Syntax {
         Syntax::node(self.k.null, xs)
     }

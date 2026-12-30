@@ -3,6 +3,7 @@
 //! each module's output with stock's (the equivalence check); `leap build`'s builds a Lake plan with no stock input.
 pub(crate) mod artifacts;
 pub(crate) mod deps;
+pub(crate) mod early_errors;
 pub(crate) mod dependency_cache;
 pub(crate) mod cache;
 mod census;
@@ -23,6 +24,7 @@ pub(crate) mod executable;
 pub(crate) mod found;
 #[cfg(test)]
 mod format_fixtures;
+pub(crate) mod ilean;
 pub(crate) mod interface;
 pub mod layout;
 pub mod leanchecker;

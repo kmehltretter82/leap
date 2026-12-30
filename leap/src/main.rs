@@ -63,13 +63,13 @@ fn fast_exit(code: i32) -> ! {
 fn command() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--leap-check-resolve") {
-        let Some(dir) = args.get(2) else { std::process::exit(2) };
-        std::process::exit(cli::run_check_resolve(std::path::Path::new(dir)));
+        let (Some(dir), Some(out)) = (args.get(2), args.get(3)) else { std::process::exit(2) };
+        std::process::exit(cli::run_check_resolve(std::path::Path::new(dir), std::path::Path::new(out)));
     }
     if args.get(1).map(String::as_str) == Some("--leap-check-build") {
-        let (Some(dir), Some(out)) = (args.get(2), args.get(3)) else { std::process::exit(2) };
+        let Some(dir) = args.get(2) else { std::process::exit(2) };
         leap_sys::allocator::configure_build_allocator();
-        fast_exit(cli::run_check_build(std::path::Path::new(dir), std::path::Path::new(out)));
+        fast_exit(cli::run_check_build(std::path::Path::new(dir)));
     }
     // Run as `leap`, the command line that replaces Lake's.
     if std::path::Path::new(&args[0]).file_name().is_some_and(|name| name == "leap") {

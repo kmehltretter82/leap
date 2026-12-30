@@ -66,10 +66,7 @@ impl<C: Core> Host for ElabHost<'_, C> {
                 Arc::make_mut(&mut self.view.scope).kinds.insert(*k);
             }
         }
-        self.e.apply_out(std::mem::take(out)).and_then(|()| self.e.finish_command()).map_err(|e| match e.report_message() {
-            Ok(m) => super::Error { at: None, message: m },
-            Err(_) => "syntax command elaboration postponed or out of fuel".into(),
-        })
+        self.e.apply_out(std::mem::take(out)).and_then(|()| self.e.finish_command()).map_err(super::Error::from)
     }
     fn namespace(&self) -> Name {
         self.e.command.scope.ns
@@ -167,8 +164,8 @@ impl<C: Core> Host for ElabHost<'_, C> {
         self.e.term_reader.expansions.pop_back();
         r
     }
-    fn expand_cdot(&mut self, e: &Stx, info: Option<Name>) -> R<Option<Stx>> {
-        Ok(self.e.expand_cdot(&e.to_syntax(), info)?.map(|s| s.to_stx()))
+    fn expand_cdot(&mut self, reference: &Stx, e: &Stx, info: Option<Name>) -> R<Option<Stx>> {
+        Ok(self.e.expand_cdot(&reference.to_syntax(), &e.to_syntax(), info)?.map(|s| s.to_stx()))
     }
     fn with_section_variables_in_quotations<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let opts = *self.e.m.opts();
@@ -252,7 +249,8 @@ impl<C: Core> Elab<C> {
     /// makes (matchers), then the definition, metavariables instantiated, with the regular hints Lean gives it.
     /// The elaboration's terms are discarded by the next elaboration unless persisted; auxiliary metadata stays as the command commits it.
     pub(super) fn syntax_value(&mut self, value: &crate::syntax::Syntax, ty: &crate::syntax::Syntax, decl: Name, attrs: &Stx) -> R<super::Definition> {
-        self.with_fresh_aux_name_base(decl, |me| me.syntax_value_inner(value, ty, decl, attrs))
+        // Each definition is a command of its own: it has reports that an error of the same command suppresses.
+        self.with_fresh_aux_name_base(decl, |me| me.with_core_messages(|me| Ok(me.syntax_value_inner(value, ty, decl, attrs)))?)
     }
 
     fn syntax_value_inner(&mut self, value: &crate::syntax::Syntax, ty: &crate::syntax::Syntax, decl: Name, attrs: &Stx) -> R<super::Definition> {
@@ -270,13 +268,19 @@ impl<C: Core> Elab<C> {
         // Retain the instantiated body (`mkBodyInfo`) for consumers of the info tree, as `elabFunValues` does.
         let elab = |me: &mut Self| {
             let ty = me.elab_type(ty)?;
-            let x = me.with_body_info(value, |me| {
+            let body = me.with_body_info(value, |me| {
                 let x = me.elab(value, Some(ty))?;
                 // `elabMutualDef`'s `synthesizeSyntheticMVarsNoPostponing`.
                 me.synthesize(crate::elab::Postpone::No)?;
                 Ok(me.m.instantiate_mvars(x))
-            })?;
-            Ok((ty, x))
+            });
+            match body {
+                Ok(x) => Ok((ty, x)),
+                Err(ex) => {
+                    me.log_fun_values_failure(ex)?;
+                    Ok((ty, me.mk_labeled_sorry(ty, true, true)?))
+                }
+            }
         };
         // `runTermElabM` elaborates the section variables first. The check of a local notation's quotation can name them.
         let vars = self.command.scope.vars.clone();
@@ -292,22 +296,12 @@ impl<C: Core> Elab<C> {
             self.m.set_lctx(lctx);
             r
         };
-        let (ty, mut x) = match r {
-            Ok(r) => r,
-            Err(e) => return Err(match e.report_message() {
-                Ok(m) => format!("elaboration: {}", self.error_text(&m)),
-                Err(_) => "elaboration: postponed or out of fuel".into(),
-            }.into()),
-        };
+        let (ty, mut x) = r?;
         // `elabMutualDef` instantiates elaborated values again after `elabFunValues` (`MutualDef.lean:1404`),
         // resolving delayed metavariables whose pending values became mvar-free during the first pass's write-back.
         x = self.m.instantiate_mvars(x);
-        if self.m.st_ref().has_fvar(x) {
-            if !vars.is_empty() { return Err("elaboration: the value depends on a section variable".into()); }
-            return Err(match self.open_term_refusal(decl, &[x]).map(|refusal| refusal.expect("a value with a free variable").report_message()) {
-                Ok(Ok(m)) => self.error_text(&m).to_string(),
-                _ => "elaboration: the value has a free variable".into(),
-            }.into());
+        if !vars.is_empty() && self.m.st_ref().has_fvar(x) {
+            return Err("elaboration: the value depends on a section variable".into());
         }
         let (mut lparams, mut ty, mut aux_before, mut custom_hints) = (Vec::new(), ty, None, None);
         let mut groups = Vec::new();
@@ -330,13 +324,7 @@ impl<C: Core> Elab<C> {
                 },
                 termination: crate::elab::predef::TerminationHints::none(),
             };
-            let elab = match self.with_command_aux_names(|me| me.let_rec_closure(vec![main])) {
-                Ok(elab) => elab,
-                Err(e) => return Err(match e.report_message() {
-                    Ok(m) => format!("elaboration: {}", self.error_text(&m)),
-                    Err(_) => "elaboration: postponed or out of fuel".into(),
-                }.into()),
-            };
+            let elab = self.with_command_aux_names(|me| me.let_rec_closure(vec![main]))?;
             lparams = elab.lparams;
             ty = elab.ty;
             x = elab.value;
@@ -349,34 +337,19 @@ impl<C: Core> Elab<C> {
         }
         let mut out = Vec::new();
         let [before, after] = self.drain_aux_decls_around(aux_before.unwrap_or(usize::MAX));
-        let mut kernel_replacements = Vec::new();
+        let mut refusals = Vec::new();
         let mut check_limits = rustc_hash::FxHashMap::default();
         let mut push_aux = |me: &mut Self, a: crate::elab::decl::AuxDecl, out: &mut Vec<(Const, crate::modules::Exported)>| -> R<()> {
             let (ty, value) = (crate::env::strip_unexported_mdata(me.m.st(), a.ty), crate::env::strip_unexported_mdata(me.m.st(), a.value));
-            let st = me.m.st_ref();
-            let unclosed = [ty, value].iter().any(|&e| st.ex.has_any_mvar(e) || st.has_fvar(e));
             let kind = a.const_kind(value);
-            let mut c = Const { name: a.name, lparams: a.lparams, ty, kind, unsafe_: a.unsafe_ };
+            let c = Const { name: a.name, lparams: a.lparams, ty, kind, unsafe_: a.unsafe_ };
             if let Some(limit) = a.check_limit { check_limits.insert(a.name, limit); }
-            if let Some(mut axiom) = a.kernel_replacement {
-                axiom.ty = me.m.st().persist(axiom.ty).expect("the persistent segment is full");
-                let preliminary = if unclosed {
-                    let info = me.preliminary_decl_info(&c)?;
-                    c = (*axiom).clone();
-                    Some(info)
-                } else {
-                    None
-                };
-                kernel_replacements.push(super::KernelRecovery { axiom: *axiom, preliminary });
-            } else {
-                if unclosed {
-                    return Err("elaboration: an auxiliary declaration is not closed".into());
-                }
+            if a.kernel_replacement.is_none() {
                 // `addDecl`'s `warnIfUsesSorry`, at the command.
                 let reference = me.get_ref().clone();
                 me.warn_if_uses_sorry(&reference, &[&c])?;
             }
-            out.push((c, a.exported));
+            out.push((me.prepare_syntax_const(c, a.kernel_replacement.map(|axiom| *axiom), &mut refusals)?, a.exported));
             Ok(())
         };
         for a in before {
@@ -386,9 +359,14 @@ impl<C: Core> Elab<C> {
         // `instantiateMVarsAtPreDecls` (`MutualDef.lean:1442`) runs before checking for unassigned metavariables.
         ty = self.m.instantiate_mvars(ty);
         x = self.m.instantiate_mvars(x);
-        if self.m.st_ref().ex.has_any_mvar(x) {
-            return Err("elaboration: the value has metavariables left".into());
+        // `addPreDefinitions`' reports of the metavariables that are left.
+        if self.m.st_ref().ex.has_mvar(x) {
+            let pending = self.m.get_mvars(x);
+            if self.log_unassigned_using_error_infos(&pending, None)? {
+                x = self.mk_labeled_sorry(ty, true, true)?;
+            }
         }
+        x = self.recover_predef_levels(decl, x)?;
         let probe = Const { name: decl, lparams, ty, kind: crate::env::Kind::Def { value: x, hints: crate::env::Hints::Opaque, all: crate::env::Block::Alone, partial: false }, unsafe_: false };
         let exported = self.syntax_export_with_exposed(&probe, exposed);
         let hints = custom_hints.unwrap_or_else(|| {
@@ -400,11 +378,25 @@ impl<C: Core> Elab<C> {
         let c = Const { kind: crate::env::Kind::Def { value: x, hints, all: crate::env::Block::Alone, partial: false }, ..probe };
         let reference = self.get_ref().clone();
         self.warn_if_uses_sorry(&reference, &[&c])?;
-        out.push((c, exported));
+        let (at, main) = (out.len(), c);
         for a in after {
             push_aux(self, a, &mut out)?;
         }
-        Ok(super::Definition { consts: out, kernel_replacements, check_limits, groups, has_error: self.has_sorry(x) })
+        let main = self.prepare_syntax_const(main, None, &mut refusals)?;
+        out.insert(at, (main, exported));
+        let has_error = self.has_sorry(x) || self.m.st_ref().is_open(x);
+        Ok(super::Definition { consts: out, refusals, check_limits, groups, has_error })
+    }
+
+    /// The constant `c` as it is published: when the kernel can't take its terms, an axiom, with the refusal in `refusals`.
+    fn prepare_syntax_const(&mut self, c: Const, replacement: Option<Const>, refusals: &mut Vec<(Name, crate::elab::command::LocalRefusal)>) -> R<Const> {
+        let (c, refusal) = self.prepare_publication(c, replacement)?;
+        if let Some(refusal) = refusal {
+            let st = self.m.st();
+            let refusal = refusal.map(|axiom| Const { ty: st.persist(axiom.ty).expect("the persistent segment is full"), ..axiom }, |info| info);
+            refusals.push((c.name, refusal));
+        }
+        Ok(c)
     }
 
     /// The generated `meta def`'s body exposure, including its explicit declaration attributes.
@@ -572,8 +564,8 @@ impl<C: Core> Elab<C> {
     /// A syntax command's error, at its syntax.
     pub(crate) fn syntax_error<T>(&mut self, e: super::Error) -> crate::meta::R<T> {
         match &e.at {
-            Some(at) => self.with_ref(at, |_| Err(crate::meta::Ex::error(e.message))),
-            None => Err(crate::meta::Ex::error(e.message)),
+            Some(at) => self.with_ref(at, |_| Err(e.ex)),
+            None => Err(e.ex),
         }
     }
 
@@ -634,22 +626,22 @@ impl<C: Core> Elab<C> {
             self.m.set_lctx(lctx);
             traced?;
         }
-        let mut kernel_replacements: rustc_hash::FxHashMap<_, _> =
-            out.kernel_replacements.into_iter().map(|r| (r.axiom.name, r)).collect();
+        let mut refusals: rustc_hash::FxHashMap<_, _> = out.refusals.into_iter().collect();
+        // Lean's `addDecl` throws for these, before the definition is compiled.
+        let malformed: Vec<Name> = refusals.iter().filter(|(_, r)| matches!(r, crate::elab::command::Refusal::Malformed { .. })).map(|(n, _)| *n).collect();
         for (c, export) in out.consts {
             let name = c.name;
-            if let Some(recovery) = kernel_replacements.remove(&name) {
-                self.publish_decl(c, export, Some(recovery.axiom), out.check_limits.get(&name).copied())?;
-                if let Some(info) = recovery.preliminary {
-                    self.retain_preliminary_decl(name, info, export)?;
-                }
-            } else {
-                self.install_const(c.clone(), export)?;
-                self.effects.consts.push(c);
+            let (refusal, limit) = (refusals.remove(&name), out.check_limits.get(&name).copied());
+            // A lifted `let rec` is added at its name.
+            let reference = out.groups.iter().flat_map(|g| &g.refs).find(|(n, _)| *n == name).map_or_else(|| self.get_ref().clone(), |(_, r)| r.clone());
+            self.with_ref(&reference, |me| {
+                if refusal.is_some() { return me.publish_prepared(c, export, refusal, limit); }
+                me.install_const(c.clone(), export)?;
+                me.effects.consts.push(c);
                 // `addDecl`'s `registerNamePrefixes`.
-                self.apply_aux_limit(name, out.check_limits.get(&name).copied());
-                self.register_name_prefixes(name)?;
-            }
+                me.apply_aux_limit(name, limit);
+                me.register_name_prefixes(name)
+            })?;
         }
         for (decl, stx) in out.binder_infos {
             self.add_decl_binder_info(&stx.to_syntax(), decl, true)?;
@@ -662,7 +654,7 @@ impl<C: Core> Elab<C> {
         let mut ranges = out.ranges;
         for name in out.metas {
             self.mark_meta(name);
-            if !out.groups.iter().any(|g| g.members.iter().any(|(m, _)| *m == name)) {
+            if !malformed.contains(&name) && !out.groups.iter().any(|g| g.members.iter().any(|(m, _)| *m == name)) {
                 // A lifted let-rec group queues its own pre-definitions.
                 self.fork_command_aux_names(1);
                 self.with_command_aux_names(|me| me.compile_later(&[name]));
@@ -789,8 +781,9 @@ impl<C: Core> Elab<C> {
         }
         // What the command made stays, after the errors Lean logs, each at its syntax.
         for e in out.errors {
-            let at = e.at.unwrap_or_else(|| self.get_ref().clone());
-            self.log_at(&at, crate::elab::log::Severity::Error, e.message)?;
+            if let Err(ex) = self.syntax_error::<()>(e) {
+                self.log_exception(ex)?;
+            }
         }
         Ok(())
     }

@@ -38,7 +38,7 @@ const CODE: [&str; 6] = ["Lean.IR.declMapExt", "Lean.Compiler.LCNF.baseExt", "Le
 /// The extension of the matchers, by name. Lean code that gets its state gets all of them.
 pub(crate) const MATCHERS: &str = "Lean.Meta.Match.Extension.extension";
 /// The extensions of the functions defined by recursion, by name.
-const RECURSION: [&str; 3] = ["Lean.Elab.Structural.eqnInfoExt", "Lean.Elab.WF.eqnInfoExt", "Lean.Elab.PartialFixpoint.eqnInfoExt"];
+const RECURSION: [&str; 4] = ["Lean.Elab.Structural.eqnInfoExt", "Lean.Meta.structuralRecArgPosExt", "Lean.Elab.WF.eqnInfoExt", "Lean.Elab.PartialFixpoint.eqnInfoExt"];
 /// Extensions whose entries are kept apart, each as a whole: they may differ in any way for a module that got none of them.
 const APART: [&str; 1] = [crate::elab::lean_meta::SPEC_CACHE_EXT];
 /// Extensions by whose entries a declaration does something in every importer.

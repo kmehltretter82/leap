@@ -2733,11 +2733,13 @@ Kernel.Funs	def	Kernel.parse.IndexMap.rollback_loop0.mutual	public
 Kernel.Funs	def	Kernel.parse.IndexMap.rollback_loop1	public
 Kernel.Funs	def	Kernel.parse.IndexMap.rollback_loop1.mutual	public
 Kernel.Funs	def	Kernel.parse.IndexUndo.Insts.CoreDefaultDefault.default	public
+Kernel.Funs	def	Kernel.parse.Input.append_node	public
 Kernel.Funs	def	Kernel.parse.Input.check_closed	public
 Kernel.Funs	def	Kernel.parse.Input.check_dependencies	public
 Kernel.Funs	def	Kernel.parse.Input.check_dependencies_loop_loop	public
 Kernel.Funs	def	Kernel.parse.Input.check_dependencies_monotonic	public
 Kernel.Funs	def	Kernel.parse.Input.check_dependencies_monotonic_loop_loop	public
+Kernel.Funs	def	Kernel.parse.Input.check_node_name	public
 Kernel.Funs	def	Kernel.parse.Input.check_queued_with_order	public
 Kernel.Funs	def	Kernel.parse.Input.check_queued_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleMut2InputResultTupleErrorDiagnostic.call_once	public
 Kernel.Funs	def	Kernel.parse.Input.check_string_literals	public
@@ -3185,6 +3187,7 @@ Kernel.Funs	def	Kernel.scope_backend.Storage.free_variable	public
 Kernel.Funs	def	Kernel.scope_backend.Storage.freeze	public
 Kernel.Funs	def	Kernel.scope_backend.Storage.frozen_bases	public
 Kernel.Funs	def	Kernel.scope_backend.Storage.has_free_at	public
+Kernel.Funs	def	Kernel.scope_backend.Storage.import	public
 Kernel.Funs	def	Kernel.scope_backend.Storage.intern_binary	public
 Kernel.Funs	def	Kernel.scope_backend.Storage.intern_binary_loop0	public
 Kernel.Funs	def	Kernel.scope_backend.Storage.intern_binary_loop0_loop0	public
@@ -3499,6 +3502,7 @@ Kernel.Funs	def	Kernel.term.Terms.fork_leased	public
 Kernel.Funs	def	Kernel.term.Terms.freeze	public
 Kernel.Funs	def	Kernel.term.Terms.frozen	public
 Kernel.Funs	def	Kernel.term.Terms.head_arity	public
+Kernel.Funs	def	Kernel.term.Terms.import_node_with_hints	public
 Kernel.Funs	def	Kernel.term.Terms.instantiate_levels	public
 Kernel.Funs	def	Kernel.term.Terms.instantiate_levels.go	public
 Kernel.Funs	def	Kernel.term.Terms.instantiate_levels.go.mutual	public
@@ -7595,6 +7599,7 @@ LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nb
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nbe.string_schema.matches_schema.closure_12.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nbe.string_schema.matches_schema.closure_12.closure_1.closure_1'.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nbe.string_schema.supported	public
+LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.Input.append_node	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.Input.check_dependencies_loop_loop	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.Input.check_dependencies_monotonic_loop_loop	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.Input.check_string_literals_loop	public
@@ -7616,6 +7621,7 @@ LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.pa
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.scope_backend.Storage.Insts.Leap_kernelScope_storeStore.intern	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.scope_backend.Storage.close	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.scope_backend.Storage.construct	public
+LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.scope_backend.Storage.import	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.scope_backend.Storage.intern_binary	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.scope_backend.Storage.intern_binary_loop0	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.scope_backend.Storage.intern_bound	public
@@ -7637,6 +7643,7 @@ LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.te
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.term.Terms.apps	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.term.Terms.apps_loop	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.term.Terms.constant	public
+LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.term.Terms.import_node_with_hints	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.term.Terms.instantiate_levels	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.term.Terms.instantiate_levels.go	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.term.Terms.instantiate_levels.subst_levels	public
@@ -8231,6 +8238,7 @@ LeapRefinement.Host.Generated.Recovers.L004	theorem	Leap.Host.Generated.Body.Ker
 LeapRefinement.Host.Generated.Recovers.L004	theorem	Leap.Host.Generated.Body.Kernel.parse.Input.release_checking_memory.recovers	public
 LeapRefinement.Host.Generated.Recovers.L004	theorem	Leap.Host.Generated.Body.Kernel.parse.views.Input.declaration_name.recovers	public
 LeapRefinement.Host.Generated.Recovers.L004	theorem	Leap.Host.Generated.Body.Kernel.parse.views.Input.display_name.recovers	public
+LeapRefinement.Host.Generated.Recovers.L008	theorem	Leap.Host.Generated.Body.Kernel.parse.Input.append_node.recovers	public
 LeapRefinement.Host.Generated.Recovers.L008	theorem	Leap.Host.Generated.Body.Kernel.parse.Input.node.recovers	public
 LeapRefinement.Host.Generated.Recovers.L032	theorem	Leap.Host.Generated.Body.Kernel.declaration.Input.declare.recovers	public
 LeapRefinement.Host.Generated.Recovers.L032	theorem	Leap.Host.Generated.Body.Kernel.parse.Input.flush.recovers	public
@@ -8638,6 +8646,7 @@ LeapRefinement.Statement.AnswerHolds	import	LeapRefinement.Statement.Reading	-
 LeapRefinement.Statement.AnswerHolds	inductive	Leap.Statement.LocalContextWF	public
 LeapRefinement.Statement.AnswerHolds	inductive	Leap.Statement.PeelTeleReads	public
 LeapRefinement.Statement.AnswerHolds	inductive	Leap.Statement.ReturnedDomainsMatch	public
+LeapRefinement.Statement.BuildPremises	constructor	Leap.Statement.AbiEntry.appendNode	public
 LeapRefinement.Statement.BuildPremises	constructor	Leap.Statement.AbiEntry.beginModuleArtifact	public
 LeapRefinement.Statement.BuildPremises	constructor	Leap.Statement.AbiEntry.bindCheckers	public
 LeapRefinement.Statement.BuildPremises	constructor	Leap.Statement.AbiEntry.checkerPool	public
@@ -8797,6 +8806,7 @@ LeapRefinement.Statement.KernelAPI	abbrev	Leap.Statement.KernelError	public
 LeapRefinement.Statement.KernelAPI	abbrev	Leap.Statement.NonZeroUsize	public
 LeapRefinement.Statement.KernelAPI	abbrev	Leap.Statement.TokenId	public
 LeapRefinement.Statement.KernelAPI	abbrev	Leap.Statement.Transcript	public
+LeapRefinement.Statement.KernelAPI	constructor	Leap.Statement.Call.appendNode	public
 LeapRefinement.Statement.KernelAPI	constructor	Leap.Statement.Call.checkpoint	public
 LeapRefinement.Statement.KernelAPI	constructor	Leap.Statement.Call.commitCheckpoint	public
 LeapRefinement.Statement.KernelAPI	constructor	Leap.Statement.Call.declare	public

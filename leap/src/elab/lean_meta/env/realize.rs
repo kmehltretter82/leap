@@ -381,6 +381,11 @@ pub(in crate::elab::lean_meta) fn owned<C: Core, T: lean_rt::verified::Shape + l
     owned_state(rt, value.erase())?.0.downcast::<T>().map_err(Trap)
 }
 
+/// Like [`owned`], diffing against an already-certified predecessor `previous` (or scalar `0` if none).
+pub(in crate::elab::lean_meta) fn owned_delta<C: Core, T: lean_rt::verified::Shape + lean_rt::obj::Erasable>(rt: &mut Rt<H<C>>, value: Ref<'_, T>, previous: Ref<'_>) -> R<Obj<T>> {
+    updated_state(rt, value.erase(), previous)?.0.downcast::<T>().map_err(Trap)
+}
+
 fn owned_state<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>) -> R<(Obj, bool)> {
     let mut objects = std::mem::take(&mut rt.host.exts.realizations.objects);
     let r = objects.copy_immutable_indexed(rt, o);
@@ -1032,6 +1037,7 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
     let mut elab = crate::elab::Elab::with_kinds(core, kinds);
     elab.module = ctx.module;
     elab.module_file = ctx.module_file;
+    elab.reset_command_aux_names();
     elab.command.realizations_enabled = enabled;
     elab.realization_barriers = barriers;
     // The realization's work is a command of its own: the records logged from now on are its.
@@ -1149,6 +1155,7 @@ pub(in crate::elab::lean_meta) fn with_command_context<C: Core, T>(
     let mut elab = crate::elab::Elab::with_kinds(core, kinds);
     elab.module = ctx.module;
     elab.module_file = ctx.module_file;
+    elab.reset_command_aux_names();
     elab.realization_barriers = barriers;
     elab.begin_command_records();
     // The setup installs the command state captured with this environment, including
@@ -1370,6 +1377,7 @@ pub(super) fn run_in_command_scope<C: Core>(
     let mut elab = crate::elab::Elab::with_kinds(core, kinds);
     elab.module = src_ctx.module;
     elab.module_file = src_ctx.module_file;
+    elab.reset_command_aux_names();
     elab.command.realizations_enabled = enabled;
     elab.realization_barriers = barriers;
     elab.begin_command_records();

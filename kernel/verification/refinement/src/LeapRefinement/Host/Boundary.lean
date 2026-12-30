@@ -17,6 +17,7 @@ def ArmWitness : Leap.Statement.Call → Type
   | .mkNumName _ _ _ => Kernel.parse.Input × Kernel.parse.Input
   | .level _ _ => Kernel.parse.Input × Kernel.parse.Input
   | .node _ _ => Kernel.parse.Input × Kernel.parse.Input
+  | .appendNode _ _ => Kernel.parse.Input × Kernel.parse.Input
   | .declare _ _ => Kernel.parse.Input × Kernel.parse.Input
   | .flush _ => Kernel.parse.Input × Kernel.parse.Input
   | .checkpoint _ => Kernel.parse.Input × Kernel.parse.Input × (core.result.Result Kernel.parse.transaction.Checkpoint Leap.Statement.KernelError)
@@ -50,6 +51,9 @@ def RetainedFrame : (ev : CallEvent) → ArmWitness ev.call → Prop
     pre.inputs iid = some inp ∧
       FrameUpdateInput pre post iid inp'
   | ⟨.node iid _, pre, _, post, _⟩, ⟨inp, inp'⟩ =>
+    pre.inputs iid = some inp ∧
+      FrameUpdateInput pre post iid inp'
+  | ⟨.appendNode iid _, pre, _, post, _⟩, ⟨inp, inp'⟩ =>
     pre.inputs iid = some inp ∧
       FrameUpdateInput pre post iid inp'
   | ⟨.declare iid d, pre, _, post, obs⟩, ⟨inp, inp'⟩ =>
@@ -155,6 +159,8 @@ def armEquation : (ev : CallEvent) → ArmWitness ev.call → ArmEquation
     ⟨_, (ret, inp'), Kernel.parse.Input.level inp u, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.level inp u) (Leap.Host.Generated.Body.Kernel.parse.Input.level.recovers inp u)).implementation⟩
   | ⟨.node _ e, _, ret, _, _⟩, ⟨inp, inp'⟩ =>
     ⟨_, (ret, inp'), Kernel.parse.Input.node inp e, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.node inp e) (Leap.Host.Generated.Body.Kernel.parse.Input.node.recovers inp e)).implementation⟩
+  | ⟨.appendNode _ e, _, ret, _, _⟩, ⟨inp, inp'⟩ =>
+    ⟨_, (ret, inp'), Kernel.parse.Input.append_node inp e, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.append_node inp e) (Leap.Host.Generated.Body.Kernel.parse.Input.append_node.recovers inp e)).implementation⟩
   | ⟨.declare _ d, _, ret, _, _⟩, ⟨inp, inp'⟩ =>
     ⟨_, (ret, inp'), Kernel.declaration.Input.declare inp d, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.declaration.Input.declare inp d) (Leap.Host.Generated.Body.Kernel.declaration.Input.declare.recovers inp d)).implementation⟩
   | ⟨.flush _, _, ret, _, _⟩, ⟨inp, inp'⟩ =>
@@ -244,6 +250,13 @@ theorem stepGraph_iff_retained (st : Leap.Statement.HostState) (ev : CallEvent) 
     · rintro ⟨⟨inp, inp'⟩, ⟨h0, rest⟩, eq⟩
       exact ⟨inp, inp', h0, eq, rest⟩
   | node =>
+    apply and_congr_right; intro _
+    constructor
+    · rintro ⟨inp, inp', h0, eq, rest⟩
+      exact ⟨⟨inp, inp'⟩, ⟨h0, rest⟩, eq⟩
+    · rintro ⟨⟨inp, inp'⟩, ⟨h0, rest⟩, eq⟩
+      exact ⟨inp, inp', h0, eq, rest⟩
+  | appendNode =>
     apply and_congr_right; intro _
     constructor
     · rintro ⟨inp, inp', h0, eq, rest⟩

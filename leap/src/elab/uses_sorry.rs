@@ -242,6 +242,14 @@ impl<C: Core> Elab<C> {
         self.report_task_logs_with(start, Vec::new(), &mut Vec::new())
     }
 
+    /// [`Self::report_task_logs`] of a command that goes on, as a structure does with its deriving handlers. The markers of its kernel checks
+    /// are reported with the tasks they are among: a refusal that is still to come gets a task of its own.
+    pub(crate) fn report_task_logs_so_far(&mut self) -> R<()> {
+        self.report_task_logs(0)?;
+        for check in self.decl_kernel.values_mut() { check.marker_id = None; }
+        Ok(())
+    }
+
     /// [`Self::report_task_logs`] with the kernel's refusals of the command's asynchronous declarations, each placed
     /// at its `addDecl` task's position in snapshot preorder (`decl_kernel`), and any unplaced refusals after them all.
     pub(crate) fn report_task_logs_with(&mut self, start: usize, refusals: Vec<crate::kernel::worker::Refusal>, consts: &mut Vec<crate::env::Const>) -> R<()> {

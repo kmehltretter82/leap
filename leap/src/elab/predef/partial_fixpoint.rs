@@ -488,14 +488,8 @@ impl<C: Core> Elab<C> {
         }
         self.add_and_compile_partial_rec(clique)?;
         // `cleanPreDef`, then `registerEqnsInfo` unless the clique is all theorems or all propositions.
-        let (mut fun_types, mut values) = (Vec::new(), Vec::new());
-        for p in clique {
-            let mut p = p.clone();
-            self.clean_pre_def(&mut p, true)?;
-            // The equation information outlives the declaration.
-            fun_types.push(self.m.st().persist(p.ty).expect("the persistent segment is full"));
-            values.push(self.m.st().persist(p.value).expect("the persistent segment is full"));
-        }
+        let mut cleaned = clique.to_vec();
+        for p in &mut cleaned { self.clean_pre_def(p, true)?; }
         for &nm in &names {
             self.ensure_eqn_reserved_names_available(nm)?;
         }
@@ -506,7 +500,12 @@ impl<C: Core> Elab<C> {
                 break;
             }
         }
-        if !clique.iter().all(|p| p.kind == DeclKind::Theorem) && !all_props {
+        // Nothing unfolds a definition with an open term, which the kernel refuses.
+        let closed = cleaned.iter().all(|p| !self.m.st_ref().is_open(p.ty) && !self.m.st_ref().is_open(p.value));
+        if !clique.iter().all(|p| p.kind == DeclKind::Theorem) && !all_props && closed {
+            // The equation information outlives the declaration.
+            let mut persist = |e| self.m.st().persist(e).expect("the persistent segment is full");
+            let (fun_types, values) = cleaned.iter().map(|p| (persist(p.ty), persist(p.value))).unzip();
             let fix_eq = if non_rec_name != clique[0].name {
                 Some(self.mk_fix_eq(non_rec_name)?)
             } else {
