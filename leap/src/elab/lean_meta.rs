@@ -7839,17 +7839,36 @@ pub(super) fn load_dynamic_world_images(
     (images, mod_names, prepared)
 }
 
-/// Link `im_ws` into a running `rt`, append its modules to `rt.host.im`, register its new
-/// `[builtin_init]` / `[init]` initializers, extend `rt.prepared` and `core_modules`, and clear
-/// derived image-entry caches. Returns `(img_base, mod_names)`.
-pub(super) fn attach_dynamic_images<C: Core>(
-    rt: &mut Rt<MetaHost<C>>,
+/// Pre-validated dynamic world images ready to commit infallibly into `rt`.
+pub(super) struct PreparedDynamicImages<C: Core> {
+    im_ws: Images,
+    mod_names: Vec<String>,
+    prepared: Vec<lean_rt::prepared::PreparedImage>,
+    linked: lean_rt::load::PreparedDynamic<MetaHost<C>>,
+}
+
+/// Load `set`'s dynamic images and prepare their IR link against `&rt` without mutating `rt`.
+/// Any I/O, format, or signature error fails here while the process remains untouched.
+pub(super) fn prepare_dynamic_images<C: Core>(
+    rt: &Rt<MetaHost<C>>,
     set: &crate::build::deps::DependencySet,
     is_module: &[bool],
-) -> Result<(usize, Vec<String>), String> {
+) -> Result<PreparedDynamicImages<C>, String> {
     let (im_ws, mod_names, prepared) = load_dynamic_world_images(set, is_module);
-    let new_inits = lean_rt::load::link_dynamic(rt, &im_ws, empty_meta_host::<C>, register_host_overrides::<C>)
+    let linked = lean_rt::load::prepare_dynamic(rt, &im_ws, empty_meta_host::<C>, register_host_overrides::<C>)
         .map_err(|e| format!("linking dynamic module IR: {e}"))?;
+    Ok(PreparedDynamicImages { im_ws, mod_names, prepared, linked })
+}
+
+/// Commit [`PreparedDynamicImages`] into `rt` infallibly: links the prepared functions, extends
+/// `rt.host.im`, `rt.prepared`, `core_modules`, and `is_artifact_module`, and records new
+/// `[builtin_init]` / `[init]` initializers. Returns `(img_base, mod_names)`.
+pub(super) fn commit_dynamic_images<C: Core>(
+    rt: &mut Rt<MetaHost<C>>,
+    dyn_im: PreparedDynamicImages<C>,
+) -> (usize, Vec<String>) {
+    let PreparedDynamicImages { im_ws, mod_names, prepared, linked } = dyn_im;
+    let new_inits = lean_rt::load::apply_dynamic(rt, linked);
     env::ensure_is_artifact_module(rt);
     let img_base = rt.host.im.extend_from(im_ws);
     rt.extend_prepared(prepared);
@@ -7874,10 +7893,30 @@ pub(super) fn attach_dynamic_images<C: Core>(
             rt.host.builtin_inits.entry(image).or_default().push((f, init));
         }
     }
-    Ok((img_base, mod_names))
+    (img_base, mod_names)
 }
 
 impl<C: Core> MetaHost<C> {
+    /// Whether any elaboration, command, tactic, macro, task, or `evalConst` frame is currently
+    /// in flight on this host, so replacing the `Meta` world would pull live state from under it.
+    pub(super) fn has_work_in_flight(&self) -> bool {
+        self.core_state.borrow().is_some()
+            || self.command
+            || self.lean_frames != 0
+            || !self.realizing.is_empty()
+            || !self.tasks.is_empty()
+            || !self.eval_envs.is_empty()
+            || !self.eval_envs_held.is_empty()
+            || !self.term_states.is_empty()
+            || !self.macro_stacks.is_empty()
+            || !self.fresh_marks.is_empty()
+            || self.forward_depth != 0
+            || self.lean_commands != 0
+            || self.core_depth != 0
+            || !self.simp_runs.is_empty()
+            || self.in_diagnostic_run != 0
+    }
+
     /// Release pure derived caches on [`MetaHost`] before checking whether any live handles or
     /// realization contexts block a dynamic world replace. Only derived memo tables are cleared,
     /// so refusing the replace leaves the process observable state unchanged.

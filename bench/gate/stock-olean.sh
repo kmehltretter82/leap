@@ -6873,6 +6873,63 @@ LEAN
   o_linked=$(run_lake_env "$dim_dir/target-stock" bash -c 'exec -a lean "$0" "$@"' "$BIN" --run "$dim_dir/linked_before.lean" Target.Lib Target.answer2)
   expected_linked=$(printf 'OK:Target.Lib:true\nLINKED:42:42')
   [ "$o_linked" = "$expected_linked" ]
+
+  # 12f. Program's own non-toolchain module (`ToolHelper`) with/after a foreign import (`Target.Lib`):
+  # rejected cleanly when absent from `LEAN_PATH` (while the program's own linked code keeps running),
+  # and importable together with `Target.Lib` when both dirs are on `LEAN_PATH`.
+  mkdir -p "$dim_dir/tool-own"
+  cp "$repo/leap/lean-meta/lean-toolchain" "$dim_dir/tool-own/lean-toolchain"
+  cat > "$dim_dir/tool-own/lakefile.toml" <<'TOML'
+name = "toolown"
+defaultTargets = ["toolown"]
+[[lean_lib]]
+name = "ToolHelper"
+[[lean_exe]]
+name = "toolown"
+root = "Main"
+supportInterpreter = true
+TOML
+  printf 'def toolHelperVal : Nat := 21\n' > "$dim_dir/tool-own/ToolHelper.lean"
+  cat > "$dim_dir/tool-own/Main.lean" <<'LEAN'
+import Lean
+import ToolHelper
+open Lean
+unsafe def main (args : List String) : IO Unit := do
+  initSearchPath (← findSysroot)
+  enableInitializersExecution
+  match args with
+  | ["both"] =>
+    let res ← try
+      let env ← importModules #[{ module := `Target.Lib }, { module := `ToolHelper }] {} (loadExts := true)
+      pure s!"BOTH:{env.contains `Target.answer2}:{env.contains `toolHelperVal}"
+    catch e =>
+      pure s!"ERR:{e}"
+    IO.println s!"{res}:OWN:{toolHelperVal}"
+  | ["after"] =>
+    let env1 ← importModules #[{ module := `Target.Lib }] {} (loadExts := true)
+    let ok1 := env1.contains `Target.answer2
+    enableInitializersExecution
+    let res ← try
+      let env2 ← importModules #[{ module := `ToolHelper }] {} (loadExts := true)
+      pure s!"AFTER:{env2.contains `toolHelperVal}"
+    catch e =>
+      pure s!"ERR:{e}"
+    IO.println s!"FIRST:{ok1}:{res}:OWN:{toolHelperVal}"
+  | _ => IO.Process.exit 1
+LEAN
+  (cd "$dim_dir/tool-own" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+    bash -c 'exec -a leap "$0" "$@"' "$BIN" build toolown) >"$dim_dir/tool-own-build.log" 2>&1 || {
+    echo "toolown build failed:"; cat "$dim_dir/tool-own-build.log"; exit 1;
+  }
+  own_exe="$dim_dir/tool-own/.lake/build/bin/toolown"
+  o_own_both_err=$(run_lake_env "$dim_dir/target-stock" "$own_exe" both)
+  grep -q '^ERR:.*ToolHelper.*:OWN:21$' <<< "$o_own_both_err"
+  o_own_after_err=$(run_lake_env "$dim_dir/target-stock" "$own_exe" after)
+  grep -q '^FIRST:true:ERR:.*ToolHelper.*:OWN:21$' <<< "$o_own_after_err"
+  both_lp="$dim_dir/target-stock/.lake/build/lib/lean:$dim_dir/tool-own/.lake/build/lib/lean"
+  o_own_both_ok=$(cd "$dim_dir" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 LEAN_PATH="$both_lp" PATH="$TC:$PATH" \
+    "$own_exe" both)
+  [ "$o_own_both_ok" = "BOTH:true:true:OWN:21" ]
   echo "ok"
 ) 2>&1
 dim_rc=$?

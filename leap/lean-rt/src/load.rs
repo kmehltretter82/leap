@@ -321,87 +321,119 @@ pub fn load_shared<H: Host>(host: H, im: Images, shared: SharedImports<H>, setup
     (rt, im)
 }
 
-/// Link additional modules from `im` into a running `rt` without disturbing any existing `FnId`s
-/// (`0..base_fn`). Uses `im`'s cached `ir-functions.bin` directory when available (building and
-/// publishing it once via a scratch runtime on a cold miss), falling back to direct IR registration
-/// when no directory cache is configured.
-///
-/// Returns `(global_fn_id, local_image_idx, is_regular)` for every `[builtin_init]` and `[init]`
-/// declaration in `im` whose name was not already present in `rt` before this call.
+/// Pre-validated dynamic IR link ready to commit infallibly into `rt` via [`apply_dynamic`].
+pub struct PreparedDynamic<H: Host>(PreparedDynamicInner<H>);
+
+enum PreparedDynamicInner<H: Host> {
+    Mapped(directory::PreparedMappedDynamic<H>),
+    Direct {
+        im: Images,
+    },
+}
+
+/// Prepare additional modules from `im` for linking into a running `rt` without mutating `rt` or
+/// disturbing any existing `FnId`s (`0..base_fn`). All I/O, validation, and cold directory builds
+/// happen here; committing the returned [`PreparedDynamic`] via [`apply_dynamic`] is infallible.
+pub fn prepare_dynamic<H: Host>(
+    rt: &Rt<H>,
+    im: &Images,
+    mut scratch_host: impl FnMut() -> H,
+    mut setup: impl FnMut(&mut Rt<H>),
+) -> Result<PreparedDynamic<H>, region::Error> {
+    if let Some(cache) = directory::Cache::new_dynamic(rt, im) {
+        if let Some(prepared) = cache.prepare_dynamic(rt, im)? {
+            return Ok(PreparedDynamic(PreparedDynamicInner::Mapped(prepared)));
+        }
+        // Cold miss: build and publish `ir-functions.bin` once via a scratch runtime (reusing any
+        // matching toolchain prefix cache), then map the published directory against `&rt`.
+        let _ = load(scratch_host(), im.clone(), &[], &mut setup)?;
+        if let Some(prepared) = cache.prepare_dynamic(rt, im)? {
+            return Ok(PreparedDynamic(PreparedDynamicInner::Mapped(prepared)));
+        }
+    }
+    // Uncached fallback: validate IR declarations, signatures, exports, and initializers on a
+    // disposable scratch runtime before committing anything to `rt`.
+    let _ = load(scratch_host(), im.clone(), &[], &mut setup)?;
+    Ok(PreparedDynamic(PreparedDynamicInner::Direct { im: im.clone() }))
+}
+
+/// Commit a [`PreparedDynamic`] into `rt` infallibly, returning `(global_fn_id, local_image_idx, is_regular)`
+/// for every `[builtin_init]` and `[init]` declaration not already present in `rt`.
+pub fn apply_dynamic<H: Host>(rt: &mut Rt<H>, prepared: PreparedDynamic<H>) -> Vec<(u32, usize, bool)> {
+    match prepared.0 {
+        PreparedDynamicInner::Mapped(mapped) => mapped.apply(rt),
+        PreparedDynamicInner::Direct { im } => {
+            let base_fn = rt.fns.len() as u32;
+            for m in im.modules() {
+                if let Some(ds) = Images::ir_decls(m) {
+                    for d in ds.iter() {
+                        let _ = rt.add_ir_decl_checked(d);
+                    }
+                }
+            }
+            rt.refuse_signature_errors();
+            rt.link_reduced();
+            let mut new_exports: Vec<(String, u32)> = Vec::new();
+            for (_mod_i, decl, sym) in parametric_range(&im, "Lean.exportAttr", 0..im.modules().len())
+                .expect("validated during prepare_dynamic")
+            {
+                if let Some(id) = rt.find_name(decl) {
+                    let sym = name_to_string(sym.downcast::<lean::Name>().expect("validated export name"));
+                    if !rt.export_symbols.contains_key(&sym) {
+                        new_exports.push((sym, id));
+                    }
+                }
+            }
+            if !new_exports.is_empty() {
+                let exports = std::sync::Arc::make_mut(&mut rt.export_symbols);
+                for (sym, imp) in &new_exports {
+                    exports.entry(sym.clone()).or_insert(*imp);
+                }
+            }
+            for f in (base_fn as usize)..rt.fns.len() {
+                if !rt.fns.quick_slot_meta(f).1 {
+                    continue;
+                }
+                let syms = match &rt.fns[f].head {
+                    Some(h) => h.extern_symbols().unwrap_or_default().to_vec(),
+                    None => continue,
+                };
+                for s in syms {
+                    if let Some(&imp) = rt.export_symbols.get(&s) {
+                        rt.export(f as u32, imp);
+                    }
+                }
+            }
+            let mut new_inits = Vec::new();
+            for (ext, is_regular) in [("Lean.builtinInitAttr", false), ("Lean.regularInitAttr", true)] {
+                for (image, decl, init) in parametric_range(&im, ext, 0..im.modules().len())
+                    .expect("validated during prepare_dynamic")
+                {
+                    let d = rt.find_name(decl).expect("validated init decl");
+                    if d < base_fn {
+                        continue;
+                    }
+                    if !init.is_scalar() {
+                        let init = init.downcast::<lean::Name>().expect("validated init name");
+                        let i = rt.find_name(init).expect("validated init fn");
+                        rt.inits.insert(d, i);
+                    }
+                    new_inits.push((d, image, is_regular));
+                }
+            }
+            new_inits
+        }
+    }
+}
+
+/// Convenience wrapper for tests: prepare and apply dynamic modules in one step.
+#[cfg(test)]
 pub fn link_dynamic<H: Host>(
     rt: &mut Rt<H>,
     im: &Images,
-    scratch_host: impl FnOnce() -> H,
-    setup: impl FnOnce(&mut Rt<H>),
+    scratch_host: impl FnMut() -> H,
+    setup: impl FnMut(&mut Rt<H>),
 ) -> Result<Vec<(u32, usize, bool)>, region::Error> {
-    if let Some(cache) = directory::Cache::new_dynamic(rt, im) {
-        if let Some(inits) = cache.load_dynamic(rt, im)? {
-            return Ok(inits);
-        }
-        // Cold miss: build and publish `ir-functions.bin` once via a scratch runtime (reusing any
-        // matching toolchain prefix cache), then map the published directory into `rt`.
-        let _ = load(scratch_host(), im.clone(), &[], setup)?;
-        if let Some(inits) = cache.load_dynamic(rt, im)? {
-            return Ok(inits);
-        }
-    }
-    // Fallback when no startup directory cache is available (e.g. read-only cache or unit tests).
-    let base_fn = rt.fns.len() as u32;
-    for m in im.modules() {
-        if let Some(ds) = Images::ir_decls(m) {
-            for d in ds.iter() {
-                let _ = rt.add_ir_decl_checked(d);
-            }
-        }
-    }
-    rt.refuse_signature_errors();
-    rt.link_reduced();
-    let mut new_exports: Vec<(String, u32)> = Vec::new();
-    for (_mod_i, decl, sym) in parametric_range(im, "Lean.exportAttr", 0..im.modules().len())? {
-        if let Some(id) = rt.find_name(decl) {
-            let sym = name_to_string(sym.downcast::<lean::Name>().map_err(region::Error::Format)?);
-            if !rt.export_symbols.contains_key(&sym) {
-                new_exports.push((sym, id));
-            }
-        }
-    }
-    if !new_exports.is_empty() {
-        let exports = std::sync::Arc::make_mut(&mut rt.export_symbols);
-        for (sym, imp) in &new_exports {
-            exports.entry(sym.clone()).or_insert(*imp);
-        }
-    }
-    for f in (base_fn as usize)..rt.fns.len() {
-        if !rt.fns.quick_slot_meta(f).1 {
-            continue;
-        }
-        let syms = match &rt.fns[f].head {
-            Some(h) => h.extern_symbols().unwrap_or_default().to_vec(),
-            None => continue,
-        };
-        for s in syms {
-            if let Some(&imp) = rt.export_symbols.get(&s) {
-                rt.export(f as u32, imp);
-            }
-        }
-    }
-    let missing = |what: &str, ext: &str, d: Ref<'_, lean::Name>| {
-        region::Error::Format(format!("{ext}: {what} {} has no IR declaration", name_to_string(d)))
-    };
-    let mut new_inits = Vec::new();
-    for (ext, is_regular) in [("Lean.builtinInitAttr", false), ("Lean.regularInitAttr", true)] {
-        for (image, decl, init) in parametric_range(im, ext, 0..im.modules().len())? {
-            let d = rt.find_name(decl).ok_or_else(|| missing("the declaration", ext, decl))?;
-            if d < base_fn {
-                continue;
-            }
-            if !init.is_scalar() {
-                let init = init.downcast::<lean::Name>().map_err(region::Error::Format)?;
-                let i = rt.find_name(init).ok_or_else(|| missing("the initializer", ext, init))?;
-                rt.inits.insert(d, i);
-            }
-            new_inits.push((d, image, is_regular));
-        }
-    }
-    Ok(new_inits)
+    let prepared = prepare_dynamic(rt, im, scratch_host, setup)?;
+    Ok(apply_dynamic(rt, prepared))
 }

@@ -2006,6 +2006,9 @@ impl Exts {
             resolved_ir,
             dep_dup_owners,
             env_exts_ref_fn,
+            // Dropped with the old world (only `realizations.next_invocation()` and
+            // `artifacts.owners_revision + 1` carry over; the old world's own build-module
+            // entries and initializer records leave with `artifacts`):
             realizations,
             artifacts,
             // World/module/store-scoped fields dropped and replaced by `Exts::default()`:
@@ -20429,7 +20432,8 @@ fn ensure_dynamic_imports_loaded<C: Core>(
     rt.host.exts.realizations.evict_unused_import_roots();
     rt.host.exts.collect_realizations();
     rt.host.hs.collect_unreferenced();
-    let can_replace_world = !rt.host.hs.has_live_handles()
+    let can_replace_world = !rt.host.has_work_in_flight()
+        && !rt.host.hs.has_live_handles()
         && rt.host.exts.lazy_values.made == [0; 4]
         && !rt.host.exts.realizations.has_import_roots()
         && rt.host.exts.realizations.retained_contexts() == 0
@@ -20437,10 +20441,12 @@ fn ensure_dynamic_imports_loaded<C: Core>(
     if !can_replace_world {
         let names = missing.join(", ");
         return Ok(Err(user_error_raw(&format!(
-            "importModules: cannot dynamically import {names} while an earlier environment or term handle is still live; import the union of needed modules first, or start a new process"
+            "importModules: cannot dynamically import {names} while an earlier environment, term handle, or elaboration is still live; import the union of needed modules first, or start a new process"
         ))));
     }
 
+    // Perform every fallible step (path resolution, dependency world load, image/IR preparation)
+    // before mutating the runtime or Meta world, so any error leaves the process untouched.
     let ws_set_dir = match crate::build::dynamic_imports::resolve_imports_from_search_path(&tc_set, &search_path, &requested) {
         Ok(Some(dir)) => dir,
         Ok(None) => return Ok(Ok(())),
@@ -20451,10 +20457,16 @@ fn ensure_dynamic_imports_loaded<C: Core>(
         Ok(w) => w,
         Err(e) => return Ok(Err(user_error_raw(&e))),
     };
-    let (img_base, mod_names) = match super::attach_dynamic_images(rt, &world.set, &world.is_module) {
+    if let Some(absent) = requested.iter().find(|r| !world.set.modules.iter().any(|m| m.header.module == **r)) {
+        return Ok(Err(user_error_raw(&format!(
+            "unknown module '{absent}': not found in the toolchain or on Lean.searchPathRef"
+        ))));
+    }
+    let prepared_images = match super::prepare_dynamic_images(rt, &world.set, &world.is_module) {
         Ok(v) => v,
         Err(e) => return Ok(Err(user_error_raw(&e))),
     };
+    let (img_base, mod_names) = super::commit_dynamic_images(rt, prepared_images);
     rt.elab().replace_meta_world(world.meta, world.base_recursion);
     rt.host.rebuild_for_dynamic_world_replace();
     let new_idx_by_name: FxHashMap<String, usize> = mod_names

@@ -718,7 +718,6 @@ enum ImportedStorage<H: Host> {
     },
     /// Dynamically appended segments after the startup imported directory (unused in ordinary builds).
     Segmented {
-        total: usize,
         segments: Box<[(usize, std::sync::Arc<ImportedFunctions<H>>)]>,
     },
 }
@@ -752,6 +751,7 @@ fn decode_mapped_chunk<H: Host>(
 }
 
 struct ImportedFunctions<H: Host> {
+    len: usize,
     storage: ImportedStorage<H>,
     /// Heads backed by heap declarations or directly decoded signatures.
     shared_heads: Vec<u32>,
@@ -759,36 +759,40 @@ struct ImportedFunctions<H: Host> {
 
 impl<H: Host> ImportedFunctions<H> {
     fn empty() -> Self {
-        Self { storage: ImportedStorage::Eager(Box::default()), shared_heads: Vec::new() }
+        Self { len: 0, storage: ImportedStorage::Eager(Box::default()), shared_heads: Vec::new() }
     }
 
-    #[inline]
+    #[inline(always)]
     fn len(&self) -> usize {
-        match &self.storage {
-            ImportedStorage::Eager(fns) => fns.len(),
-            ImportedStorage::Mapped { src, .. } => src.len(),
-            ImportedStorage::Segmented { total, .. } => *total,
-        }
+        self.len
     }
 
-    #[inline]
+    #[inline(always)]
     fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.len == 0
     }
 
     #[inline]
     fn get(&self, id: usize) -> &Fun<H> {
+        if let ImportedStorage::Mapped { src, registered, chunks } = &self.storage {
+            let chunk_idx = id / FN_CHUNK;
+            let chunk = chunks[chunk_idx].get_or_init(|| decode_mapped_chunk(src, registered, chunk_idx));
+            &chunk[id % FN_CHUNK]
+        } else {
+            self.get_slow(id)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn get_slow(&self, id: usize) -> &Fun<H> {
         match &self.storage {
             ImportedStorage::Eager(fns) => &fns[id],
-            ImportedStorage::Mapped { src, registered, chunks } => {
-                let chunk_idx = id / FN_CHUNK;
-                let chunk = chunks[chunk_idx].get_or_init(|| decode_mapped_chunk(src, registered, chunk_idx));
-                &chunk[id % FN_CHUNK]
-            }
             ImportedStorage::Segmented { segments, .. } => {
                 let (seg, local) = find_segment(segments, id);
                 seg.get(local)
             }
+            ImportedStorage::Mapped { .. } => unreachable!(),
         }
     }
 
@@ -812,101 +816,177 @@ impl<H: Host> ImportedFunctions<H> {
 
     #[inline(always)]
     fn name_at(&self, id: usize) -> Ref<'static, crate::views::Name> {
+        if let ImportedStorage::Mapped { src, .. } = &self.storage {
+            src.name_at(id)
+        } else {
+            self.name_at_slow(id)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn name_at_slow(&self, id: usize) -> Ref<'static, crate::views::Name> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns[id].name(),
-            ImportedStorage::Mapped { src, .. } => src.name_at(id),
             ImportedStorage::Segmented { segments, .. } => {
                 let (seg, local) = find_segment(segments, id);
                 seg.name_at(local)
             }
+            ImportedStorage::Mapped { .. } => unreachable!(),
         }
     }
 
     #[inline(always)]
     fn quick_decl_addr(&self, id: usize) -> Option<usize> {
+        if let ImportedStorage::Mapped { src, .. } = &self.storage {
+            src.decl_addr_at(id)
+        } else {
+            self.quick_decl_addr_slow(id)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn quick_decl_addr_slow(&self, id: usize) -> Option<usize> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(Head::source_addr),
-            ImportedStorage::Mapped { src, .. } => src.decl_addr_at(id),
             ImportedStorage::Segmented { segments, .. } => {
                 let (seg, local) = find_segment(segments, id);
                 seg.quick_decl_addr(local)
             }
+            ImportedStorage::Mapped { .. } => unreachable!(),
         }
     }
 
     #[inline(always)]
     fn quick_is_pure_ir(&self, id: usize) -> Option<bool> {
+        if let ImportedStorage::Mapped { src, .. } = &self.storage {
+            Some(src.is_pure_ir_at(id))
+        } else {
+            self.quick_is_pure_ir_slow(id)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn quick_is_pure_ir_slow(&self, id: usize) -> Option<bool> {
         match &self.storage {
             ImportedStorage::Eager(_) => None,
-            ImportedStorage::Mapped { src, .. } => Some(src.is_pure_ir_at(id)),
             ImportedStorage::Segmented { segments, .. } => {
                 let (seg, local) = find_segment(segments, id);
                 seg.quick_is_pure_ir(local)
             }
+            ImportedStorage::Mapped { .. } => unreachable!(),
         }
     }
 
     #[inline(always)]
     fn quick_is_expand_to(&self, id: usize, target: u32) -> bool {
+        if let ImportedStorage::Mapped { src, .. } = &self.storage {
+            src.is_expand_to_at(id, target)
+        } else {
+            self.quick_is_expand_to_slow(id, target)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn quick_is_expand_to_slow(&self, id: usize, target: u32) -> bool {
         match &self.storage {
             ImportedStorage::Eager(fns) => matches!(fns[id].kind, Kind::Expand(t) if t == target),
-            ImportedStorage::Mapped { src, .. } => src.is_expand_to_at(id, target),
             ImportedStorage::Segmented { segments, .. } => {
                 let (seg, local) = find_segment(segments, id);
                 seg.quick_is_expand_to(local, target)
             }
+            ImportedStorage::Mapped { .. } => unreachable!(),
         }
     }
 
     #[inline(always)]
     fn quick_native(&self, id: usize) -> Option<crate::native::NativeFn> {
+        if let ImportedStorage::Mapped { chunks, .. } = &self.storage {
+            chunks[id / FN_CHUNK].get().and_then(|c| c[id % FN_CHUNK].native)
+        } else {
+            self.quick_native_slow(id)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn quick_native_slow(&self, id: usize) -> Option<crate::native::NativeFn> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns[id].native,
-            ImportedStorage::Mapped { chunks, .. } => {
-                chunks[id / FN_CHUNK].get().and_then(|c| c[id % FN_CHUNK].native)
-            }
             ImportedStorage::Segmented { segments, .. } => {
                 let (seg, local) = find_segment(segments, id);
                 seg.quick_native(local)
             }
+            ImportedStorage::Mapped { .. } => unreachable!(),
         }
     }
 
     #[inline(always)]
     fn quick_code(&self, id: usize) -> Option<&'static crate::prog::Prog> {
+        if let ImportedStorage::Mapped { chunks, .. } = &self.storage {
+            chunks[id / FN_CHUNK].get().and_then(|c| c[id % FN_CHUNK].code)
+        } else {
+            self.quick_code_slow(id)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn quick_code_slow(&self, id: usize) -> Option<&'static crate::prog::Prog> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns[id].code,
-            ImportedStorage::Mapped { chunks, .. } => {
-                chunks[id / FN_CHUNK].get().and_then(|c| c[id % FN_CHUNK].code)
-            }
             ImportedStorage::Segmented { segments, .. } => {
                 let (seg, local) = find_segment(segments, id);
                 seg.quick_code(local)
             }
+            ImportedStorage::Mapped { .. } => unreachable!(),
         }
     }
 
     #[inline(always)]
     fn quick_return_type(&self, id: usize) -> Option<crate::ir::Ty> {
+        if let ImportedStorage::Mapped { src, .. } = &self.storage {
+            src.quick_ret_code(id).map(crate::ir::ty_of_code)
+        } else {
+            self.quick_return_type_slow(id)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn quick_return_type_slow(&self, id: usize) -> Option<crate::ir::Ty> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(Head::return_type),
-            ImportedStorage::Mapped { src, .. } => src.quick_ret_code(id).map(crate::ir::ty_of_code),
             ImportedStorage::Segmented { segments, .. } => {
                 let (seg, local) = find_segment(segments, id);
                 seg.quick_return_type(local)
             }
+            ImportedStorage::Mapped { .. } => unreachable!(),
         }
     }
 
     #[inline(always)]
     fn quick_arity(&self, id: usize) -> Option<usize> {
+        if let ImportedStorage::Mapped { src, .. } = &self.storage {
+            src.quick_arity(id)
+        } else {
+            self.quick_arity_slow(id)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn quick_arity_slow(&self, id: usize) -> Option<usize> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(Head::params_len),
-            ImportedStorage::Mapped { src, .. } => src.quick_arity(id),
             ImportedStorage::Segmented { segments, .. } => {
                 let (seg, local) = find_segment(segments, id);
                 seg.quick_arity(local)
             }
+            ImportedStorage::Mapped { .. } => unreachable!(),
         }
     }
 
@@ -936,17 +1016,25 @@ impl<H: Host> ImportedFunctions<H> {
 
     #[inline(always)]
     fn quick_slot_meta(&self, id: usize) -> (u16, bool, bool, bool) {
+        if let ImportedStorage::Mapped { src, registered, .. } = &self.storage {
+            let (arity, is_extern, is_registered, is_missing) = src.quick_slot_info(id);
+            let is_prim = is_registered && registered.get(&(id as u32)).is_some_and(|(k, _)| k.is_prim());
+            (arity, is_extern, is_prim, is_missing)
+        } else {
+            self.quick_slot_meta_slow(id)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn quick_slot_meta_slow(&self, id: usize) -> (u16, bool, bool, bool) {
         match &self.storage {
             ImportedStorage::Eager(fns) => fun_slot_meta(&fns[id]),
-            ImportedStorage::Mapped { src, registered, .. } => {
-                let (arity, is_extern, is_registered, is_missing) = src.quick_slot_info(id);
-                let is_prim = is_registered && registered.get(&(id as u32)).is_some_and(|(k, _)| k.is_prim());
-                (arity, is_extern, is_prim, is_missing)
-            }
             ImportedStorage::Segmented { segments, .. } => {
                 let (seg, local) = find_segment(segments, id);
                 seg.quick_slot_meta(local)
             }
+            ImportedStorage::Mapped { .. } => unreachable!(),
         }
     }
 
@@ -1090,6 +1178,7 @@ impl<H: Host> Functions<H> {
             segments.push((
                 next_base,
                 std::sync::Arc::new(ImportedFunctions {
+                    len: prev_len,
                     storage: ImportedStorage::Eager(prev),
                     shared_heads: prev_shared,
                 }),
@@ -1104,6 +1193,7 @@ impl<H: Host> Functions<H> {
             segments.push((
                 base,
                 std::sync::Arc::new(ImportedFunctions {
+                    len,
                     storage: ImportedStorage::Mapped { src, registered, chunks },
                     shared_heads: Vec::new(),
                 }),
@@ -1118,8 +1208,8 @@ impl<H: Host> Functions<H> {
             self.changed_bits = bits.into_boxed_slice();
         }
         self.imported = std::sync::Arc::new(ImportedFunctions {
+            len: next_base,
             storage: ImportedStorage::Segmented {
-                total: next_base,
                 segments: segments.into_boxed_slice(),
             },
             shared_heads,
@@ -1148,9 +1238,10 @@ impl<H: Host> Functions<H> {
             combined.into_boxed_slice()
         };
         let shared_heads = fns.iter().enumerate().filter(|(_, fun)| fun.head.as_ref().is_some_and(Head::needs_sharing)).map(|(id, _)| id as u32).collect();
+        let len = fns.len();
         self.changed = FxHashMap::default();
-        self.changed_bits = vec![0u64; fns.len().div_ceil(64)].into_boxed_slice();
-        self.imported = std::sync::Arc::new(ImportedFunctions { storage: ImportedStorage::Eager(fns), shared_heads });
+        self.changed_bits = vec![0u64; len.div_ceil(64)].into_boxed_slice();
+        self.imported = std::sync::Arc::new(ImportedFunctions { len, storage: ImportedStorage::Eager(fns), shared_heads });
     }
 
     fn install_mapped(&mut self, src: crate::load::MappedRows, registered: FxHashMap<u32, (Kind<H>, bool)>) {
@@ -1161,6 +1252,7 @@ impl<H: Host> Functions<H> {
         self.changed = FxHashMap::default();
         self.changed_bits = vec![0u64; n.div_ceil(64)].into_boxed_slice();
         self.imported = std::sync::Arc::new(ImportedFunctions {
+            len: n,
             storage: ImportedStorage::Mapped {
                 src,
                 registered,
@@ -3240,10 +3332,17 @@ impl<H: Host> Rt<H> {
             return Some(id);
         }
         if !self.extra_names.is_empty() {
-            for (base, index) in &self.extra_names {
-                if let Some(id) = index.find_with_offset(name, *base, &self.fns) {
-                    return Some(id);
-                }
+            return self.find_name_extra(name);
+        }
+        None
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn find_name_extra(&self, name: Ref<'_, crate::views::Name>) -> Option<u32> {
+        for (base, index) in &self.extra_names {
+            if let Some(id) = index.find_with_offset(name, *base, &self.fns) {
+                return Some(id);
             }
         }
         None

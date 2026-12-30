@@ -705,6 +705,41 @@ impl Private {
     }
 }
 
+pub(super) struct PreparedMappedDynamic<H: Host> {
+    base_fn: u32,
+    mapped: MappedRows,
+    registered: FxHashMap<u32, (Kind<H>, bool)>,
+    names: FunctionIndex,
+    inits: Vec<(u32, u32)>,
+    reduced: Vec<(u32, u32)>,
+    exported: Vec<(u32, u32)>,
+    exports: Vec<(String, u32)>,
+    new_inits: Vec<(u32, usize, bool)>,
+}
+
+impl<H: Host> PreparedMappedDynamic<H> {
+    pub(super) fn apply(self, rt: &mut Rt<H>) -> Vec<(u32, usize, bool)> {
+        debug_assert_eq!(rt.fns.len(), self.base_fn as usize, "rt.fns changed between prepare_dynamic and apply_dynamic");
+        for (d, i) in self.inits {
+            rt.inits.insert(d, i);
+        }
+        for (a, b) in self.reduced {
+            rt.reduced_original.insert(a, b);
+        }
+        for (a, b) in self.exported {
+            rt.exported_original.insert(a, b);
+        }
+        if !self.exports.is_empty() {
+            let exports = std::sync::Arc::make_mut(&mut rt.export_symbols);
+            for (sym, imp) in self.exports {
+                exports.entry(sym).or_insert(imp);
+            }
+        }
+        rt.append_mapped_segment(self.mapped, self.registered, self.names);
+        self.new_inits
+    }
+}
+
 pub(super) struct Cache {
     path: PathBuf,
     pub(super) key: blake3::Hash,
@@ -770,11 +805,12 @@ impl Cache {
         Ok(false)
     }
 
-    /// Restore `im`'s cached `ir-functions.bin` directly into a running `rt` as an appended mapped
-    /// segment (leaving all existing `0..base_fn` IDs, entries, and overrides untouched).
-    /// Returns `Ok(Some(new_inits))` on cache hit, where each entry is `(global_fn_id, local_image_idx, is_regular)`
-    /// for initializers whose declarations were not already present in `0..base_fn`.
-    pub(super) fn load_dynamic<H: Host>(&self, rt: &mut Rt<H>, im: &Images) -> Result<Option<Vec<(u32, usize, bool)>>, Error> {
+    /// Prepare `im`'s cached `ir-functions.bin` as a dynamic mapped segment against `&rt` without
+    /// mutating `rt`. Returns `Ok(Some(prepared))` on cache hit so the caller can commit it
+    /// infallibly via [`PreparedMappedDynamic::apply`].
+    pub(super) fn prepare_dynamic<H: Host>(
+        &self, rt: &Rt<H>, im: &Images,
+    ) -> Result<Option<PreparedMappedDynamic<H>>, Error> {
         let mut candidates = vec![self.path.clone()];
         if let Some(dir_name) = self.path.parent().and_then(|p| p.file_name()) {
             for root in &im.startup_search_dirs {
@@ -792,16 +828,16 @@ impl Cache {
             }
             let Ok(dir) = bincode::deserialize::<Directory>(payload) else { continue };
             drop(data);
-            if let Some(inits) = Self::apply_dynamic_directory(rt, im, dir, &cand)? {
-                return Ok(Some(inits));
+            if let Some(prepared) = Self::prepare_dynamic_directory(rt, im, dir, &cand)? {
+                return Ok(Some(prepared));
             }
         }
         Ok(None)
     }
 
-    fn apply_dynamic_directory<H: Host>(
-        rt: &mut Rt<H>, im: &Images, dir: Directory, dir_path: &std::path::Path,
-    ) -> Result<Option<Vec<(u32, usize, bool)>>, Error> {
+    fn prepare_dynamic_directory<H: Host>(
+        rt: &Rt<H>, im: &Images, dir: Directory, dir_path: &std::path::Path,
+    ) -> Result<Option<PreparedMappedDynamic<H>>, Error> {
         if dir.version != DIRECTORY_FORMAT_VERSION { return Ok(None); }
         let n = dir.row_count as usize;
         if dir.rows_file.1 != (n as u64) * (FLAT_ROW_BYTES as u64)
@@ -868,6 +904,7 @@ impl Cache {
             }
         }
         mapped.target_remap = target_remap;
+        let mut inits = Vec::new();
         let mut new_inits = Vec::new();
         for (&local_d, &(local_img, is_regular)) in dir.init_order.iter().zip(&dir.init_origins) {
             let name = mapped.name_at(local_d as usize);
@@ -877,35 +914,38 @@ impl Cache {
             let d = base_fn + local_d;
             if let Some(&local_i) = dir.inits.get(&local_d) {
                 let i = resolve_local(rt, &mapped, local_i);
-                rt.inits.insert(d, i);
+                inits.push((d, i));
             }
             new_inits.push((d, local_img, is_regular));
         }
+        let mut reduced = Vec::new();
         for (&local_a, &local_b) in &dir.reduced {
             if rt.find_name(mapped.name_at(local_a as usize)).is_none() {
-                let target = resolve_local(rt, &mapped, local_b);
-                rt.reduced_original.insert(base_fn + local_a, target);
+                reduced.push((base_fn + local_a, resolve_local(rt, &mapped, local_b)));
             }
         }
+        let mut exported = Vec::new();
         for (&local_a, &local_b) in &dir.exported {
             if rt.find_name(mapped.name_at(local_a as usize)).is_none() {
-                let target = resolve_local(rt, &mapped, local_b);
-                rt.exported_original.insert(base_fn + local_a, target);
+                exported.push((base_fn + local_a, resolve_local(rt, &mapped, local_b)));
             }
         }
-        let new_exports: Vec<(String, u32)> = dir.exports.iter()
+        let exports: Vec<(String, u32)> = dir.exports.iter()
             .filter(|(sym, _)| !rt.export_symbols.contains_key(sym))
             .map(|(sym, imp)| (sym.clone(), resolve_local(rt, &mapped, *imp)))
             .collect();
-        if !new_exports.is_empty() {
-            let exports = std::sync::Arc::make_mut(&mut rt.export_symbols);
-            for (sym, imp) in new_exports {
-                exports.entry(sym).or_insert(imp);
-            }
-        }
         let names = FunctionIndex::from_bytes(Bytes::Mapped(slots_bytes), dir.slots_file.2);
-        rt.append_mapped_segment(mapped, registered, names);
-        Ok(Some(new_inits))
+        Ok(Some(PreparedMappedDynamic {
+            base_fn,
+            mapped,
+            registered,
+            names,
+            inits,
+            reduced,
+            exported,
+            exports,
+            new_inits,
+        }))
     }
 
     fn find_best_prefix_candidate(&self, im: &Images) -> Option<(usize, PathBuf, Directory)> {

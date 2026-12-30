@@ -707,7 +707,7 @@ pub(crate) fn resolve_imports_from_search_path(
             imports: Vec<crate::build::plan::Import>,
             watched_dirs: Vec<PathBuf>,
         },
-        Missing,
+        Missing(String),
     }
 
     let mut visited: FxHashSet<String> = FxHashSet::default();
@@ -724,7 +724,7 @@ pub(crate) fn resolve_imports_from_search_path(
     let mut olean_order: Vec<String> = Vec::new();
     let mut watched_dirs: Vec<PathBuf> = Vec::new();
     let mut watched_oleans: Vec<PathBuf> = Vec::new();
-    let mut missing_any = false;
+    let mut first_missing: Option<String> = None;
 
     while !frontier.is_empty() {
         let wave: Vec<Result<Discovered, String>> = par::map(&frontier, |mod_name| {
@@ -752,7 +752,7 @@ pub(crate) fn resolve_imports_from_search_path(
                 }
             }
             let Some(op) = olean_path else {
-                return Ok(Discovered::Missing);
+                return Ok(Discovered::Missing(mod_name.clone()));
             };
             let (is_mod, imports) = crate::elab::lean_meta::stock_header_or_untraced(&op)
                 .map_err(|e| format!("{mod_name} ({}): {e}", op.display()))?;
@@ -792,16 +792,26 @@ pub(crate) fn resolve_imports_from_search_path(
                     olean_order.push(name.clone());
                     olean_headers.insert(name, (path, is_mod, imports));
                 }
-                Discovered::Missing => {
-                    missing_any = true;
+                Discovered::Missing(name) => {
+                    if first_missing.is_none() {
+                        first_missing = Some(name);
+                    }
                 }
             }
+        }
+        if first_missing.is_some() {
+            break;
         }
         frontier = next_frontier;
     }
 
-    if missing_any || (leap_candidates.is_empty() && olean_order.is_empty()) {
+    if leap_candidates.is_empty() && olean_order.is_empty() {
         return Ok(None);
+    }
+    if let Some(missing) = first_missing {
+        return Err(format!(
+            "unknown module '{missing}': not found in the toolchain or on Lean.searchPathRef"
+        ));
     }
 
     let (leap_base, rejected) = if leap_candidates.is_empty() {
