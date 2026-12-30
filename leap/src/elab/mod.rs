@@ -2723,10 +2723,10 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `throwTypeMismatchError header? expectedType eType e` (no header when `header` is empty).
+    /// The types go in as they are: the message has the sort of a metavariable's own type, not of its value's.
     pub(crate) fn throw_type_mismatch<T>(&mut self, header: &str, expected: Expr, et: Expr, e: Expr) -> R<T> {
-        let (ex, et, e) = (self.m.instantiate_mvars(expected), self.m.instantiate_mvars(et), self.m.instantiate_mvars(e));
         let header = if header.is_empty() { Name::ANON } else { self.m.st().names.str(Name::ANON, header) };
-        let msg = crate::meta::Msg::Throw { lean: crate::meta::LeanThrow::TypeMismatch(header), args: vec![ex, et, e] };
+        let msg = crate::meta::Msg::Throw { lean: crate::meta::LeanThrow::TypeMismatch(header), args: vec![expected, et, e] };
         Err(Ex::error(self.structured_message("Type mismatch".into(), msg)))
     }
 

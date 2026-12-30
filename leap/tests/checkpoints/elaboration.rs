@@ -1608,6 +1608,12 @@ fn parts_of_identifiers_have_stocks_syntax() {
     check_output_is_stocks("ident_info", include_str!("../fixtures/ident_info.lean"), "raw=alias width=5");
 }
 
+/// A type mismatch names the sort that the elaborator has for a type: for an instance's output not the sort of its value (#1553).
+#[test]
+fn sorts_in_type_mismatches_are_stocks() {
+    check_output_is_stocks("mismatch_sorts", include_str!("../fixtures/mismatch_sorts.lean"), "fun P Q => P + Q");
+}
+
 /// Restoring after a postponed synthetic metavariable re-postpones (`resumePostponed`,
 /// `SavedState.restore (restoreInfo := true)`) drops the partial info written by `withInfoHole`,
 /// so enclosing `withSaveParentDeclInfoContext` (`let rec` / `where`) does not substitute a stale
