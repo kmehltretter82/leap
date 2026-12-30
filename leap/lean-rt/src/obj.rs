@@ -56,7 +56,7 @@ impl Header {
         Self { rc: AtomicI32::new(rc), cs_sz: AtomicU16::new(cs_sz), other, tag }
     }
     #[inline(always)]
-    fn init(&mut self, tag: u8, other: u8, cs_sz: u16) {
+    pub(crate) fn init(&mut self, tag: u8, other: u8, cs_sz: u16) {
         self.rc = AtomicI32::new(1);
         self.cs_sz = AtomicU16::new(cs_sz);
         self.other = other;

@@ -74,15 +74,14 @@ pub struct CtorHeader {
 pub unsafe extern "C" fn lean_alloc_small_ctor(header: CtorHeader) -> O {
     crate::obj::count_object();
     unsafe {
-        let o = raw_alloc((header.size as usize).next_multiple_of(8));
-        (*o).rc = std::sync::atomic::AtomicI32::new(1);
-        (*o).cs_sz = std::sync::atomic::AtomicU16::new(header.size);
-        (*o).other = header.num_objs;
-        (*o).tag = header.tag;
+        let o = raw_alloc(header.size as usize);
+        (*o).init(header.tag, header.num_objs, header.size);
         o
     }
 }
 
+/// `lean_mark_persistent_shared` (Lean 4.39): stock's shared-object persistent marker; leap's
+/// `mark_persistent` already preserves the atomic reference count of objects shared with other threads.
 #[unsafe(no_mangle)]
 pub extern "C" fn lean_mark_persistent_shared(o: O) {
     mark_persistent(o);
