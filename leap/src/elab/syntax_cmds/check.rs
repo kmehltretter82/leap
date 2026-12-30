@@ -141,8 +141,8 @@ impl Host for Checker<'_> {
     fn expand_macro(&mut self, stx: &Stx) -> Option<R<Stx>> {
         self.e.lean_meta_expand_macro(&stx.to_syntax()).map(|r| r.map(|x| x.to_stx()).map_err(super::Error::from))
     }
-    fn expand_cdot(&mut self, e: &Stx, info: Option<Name>) -> R<Option<Stx>> {
-        Ok(self.e.expand_cdot(&e.to_syntax(), info)?.map(|s| s.to_stx()))
+    fn expand_cdot(&mut self, reference: &Stx, e: &Stx, info: Option<Name>) -> R<Option<Stx>> {
+        Ok(self.e.expand_cdot(&reference.to_syntax(), &e.to_syntax(), info)?.map(|s| s.to_stx()))
     }
     fn with_section_variables_in_quotations<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let opts = self.e.m.opts;
@@ -510,10 +510,10 @@ fn check_file(e: &mut Elab<crate::meta::Meta>, ps: &mut Parsers, export: &Export
             };
             match r {
                 None => fail(st, format!("{}: not ported", kind_of(&want))),
-                Some(Err(err)) => fail(st, format!("{}: {}", kind_of(&want), e.error_text(&err.message))),
-                Some(Ok(out)) => {
-                    for m in &out.errors {
-                        fail(st, format!("{}: {}", kind_of(&want), e.error_text(&m.message)));
+                Some(Err(err)) => fail(st, format!("{}: {}", kind_of(&want), error(e, err))),
+                Some(Ok(mut out)) => {
+                    for err in out.errors.drain(..) {
+                        fail(st, format!("{}: {}", kind_of(&want), error(e, err)));
                     }
                     for (c, _) in &out.consts {
                         st.consts += 1;
@@ -589,6 +589,14 @@ const SCOPE_KINDS: &[&str] = &[
     "Lean.Parser.Command.omit",
     "Lean.Parser.Command.set_option",
 ];
+
+/// The text of a syntax command's exception.
+fn error(e: &mut Elab<crate::meta::Meta>, err: super::Error) -> String {
+    match err.ex.report_message() {
+        Ok(m) => e.error_text(&m).to_owned(),
+        Err(ex) => format!("{ex:?}"),
+    }
+}
 
 fn kind_of_stx(e: &Elab<crate::meta::Meta>, stx: &Stx) -> String {
     stx.node_kind().map(|k| e.m.st.names.display(k)).unwrap_or_default()

@@ -12,12 +12,13 @@
 # - without the image, with the server down: the kernel replays the dependencies' sections, and their modules build
 #   from source;
 # - with a coverage gap, another dependency package built here over the downloaded one, with the server down;
+# - a file that does not import the package of such a gap, whose modules it leaves unbuilt;
 # - `get --full` before a first build, with a coverage gap, and after a get that ended before its marker;
 # - reading a dependency's theorem proof, with the server down, serving corrupt suffixes, under --offline and
 #   --no-cache (no request reaching the server), and up;
 # - compiling a definition against a dependency's, which reads its cold entries, with the server down;
-# - in the language server, the proof with the server down beside a file that needs no deferred part, and a partial
-#   set without its kernel image;
+# - in the language server, the proof with the server down beside a file that needs no deferred part, a hover, which completes
+#   the artifact of its constant's module alone, and a partial set without its kernel image;
 # - a build that succeeds online, whose background completion (`leap cache complete`) completes the artifacts after it.
 # - a baseline (`leap cache get --baseline=ID`): the dependencies as a published producer built them, the workspace's
 #   dependency set as it is, offline too, refused when it or the workspace's inputs are not those it is of.
@@ -65,6 +66,9 @@ printf 'import Lake\nopen Lake DSL\n\npackage base\n\n@[default_target]\nlean_li
 mkdir "$work/base/Base"
 printf 'import Base\n\ntheorem Base.more : Base.one + 1 = 2 := by decide\n' > "$work/base/Base/More.lean"
 printf 'def Base.one : Nat := 1\n' > "$work/base/Base.lean"
+# Two modules of the module system, whose documentation an importer's language server finds at the server level.
+printf 'module\n\n/-- The one below. -/\npublic theorem Base.below : 1 + 1 = 2 := rfl\n' > "$work/base/Base/Below.lean"
+printf 'module\n\npublic import Base.Below\n\n/-- The one above. -/\npublic theorem Base.above : 1 + 1 = 2 := Base.below\n' > "$work/base/Base/Above.lean"
 cp "$repo/bench/leap-build/root/lean-toolchain" "$work/base/"
 git -C "$work/base" init -q -b main
 git -C "$work/base" add -A
@@ -92,14 +96,15 @@ git -C "$work/dep" init -q -b main
 git -C "$work/dep" add -A
 git -C "$work/dep" -c user.name=t -c user.email=t@t commit -qm dep
 # The workspace: Root states a theorem about Dep's definition, which no compiler reads (compiling a definition that
-# calls Dep's reads Dep's cold entries); Proof prints Dep.thm, its proof with it.
+# calls Dep's reads Dep's cold entries); Proof prints theorems of both of Dep's modules, their proofs with
+# them, so that a frame of their deferred parts with one byte flipped has something wrong in it that the build reads.
 mkdir -p "$work/ws"
 cp "$repo/bench/leap-build/root/lean-toolchain" "$work/ws/"
 printf 'import Lake\nopen Lake DSL\n\npackage ws\n\nrequire dep from git "%s" @ "main"\n\nlean_lib Root\nlean_lib Proof\nlean_lib Compiled\n' "$work/dep" > "$work/ws/lakefile.lean"
 # Root, the default target, gives `cache get` the dependency modules it looks for in the user's cache.
 sed -i 's/^lean_lib Root$/@[default_target]\nlean_lib Root/' "$work/ws/lakefile.lean"
 printf 'import Dep\n\ntheorem Root.val : Dep.val = 41 := rfl\n' > "$work/ws/Root.lean"
-printf 'import Dep\n\n#print Dep.thm\n' > "$work/ws/Proof.lean"
+printf 'import Dep\n\n#print Dep.thm\n#print Dep.val_pos\n' > "$work/ws/Proof.lean"
 printf 'import Dep\n\ndef Compiled.val : Nat := Dep.val + 1\n\n#eval Compiled.val\n' > "$work/ws/Compiled.lean"
 
 # The producer: builds the workspace and packs its dependency.
@@ -120,7 +125,7 @@ for p in dep base; do
   leap cache pack "$work/served" $p >> "$work/pack.log" 2>&1 || { cat "$work/pack.log" >&2; fail "leap cache pack of $p failed"; }
 done
 grep -q "^packed dep .*with the set's snapshot and kernel image" "$work/pack.log" || { cat "$work/pack.log" >&2; fail "dep's archive has no kernel image"; }
-grep -q "^packed base (2 modules, [0-9]* MB)" "$work/pack.log" || { cat "$work/pack.log" >&2; fail "base's archive does not hold base alone, without the set's derived files"; }
+grep -q "^packed base (4 modules, [0-9]* MB)" "$work/pack.log" || { cat "$work/pack.log" >&2; fail "base's archive does not hold base alone, without the set's derived files"; }
 [ "$(find "$work/served" -path '*/manifests/*.json.zst' | wc -l)" = 2 ] || { find "$work/served" >&2; fail "not a manifest per package"; }
 # Packed again, the same files make the same pack.
 leap cache pack "$work/served-again" base > "$work/pack-again.log" 2>&1 || { cat "$work/pack-again.log" >&2; fail "leap cache pack of base again failed"; }
@@ -418,7 +423,7 @@ echo "deferred-tier: noimage: a source build made $(reproduced) evicted artifact
 
 # 3. A coverage gap: a second dependency, built here, after the downloaded one, the server down.
 mkdir -p "$work/dep2"
-printf 'import Lake\nopen Lake DSL\n\npackage dep2\n\nrequire dep from git "%s" @ "main"\n\nlean_lib Dep2\n' "$work/dep" > "$work/dep2/lakefile.lean"
+printf 'import Lake\nopen Lake DSL\n\npackage dep2\n\nrequire dep from git "%s" @ "main"\n\ntarget gen : Unit := do\n  IO.FS.writeFile "%s" "gen"\n  return pure ()\n\nlean_lib Dep2 where\n  needs := #[gen]\n' "$work/dep" "$work/gen-ran" > "$work/dep2/lakefile.lean"
 printf 'import Dep\n\ntheorem Dep2.val : Dep.val + 1 = 42 := rfl\n' > "$work/dep2/Dep2.lean"
 cp "$repo/bench/leap-build/root/lean-toolchain" "$work/dep2/"
 git -C "$work/dep2" init -q -b main
@@ -431,6 +436,33 @@ printf 'import Dep2\n\ntheorem Root.val : Dep.val = 41 := rfl\n' > Root.lean
 stop
 leap build Root > "$work/gap.log" 2>&1 || { cat "$work/gap.log" >&2; fail "gap: the build with a coverage gap failed with the server down"; }
 rebuilt "$work/gap.log" "\(Dep\|Base\)"
+
+# 3a. A library's file that imports the downloaded package alone, while another of its modules imports one that the leap cache lacks: `leap env
+# lean` and `leap lean` check it, build no module of that package and run no job of its library, which `leap lean` does not when the package
+# is built either.
+consumer gap-file
+printf '\nrequire dep2 from git "%s" @ "main"\n' "$work/dep2" >> lakefile.lean
+mkdir Root
+printf 'import Dep2\nimport Root.Plain\n\ntheorem Root.val : Dep.val = 41 := rfl\n' > Root.lean
+printf 'import Dep\n\n#check Dep.thm\n' > Root/Plain.lean
+(exec -a lake "$leap" update) > "$work/gap-file-update.log" 2>&1 || { cat "$work/gap-file-update.log" >&2; fail "gap-file: lake update failed"; }
+leap cache get > "$work/gap-file-get-again.log" 2>&1 || { cat "$work/gap-file-get-again.log" >&2; fail "gap-file: leap cache get failed"; }
+stop
+# The build before, and the get, which makes the native parts that modules' keys depend on, run the job.
+rm -f "$work/gen-ran"
+for how in "env lean" lean; do
+  leap $how Root/Plain.lean > "$work/gap-file.log" 2>&1 || { cat "$work/gap-file.log" >&2; fail "gap-file: leap $how failed"; }
+  no_cache_failure "$work/gap-file.log"
+  grep -q "Dep.thm : Dep.val + 1 = 42" "$work/gap-file.log" || { cat "$work/gap-file.log" >&2; fail "gap-file: leap $how printed something else"; }
+  ! grep -qra "Dep2" .lake/leap/build/artifacts "$HOME/.cache/leap/artifacts" || fail "gap-file: leap $how built a module of a package that the file does not import"
+  [ ! -e "$work/gen-ran" ] || fail "gap-file: leap $how ran a job of a library that the file does not import"
+done
+serve
+leap build Root > "$work/gap-file-build.log" 2>&1 || { cat "$work/gap-file-build.log" >&2; fail "gap-file: the build failed"; }
+[ -e "$work/gen-ran" ] || fail "gap-file: the build did not run the library's job"
+rm "$work/gen-ran"
+leap lean Root/Plain.lean > "$work/gap-file-built.log" 2>&1 || { cat "$work/gap-file-built.log" >&2; fail "gap-file: leap lean failed over the build"; }
+[ ! -e "$work/gen-ran" ] || fail "gap-file: leap lean ran a job of a built library that the file does not import"
 
 # 3b. `get --full` before the first build, with a coverage gap and an unrelated record: the downloaded artifacts
 # complete, no set holds a link of their prefixes, and the build needs the server no more. Under --offline or
@@ -465,14 +497,14 @@ leap build --offline Proof > "$work/fresh-full-build.log" 2>&1 || { cat "$work/f
 no_cache_failure "$work/fresh-full-build.log"
 
 # 3c. `get --full` after a get that admitted the archive and ended before its marker: the cache's hits are completed,
-# and a build reading the proof then needs no server, though the set that the first get left links the prefixes. Base.More, which the
-# workspace does not import and only the marker would name, stays partial.
+# and a build reading the proof then needs no server, though the set that the first get left links the prefixes. Base.More,
+# Base.Above and Base.Below, which the workspace does not import and only the marker would name, stay partial.
 consumer interrupted
 markers=$(find "$HOME/.cache/leap/downloads" -mindepth 2 -type f -regextype egrep -regex '.*/[0-9.]+/[0-9a-f]{64}')
 [ -n "$markers" ] || fail "interrupted: the get left no marker"
 rm $markers
 leap cache get --full > "$work/interrupted.log" 2>&1 || { cat "$work/interrupted.log" >&2; fail "interrupted: leap cache get --full failed"; }
-[ "$(partial)" = 1 ] || { cat "$work/interrupted.log" >&2; fail "interrupted: $(partial) artifacts still partial after --full, not Base.More's alone"; }
+[ "$(partial)" = 3 ] || { cat "$work/interrupted.log" >&2; fail "interrupted: $(partial) artifacts still partial after --full, not those of Base.More, Base.Above and Base.Below alone"; }
 stop
 leap build --offline Proof > "$work/interrupted-build.log" 2>&1 || { cat "$work/interrupted-build.log" >&2; fail "interrupted: the build reading a proof failed offline after --full"; }
 no_cache_failure "$work/interrupted-build.log"
@@ -528,6 +560,28 @@ grep "^Proof.lean: " "$work/editor-up.log" > "$work/editor-up-proof.log" || true
 grep "^Proof.lean: " "$work/editor-down.log" > "$work/editor-down-proof.log" || true
 [ -s "$work/editor-up-proof.log" ] || { cat "$work/editor-up.log" >&2; fail "editor: no message of Proof.lean online"; }
 diff "$work/editor-down-proof.log" "$work/editor-up-proof.log" >&2 || fail "editor: other messages of Proof.lean with the server down than online"
+
+# 6b. A hover shows its constant's documentation, a cold entry of its module: of the modules that the file imports, that completes this one
+# alone. Opening the file the first time writes the kernel image of its imports, which completes them: they are cut back to their first
+# parts for the hover. Nothing completes them in the background, as the get's request for it is taken away.
+consumer editor-hover
+rm .lake/leap/completion-pending
+printf 'module\n\nimport Base.Above\n\n#check Base.above\n' > Hover.lean
+before=$(partial)
+LEAP=$leap python3 -B "$here/deferred-tier/lsp.py" Hover.lean > "$work/editor-open.log" 2>&1 || { cat "$work/editor-open.log" >&2; fail "editor-hover: the language server failed on opening the file"; }
+python3 - "$HOME/.cache/leap" <<'PY'
+import json, os, sys
+cache = sys.argv[1]
+for f in os.listdir(os.path.join(cache, 'partial')):
+    if f.endswith('.json'):
+        os.truncate(os.path.join(cache, 'artifacts', f[:-5] + '.oleap'), json.load(open(os.path.join(cache, 'partial', f)))['cut'])
+PY
+[ "$(partial)" = "$before" ] || fail "editor-hover: $(partial) artifacts partial once cut, not $before"
+LEAP=$leap python3 -B "$here/deferred-tier/lsp.py" Hover.lean > "$work/editor-open.log" 2>&1 || { cat "$work/editor-open.log" >&2; fail "editor-hover: the language server failed on opening the file again"; }
+[ "$(partial)" = "$before" ] || fail "editor-hover: opening the file again completed artifacts ($before partial before, $(partial) after)"
+LEAP=$leap python3 -B "$here/deferred-tier/lsp.py" Hover.lean@Base.above > "$work/editor-hover.log" 2>&1 || { cat "$work/editor-hover.log" >&2; fail "editor-hover: the language server failed"; }
+grep -q "^Hover.lean: hover: .*The one above\." "$work/editor-hover.log" || { cat "$work/editor-hover.log" >&2; fail "editor-hover: no documentation of Base.above"; }
+[ "$(partial)" = $((before - 1)) ] || fail "editor-hover: $before artifacts partial before, $(partial) after, not one fewer"
 
 # 7. The language server's template loads a partial set without its kernel image, with the server down: the
 # dependencies' modules build from source, and the file reports no cache failure.

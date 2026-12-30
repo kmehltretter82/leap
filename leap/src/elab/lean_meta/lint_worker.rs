@@ -87,6 +87,9 @@ pub(crate) struct Input {
 
 impl Input {
     pub(crate) fn capture(e: &mut Elab<Native>, lint: &PendingCommandLint) -> Result<Self> {
+        if !lint.rendered.is_empty() {
+            return Err("messages that are rendered already".into());
+        }
         let Some(command) = lint.command.publish() else {
             return Err("pending realization diagnostics".into());
         };
@@ -198,6 +201,7 @@ impl Input {
                 messages: self.messages.read(&values)?,
                 task_logs,
                 decl_kernel: Default::default(),
+                rendered: Vec::new(),
             };
             drop(values);
             let (log, extra, _, _) = e.run_deferred_lint(pending, vec![], false).map_err(|x| e.failure_text(x))?;

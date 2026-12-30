@@ -236,6 +236,28 @@ def testContainers : String :=
   ]
   String.intercalate "," s
 
+inductive TwoCell where
+  | pair (a b : Nat)
+  | empty
+
+@[noinline] def resetOrDrop (c : TwoCell) (keep : Bool) : TwoCell :=
+  match c with
+  | .pair a b => if keep then .pair (b + 1) (a + 2) else .empty
+  | .empty => .empty
+
+@[noinline] def cellTag : TwoCell → Nat
+  | .pair a b => a * 100 + b
+  | .empty => 0
+
+def testResetDel : String :=
+  -- Exercise Reset + Reuse and Reset + Del on both exclusive and shared objects.
+  let shared := TwoCell.pair 3 4
+  let r1 := resetOrDrop shared false
+  let r2 := resetOrDrop shared true
+  let r3 := resetOrDrop (TwoCell.pair 5 6) false
+  let r4 := resetOrDrop (TwoCell.pair 7 8) true
+  s!"{cellTag shared},{cellTag r1},{cellTag r2},{cellTag r3},{cellTag r4}"
+
 def main (args : List String) : IO UInt32 := do
   IO.println s!"args={args}"
   IO.println s!"nat={testNat}"
@@ -243,6 +265,7 @@ def main (args : List String) : IO UInt32 := do
   IO.println s!"fix={testFixedInts}"
   IO.println s!"flt={testFloats}"
   IO.println s!"cnt={testContainers}"
+  IO.println s!"rdel={testResetDel}"
   let t1 := Task.spawn fun _ => (List.range 100).foldl (· + ·) 0
   let t2 := Task.map (· * 2) t1
   let t3 := Task.bind t2 fun n => Task.pure (n + 1)
@@ -410,6 +433,19 @@ def mkInitF32 : IO Float32 := pure (-0.5)
 @[init mkInitUSize] opaque aUSize : USize
 @[init mkInitF64] opaque aF64 : Float
 @[init mkInitF32] opaque aF32 : Float32
+
+-- Eager nullary global whose name sorts before `zLateGlobal` invoking a closure stored in a
+-- `static_ground` object (`midFrontend`) whose body reads `zLateGlobal` (#1537).
+structure InitBox where
+  run : Unit → List String
+
+@[noinline] def invokeBox (b : InitBox) : List String := b.run ()
+
+def zLateGlobal : List String := ["late-" ++ toString (table.size + 10)]
+
+def midFrontend : InitBox := ⟨fun _ => zLateGlobal⟩
+
+def aEarlyConsumer : List String := invokeBox midFrontend
 EOF
 
 cat >"$WORK/src/ModB.lean" <<'EOF'
@@ -419,7 +455,7 @@ def localTable : Array Nat := #[10, 20, 30]
 
 def main : IO Unit := do
   let hb0 ← IO.getNumHeartbeats
-  IO.println s!"hb_abs={hb0} table={table} localTable={localTable}"
+  IO.println s!"hb_abs={hb0} table={table} localTable={localTable} early={aEarlyConsumer}"
   IO.println s!"helper={helper 13} dot={«dot.name» 5} op={10 .+. 20}"
   IO.println s!"wide17={wideSum17 50 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16}"
   IO.println s!"init_g={gU8},{gU16},{gU32},{gU64},{gUSize},{gF64},{gF32}"
@@ -642,8 +678,258 @@ build_stock InterpElab 1 1 "$WORK/out/InterpHelper.c"
   --cache "$CACHE" --out "$WORK/out/InterpElab.llvm" >/dev/null
 run_and_compare InterpElab "$WORK/out/InterpElab.stock" "$WORK/out/InterpElab.llvm"
 
+# ==============================================================================
+# 7. StackProbe: deep recursion on a task thread through a function with a > 4 KB
+#    stack frame must hit the guard page via inline stack probes and report stack
+#    overflow cleanly, matching stock `-fstack-clash-protection`.
+# ==============================================================================
+python3 - "$WORK/src/StackProbe.lean" <<'PY'
+import sys
+# 600 live UInt64 locals across a non-tail recursive call force a > 4800-byte stack frame
+# (> one 4 KB guard page). Without `"probe-stack"="inline-asm"`, a task thread's single guard
+# page can be stepped over instead of triggering stock's stack-overflow handler.
+n = 600
+lines = [
+    "set_option maxRecDepth 2000",
+    "set_option maxHeartbeats 800000",
+    "@[noinline] def mix (x : UInt64) : UInt64 := x * 6364136223846793005 + 1",
+    "@[noinline] def combine (r v : UInt64) : UInt64 := (r ^^^ v) * 3 + 1",
+    "",
+    "partial def bigFrameRecurse (k : Nat) (x : UInt64) : UInt64 :=",
+    "  if k == 0 then x",
+    "  else",
+    "    let v0 := mix x",
+]
+for i in range(1, n):
+    lines.append(f"    let v{i} := mix (v{i-1} + {i})")
+lines.append(f"    let r := bigFrameRecurse (k - 1) v{n-1}")
+for i in range(n):
+    lines.append(f"    let r := combine r v{i}")
+lines += [
+    "    r",
+    "",
+    "def main : IO Unit := do",
+    "  let t := Task.spawn fun _ => bigFrameRecurse 1000000 1",
+    "  IO.println t.get",
+]
+open(sys.argv[1], "w").write("\n".join(lines) + "\n")
+PY
+
+compile_lean_ir StackProbe
+build_stock StackProbe 0 0
+"$BIN" --root StackProbe --search "$WORK/out" --search "$STOCK_LIB" \
+  --stock-toolchain "$STOCK" --cache "$CACHE" --out "$WORK/out/StackProbe.llvm" >/dev/null
+set +e
+"$WORK/out/StackProbe.stock" >"$WORK/out/StackProbe.stock.out" 2>"$WORK/out/StackProbe.stock.err"
+sp_src=$?
+"$WORK/out/StackProbe.llvm" >"$WORK/out/StackProbe.llvm.out" 2>"$WORK/out/StackProbe.llvm.err"
+sp_lrc=$?
+set -e
+if [ "$sp_src" -eq 0 ] || [ "$sp_lrc" -eq 0 ] || [ "$sp_src" -ne "$sp_lrc" ]; then
+  echo "FAIL [StackProbe]: rc stock=$sp_src llvm=$sp_lrc" >&2
+  cat "$WORK/out/StackProbe.stock.err" "$WORK/out/StackProbe.llvm.err" >&2
+  FAILS=$((FAILS + 1))
+elif ! grep -Fq "Stack overflow detected" "$WORK/out/StackProbe.stock.err" || ! grep -Fq "Stack overflow detected" "$WORK/out/StackProbe.llvm.err"; then
+  echo "FAIL [StackProbe]: missing 'Stack overflow detected' message" >&2
+  echo "--- stock stderr ---" >&2; cat "$WORK/out/StackProbe.stock.err" >&2
+  echo "--- llvm stderr ---" >&2; cat "$WORK/out/StackProbe.llvm.err" >&2
+  FAILS=$((FAILS + 1))
+else
+  echo "PASS [StackProbe] (rc=$sp_lrc, stack overflow detected on task thread)"
+fi
+
 if [ "$FAILS" -ne 0 ]; then
   echo "$FAILS CONFORMANCE SUITE(S) FAILED" >&2
   exit 1
 fi
-echo "ALL 6 CONFORMANCE SUITES PASSED"
+
+# ==============================================================================
+# 8. BorrowWorkers: cross-module borrowed-argument specialization safety &
+#    exact IO.getNumHeartbeats parity vs stock Lean across derived equality,
+#    200k-depth mutual tail recursion, repeated aliasing, nested projections,
+#    borrowing getters, exclusivity counterexamples (no @b_* emitted), and
+#    saturated PAP captures.
+# ==============================================================================
+cat >"$WORK/src/BorrowModA.lean" <<'EOF'
+structure BoxPair where
+  a : String
+  xs : List String
+  deriving DecidableEq, Inhabited
+
+structure WrapArr where
+  arr : Array Nat
+  tag : Nat
+
+@[noinline]
+def cmpPair (x y : BoxPair) : Bool :=
+  decide (x = y)
+
+@[noinline]
+def findMatch (target : BoxPair) (xs : List BoxPair) : Option BoxPair :=
+  xs.find? (fun e => cmpPair target e)
+
+mutual
+  @[noinline]
+  def mutEven (n : Nat) (x y : BoxPair) : Bool :=
+    match n with
+    | 0 => cmpPair x y
+    | k + 1 => mutOdd k x y
+
+  @[noinline]
+  def mutOdd (n : Nat) (x y : BoxPair) : Bool :=
+    match n with
+    | 0 => !cmpPair x y
+    | k + 1 => mutEven k x y
+end
+
+@[noinline]
+def touchRepeated (x y : BoxPair) : Bool :=
+  cmpPair x y && cmpPair y x
+
+@[noinline]
+def nestedProjKeep (p : BoxPair) : Bool × BoxPair :=
+  let b := cmpPair p p
+  (b, p)
+
+@[noinline]
+def testBorrowingGetter (arr : Array BoxPair) (h : 0 < arr.size) : Array BoxPair :=
+  let elem := arr[0]
+  let b := cmpPair elem elem
+  let arr2 := arr.push elem
+  if b then arr2 else arr
+
+@[noinline]
+unsafe def exclCheckBeforeDropImpl (x : BoxPair) (y : @& BoxPair) : Bool :=
+  let excl := isExclusiveUnsafe y
+  excl && x.a == y.a
+
+@[implemented_by exclCheckBeforeDropImpl]
+def exclCheckBeforeDrop (x : BoxPair) (y : @& BoxPair) : Bool :=
+  x.a == y.a
+
+@[noinline]
+def aliasArrayPush (x y : Array Nat) : Array Nat :=
+  let _ := x.size == y.size
+  y.push 42
+
+@[noinline]
+def aliasWrapArr (old : Array Nat) (w : WrapArr) (v : Nat) : Array Nat :=
+  let _ := old.size == w.arr.size
+  w.arr.push v
+
+@[noinline]
+def applyOnce (f : BoxPair → Bool) (x : BoxPair) : Bool := f x
+
+@[noinline]
+def applyTwice (f : BoxPair → Bool) (x y : BoxPair) : Bool := f x && f y
+EOF
+
+cat >"$WORK/src/BorrowWorkers.lean" <<'EOF'
+import BorrowModA
+
+@[noinline]
+def mkPair (i : Nat) : BoxPair :=
+  BoxPair.mk s!"alpha_{i}" [s!"beta_{i}"]
+
+def runCase (label : String) (act : IO String) : IO Unit := do
+  let h0 ← IO.getNumHeartbeats
+  let res ← act
+  let h1 ← IO.getNumHeartbeats
+  IO.println s!"{label}: {res} (hb={h1 - h0})"
+
+def main : IO Unit := do
+  runCase "cmpPair" do
+    let mut acc := 0
+    for i in [0:5] do
+      let p := mkPair i
+      let q := mkPair i
+      let r := mkPair (i + 1)
+      if cmpPair p q && !cmpPair p r then
+        acc := acc + 1
+    pure (toString acc)
+
+  runCase "mutRec200k" do
+    let p := mkPair 7
+    let q := mkPair 7
+    let r1 := mutEven 200000 p q
+    let r2 := mutOdd 200000 p q
+    pure s!"{r1},{r2}"
+
+  runCase "repeatedAlias" do
+    let p := mkPair 42
+    let b := touchRepeated p p
+    pure s!"{b}:{p.a}:{p.xs}"
+
+  runCase "nestedProj" do
+    let p := mkPair 5
+    let (b, p2) := nestedProjKeep p
+    pure s!"{b}:{p2.a}:{p2.xs}"
+
+  runCase "borrowGetter" do
+    let arr := #[BoxPair.mk "hit" ["v0"], mkPair 1]
+    let out := testBorrowingGetter arr (by decide)
+    pure s!"{out.size}:{out[out.size - 1]!.a}"
+
+  runCase "exclCheckBeforeDrop" do
+    let a := mkPair 11
+    let b := mkPair 11
+    let r1 := exclCheckBeforeDrop a b
+    let c := mkPair 12
+    let r2 := exclCheckBeforeDrop c c
+    pure s!"{r1},{r2}"
+
+  runCase "aliasArrayPush" do
+    let a := Array.replicate 100 1
+    let out1 := aliasArrayPush a a
+    let b := Array.replicate 100 2
+    let c := Array.replicate 100 3
+    let out2 := aliasArrayPush b c
+    pure s!"{out1.size},{out2.size}"
+
+  runCase "aliasWrapArr" do
+    let a := Array.replicate 100 4
+    let w := WrapArr.mk a 1
+    let out1 := aliasWrapArr a w 7
+    let b := Array.replicate 100 5
+    let d := Array.replicate 100 6
+    let w2 := WrapArr.mk d 2
+    let out2 := aliasWrapArr b w2 8
+    pure s!"{out1.size},{out2.size}"
+
+  runCase "papCap" do
+    let t := mkPair 9
+    let p1 := mkPair 9
+    let p2 := mkPair 10
+    let clExcl := cmpPair t
+    let r1 := applyOnce clExcl p1
+    let clShared := cmpPair t
+    let r2 := applyTwice clShared p1 p2
+    let xs := [mkPair 1, mkPair 2, mkPair 9, mkPair 3]
+    let found := (findMatch t xs).map (·.xs)
+    pure s!"{r1},{r2},{found}"
+EOF
+
+compile_lean_ir BorrowModA
+compile_lean_ir BorrowWorkers
+build_stock BorrowWorkers 0 0 "$WORK/out/BorrowModA.c"
+"$BIN" --root BorrowWorkers --search "$WORK/out" --search "$STOCK_LIB" \
+  --stock-toolchain "$STOCK" --cache "$CACHE" --out "$WORK/out/BorrowWorkers.llvm" >/dev/null
+nm "$WORK/out/BorrowWorkers.llvm" >"$WORK/out/BorrowWorkers.syms"
+if ! grep -qE ' b_0_3_.*cmpPair' "$WORK/out/BorrowWorkers.syms"; then
+  echo "FAIL [BorrowWorkers]: expected @b_0_3_*cmpPair worker symbol" >&2
+  FAILS=$((FAILS + 1))
+elif grep -qE ' b_[0-9a-f]+_[0-9a-f]+_.*(exclCheckBeforeDrop|aliasArrayPush|aliasWrapArr)' "$WORK/out/BorrowWorkers.syms"; then
+  echo "FAIL [BorrowWorkers]: exclusivity-testing function unexpectedly emitted a @b_* worker" >&2
+  FAILS=$((FAILS + 1))
+else
+  run_and_compare BorrowWorkers "$WORK/out/BorrowWorkers.stock" "$WORK/out/BorrowWorkers.llvm"
+fi
+
+if [ "$FAILS" -ne 0 ]; then
+  echo "$FAILS CONFORMANCE SUITE(S) FAILED" >&2
+  exit 1
+fi
+
+# Exhaustive FlatBaseWorld parity check over the entire stock base set (Init/Std/Lean/Lake).
+"$BIN" --verify-flat-base --search "$STOCK_LIB"
+echo "ALL 8 CONFORMANCE SUITES PASSED"

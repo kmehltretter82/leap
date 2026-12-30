@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// The available memory from which mapped files are read ahead: less may not hold what a build uses together with the
@@ -15,8 +15,18 @@ const READ_AHEAD_MEMORY: u64 = 4 << 30;
 /// with enough memory available when the process first maps one, so that a build whose files are not in memory waits for
 /// the disk far less often. With less, or where the system does not tell, only the pages touched are read.
 pub fn reads_ahead() -> bool {
-    static READS_AHEAD: OnceLock<bool> = OnceLock::new();
-    *READS_AHEAD.get_or_init(|| reads_ahead_with(crate::memory::try_available_memory()))
+    // Atomic cache (0 = unset, 1 = false, 2 = true) avoids `OnceLock` (`queue::Once` on macOS)
+    // parking a pre-fork thread if parallel workers race on the first call.
+    static READS_AHEAD: AtomicU8 = AtomicU8::new(0);
+    match READS_AHEAD.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let v = reads_ahead_with(crate::memory::try_available_memory());
+            READS_AHEAD.store(if v { 2 } else { 1 }, Ordering::Relaxed);
+            v
+        }
+    }
 }
 
 fn reads_ahead_with(available: Option<u64>) -> bool {
@@ -33,8 +43,18 @@ const DEFAULT_MAPPINGS: usize = 65530;
 
 /// How many mappings a process may have (`vm.max_map_count`).
 pub fn max_mappings() -> usize {
-    static MAX: OnceLock<usize> = OnceLock::new();
-    *MAX.get_or_init(|| std::fs::read_to_string("/proc/sys/vm/max_map_count").ok().and_then(|n| n.trim().parse().ok()).unwrap_or(DEFAULT_MAPPINGS))
+    static MAX: AtomicUsize = AtomicUsize::new(0);
+    let cached = MAX.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
+    }
+    let v = std::fs::read_to_string("/proc/sys/vm/max_map_count")
+        .ok()
+        .and_then(|n| n.trim().parse().ok())
+        .filter(|&n| n != 0)
+        .unwrap_or(DEFAULT_MAPPINGS);
+    MAX.store(v, Ordering::Relaxed);
+    v
 }
 
 /// The mappings of this process now, where the system tells.
@@ -165,6 +185,7 @@ impl<T: Copy> MapAllocation<T> {
     }
 
     fn try_reserve(cap: usize) -> io::Result<Arc<Self>> {
+        assert!(align_of::<T>() <= page_size(), "mapped elements must fit the OS page alignment");
         let bytes = cap.checked_mul(size_of::<T>()).expect("mapped array size");
         #[cfg(target_os = "linux")]
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
@@ -218,24 +239,21 @@ impl<T: Copy> MapAllocation<T> {
 
     /// Return whole pages in `[min_byte, end_byte)` of this private mapping to the OS; returns the OS page size.
     fn release_pages(&self, min_byte: usize, end_byte: usize) -> usize {
-        // SAFETY: `sysconf` queries the OS page size; `madvise` operates on whole pages of this private mapping
-        // strictly beyond the live prefix (`T: Copy`, no drop glue).
-        unsafe {
-            let page = libc::sysconf(libc::_SC_PAGESIZE);
-            assert!(page > 0, "the OS page size");
-            let page = page as usize;
-            let begin = min_byte.div_ceil(page) * page;
-            let end = end_byte.div_ceil(page) * page;
-            if begin < end {
-                #[cfg(target_os = "macos")]
-                let advice = libc::MADV_FREE_REUSABLE;
-                #[cfg(not(target_os = "macos"))]
-                let advice = libc::MADV_DONTNEED;
-                let result = libc::madvise((self.ptr as *mut u8).add(begin).cast(), end - begin, advice);
-                assert_eq!(result, 0, "release unused term pages: {}", io::Error::last_os_error());
-            }
-            page
+        let page = page_size();
+        let begin = min_byte.div_ceil(page) * page;
+        let end = end_byte / page * page;
+        if begin < end {
+            assert!(end <= self.bytes, "release beyond mapped array");
+            #[cfg(target_os = "macos")]
+            let advice = libc::MADV_FREE_REUSABLE;
+            #[cfg(not(target_os = "macos"))]
+            let advice = libc::MADV_DONTNEED;
+            // SAFETY: only whole pages within the unused range are released. A partial page at either
+            // end may also contain live elements of the local prefix or the adjacent persistent segment.
+            let result = unsafe { libc::madvise((self.ptr as *mut u8).add(begin).cast(), end - begin, advice) };
+            assert_eq!(result, 0, "release unused term pages: {}", io::Error::last_os_error());
         }
+        page
     }
 }
 
@@ -245,8 +263,14 @@ impl<T: Copy> MapAllocation<T> {
 pub fn page_size() -> usize {
     if cfg!(target_arch = "x86_64") { return 4096; }
     if cfg!(all(target_arch = "aarch64", target_os = "macos")) { return 16384; }
-    static PAGE: OnceLock<usize> = OnceLock::new();
-    *PAGE.get_or_init(aux_page_size)
+    static PAGE: AtomicUsize = AtomicUsize::new(0);
+    let cached = PAGE.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
+    }
+    let page = aux_page_size();
+    PAGE.store(page, Ordering::Relaxed);
+    page
 }
 
 // The kernel worker cannot open /proc/self/auxv after disabling dumpability.
@@ -812,6 +836,34 @@ mod tests {
         assert!(!reads_ahead_with(None));
         assert!(!reads_ahead_with(Some((4 << 30) - 1)));
         assert!(reads_ahead_with(Some(4 << 30)));
+    }
+
+    #[test]
+    #[should_panic(expected = "mapped elements must fit the OS page alignment")]
+    fn mapped_elements_cannot_require_more_alignment_than_a_page() {
+        #[repr(align(131072))]
+        #[derive(Clone, Copy)]
+        struct OverAligned { _byte: u8 }
+        let _ = MapVec::<OverAligned, 1>::default();
+    }
+
+    #[test]
+    #[should_panic(expected = "release beyond mapped array")]
+    fn release_pages_checks_the_reservation_size() {
+        let page = page_size();
+        let mapping = MapAllocation::<u8>::reserve(page - 1);
+        mapping.release_pages(0, page);
+    }
+
+    #[test]
+    fn reclaiming_an_unaligned_slab_keeps_the_adjacent_persistent_segment() {
+        const LOCAL_CAP: usize = (2 << 20) + 1;
+        let mut slab = Slab::<u8, LOCAL_CAP>::new(1);
+        for _ in 0..LOCAL_CAP { slab.push(1); }
+        slab.persist(42);
+        slab.truncate(0);
+        slab.release_unused();
+        assert_eq!(slab.persisted(), &[42]);
     }
 
     #[test]
