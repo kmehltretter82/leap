@@ -1381,7 +1381,7 @@ pub(crate) fn run_check_resolve(project_dir: &Path) -> i32 {
 }
 
 /// Phase 2 of `leap check` / `lake check`: build the workspace's default targets offline
-/// inside the sandbox and write their root module names to `targets_file`.
+/// inside the sandbox and write the name of the set they are in and their root module names to `targets_file`.
 pub(crate) fn run_check_build(project_dir: &Path, targets_file: &Path) -> i32 {
     let opts = CliOptions {
         dir: Some(project_dir.to_path_buf()),
@@ -1401,7 +1401,8 @@ pub(crate) fn run_check_build(project_dir: &Path, targets_file: &Path) -> i32 {
     if failed {
         return 1;
     }
-    let content = modules.join("\n") + "\n";
+    let set = if is_apart(&ws.state) { APART } else { TOGETHER }[0];
+    let content = format!("{set}\n{}\n", modules.join("\n"));
     if let Err(e) = std::fs::write(targets_file, content) {
         eprintln!("error: {}: {e}", targets_file.display());
         return 1;
@@ -10276,11 +10277,15 @@ fn waiting_row(row: &serde_json::Value) -> crate::build::Waits {
     serde_json::from_value(serde_json::json!({"module": row["module"], "imports": row["imports"], "source": row["source"], "interface": row["interface"]})).expect("a waiting root's row")
 }
 
+/// In a workspace's state directory: its set, and what its builds keep of its roots. The second pair is for [`is_apart`].
+pub(crate) const TOGETHER: [&str; 2] = ["set", "waiting"];
+pub(crate) const APART: [&str; 2] = ["set-no-vlean", "waiting-no-vlean"];
+
 /// What a workspace's builds keep of its roots ([`crate::build::of_root`]).
-fn waiting_dir(state: &Path) -> PathBuf { state.join(if is_apart(state) { "waiting-no-vlean" } else { "waiting" }) }
+fn waiting_dir(state: &Path) -> PathBuf { state.join(if is_apart(state) { APART } else { TOGETHER }[1]) }
 
 /// The set of the workspace whose state directory is `state` ([`Workspace::set`]).
-pub(crate) fn workspace_set(state: &Path) -> PathBuf { state.join(if is_apart(state) { "set-no-vlean" } else { "set" }) }
+pub(crate) fn workspace_set(state: &Path) -> PathBuf { state.join(if is_apart(state) { APART } else { TOGETHER }[0]) }
 
 /// Whether this command keeps what it builds of the workspace of `state` apart from what other commands do: with `--no-vlean`, when
 /// a module of the workspace's set reaches a claim. That set would end the command, whose own builds then leave it as it is.

@@ -38,7 +38,8 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use super::leanchecker::{STOCK_TOOLCHAIN, kernel_threads, println_unless_silent};
-use claims::{Certificates, Rows, checkable, with_original_names};
+use crate::claims::verifier::checkable;
+use claims::{Certificates, Rows, with_original_names};
 
 mod claims;
 
@@ -3834,6 +3835,13 @@ impl<R: Read> WireReader<R> {
                 .unwrap_or("unknown");
             return Err(format!("decoder stream omitted requested target `{missing}` from header"));
         }
+        // Whatever is not requested is there for a later module. The replay does its last checks at the last module, and skips
+        // imports that declare nothing.
+        if let Some(last) = mods.last()
+            && !last.is_target
+        {
+            return Err(format!("decoder stream ends with `{}`, which was not requested", last.name));
+        }
         Ok(PipeHeader { used_release_core, mods })
     }
 
@@ -6367,14 +6375,7 @@ pub(super) fn run_isolated_check_for_lake_check(
     if !req.fresh || req.skip_import_thm_proofs {
         return Err("leap check requires fresh mode with all theorem proofs checked".into());
     }
-    let mut res = run_isolated_check_inner(req, false, true, Some(allowed_axioms), kernel_threads())?;
-    if res.illegal_axioms.is_empty()
-        && res.kernel_error.is_none()
-        && let Some(module) = &res.certificate
-    {
-        res.kernel_error = check_views_with_claims(req, module, false, true).err();
-    }
-    Ok(res)
+    run_isolated_check_inner(req, false, true, Some(allowed_axioms), kernel_threads())
 }
 
 fn intern_dotted_kname(input: &mut Input, dotted: &str) -> kt::Name {
@@ -6785,6 +6786,14 @@ mod tests {
             Ok(_) => panic!("expected omitted target to fail"),
         };
         assert!(err.contains("omitted requested target"), "{err}");
+
+        // A module after the last requested one, which none of them imports: must fail.
+        let trailing = encode_header(&[("Pkg.Target", false, true), ("Pkg.Imp", false, false)]);
+        let err = match WireReader::new(&trailing[..]).read_header(&targets) {
+            Err(e) => e,
+            Ok(_) => panic!("expected a trailing import to fail"),
+        };
+        assert!(err.contains("ends with `Pkg.Imp`"), "{err}");
 
         // Duplicate module name in header: must fail.
         let dup = encode_header(&[("Pkg.Target", false, true), ("Pkg.Target", false, true)]);

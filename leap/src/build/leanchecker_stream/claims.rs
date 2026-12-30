@@ -64,12 +64,6 @@ impl Certificates {
     }
 }
 
-/// Whether the certificate in `module` can be checked on the system `os` ([`std::env::consts::OS`]).
-pub(super) fn checkable(module: &str, os: &str) -> Result<(), String> {
-    let why = crate::claims::verifier::unsupported(os);
-    why.map_or(Ok(()), |why| Err(format!("{module} has a theorem that a vlean claim proves, and {why}.")))
-}
-
 enum Kind { Quot(u8), Induct { nested: u32 }, Rec, Other }
 
 /// What a module declares under a name.
@@ -229,12 +223,6 @@ mod tests {
         let source = include_str!("../../../../kernel/src/synthetic.rs");
         let list = source.split_once("SPELLINGS: [&str;").and_then(|(_, rest)| rest.split_once("= [")?.1.split_once("];")).expect("the kernel's list").0;
         assert_eq!(list.split('"').skip(1).step_by(2).collect::<Vec<_>>(), KERNEL_SPELLINGS);
-    }
-
-    #[test]
-    fn a_certificate_is_refused_where_claims_are_not_checked() {
-        assert_eq!(checkable("M", "linux"), Ok(()));
-        assert_eq!(checkable("M", "macos").unwrap_err(), "M has a theorem that a vlean claim proves, and leap cannot check claims on macOS yet.");
     }
 
     #[test]

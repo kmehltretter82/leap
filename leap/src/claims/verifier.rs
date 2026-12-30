@@ -68,6 +68,11 @@ pub fn unsupported(os: &str) -> Option<String> {
     Some(format!("leap cannot check claims on {name} yet"))
 }
 
+/// Whether the certificate in `place`, a module or a file, can be checked on the system `os`.
+pub fn checkable(place: &str, os: &str) -> Result<(), String> {
+    unsupported(os).map_or(Ok(()), |why| Err(format!("{place} has a theorem that a vlean claim proves, and {why}.")))
+}
+
 /// Check the proof in `claim`, unless `cancelled` says meanwhile that nobody wants the answer.
 pub fn check(claim: &[u8], cancelled: &dyn Fn() -> bool) -> Result<Arc<Answer>, Failure> {
     let key = blake3::hash(claim);
@@ -162,6 +167,8 @@ mod tests {
         assert_eq!(unsupported("linux"), None);
         assert_eq!(unsupported("macos").as_deref(), Some("leap cannot check claims on macOS yet"));
         assert!(unsupported("freebsd").is_some());
+        assert_eq!(checkable("M", "linux"), Ok(()));
+        assert_eq!(checkable("M", "macos").unwrap_err(), "M has a theorem that a vlean claim proves, and leap cannot check claims on macOS yet.");
     }
 
     #[test]

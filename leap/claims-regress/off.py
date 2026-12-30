@@ -1,4 +1,4 @@
-"""off.py LEAP CLAIM OUT: `--no-vlean` refuses exactly the commands whose modules or file reach the module VLean by their imports,
+"""off.py LEAP CLAIM OUT: `--no-vlean`, and `leap check` without it too, refuses exactly the commands whose modules or file reach the module VLean by their imports,
 and names the module that imports it, whatever is built or cached. In the new directory OUT, each case with a cache of its own, over
 the project `claims`, two of whose modules reach a claim, and `free`, which has none; both have the package `dep`."""
 import os, re, shutil, subprocess, sys, time
@@ -36,11 +36,11 @@ class Case:
         for folder in 'claims', 'claims/P': shutil.copy(claim, self.dir / folder / 'double_even.vclaim')
 
     def run(self, wants, project, *args):
-        """WANTS: `ok`, `cached` when nothing is to be built either, `refused`, or else the file that the refusal names."""
+        """WANTS: `ok`, `cached` when nothing is to be built either, `refused`, a sentence that the refusal has, or else the file that it names."""
         done = subprocess.run([leap, '-d', self.dir / project, *args], env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.step += 1
         if wants in ('ok', 'cached'): right = done.returncode == 0 and not (wants == 'cached' and re.search(r'Built|Building', done.stdout))
-        else: right = done.returncode == 1 and (wants == 'refused' or f'error: {wants} imports `VLean`' in done.stdout)
+        else: right = done.returncode == 1 and (wants == 'refused' or (wants if ' ' in wants else f'error: {wants} imports `VLean`') in done.stdout)
         if not right: self.wrong.append(f'step {self.step}, {project}: leap {" ".join(args)}: {done.returncode}, expected {wants}\n{done.stdout[-1500:]}')
 
     def opens(self, wants, project, file, text=None, *options):
@@ -138,8 +138,28 @@ def another_project_on_and_off(c):
         c.run('cached', 'free', *mode, 'build')
         for command in ['env', 'lean'], ['lean']: c.run('ok', 'free', *mode, *command, 'Free.lean')
 
+def audit(c):
+    """`leap check`, which refuses a module with a claim before anything opens the claim, and otherwise checks what it has built itself,
+    also where the workspace's set has a claim. Its sandbox reads no package beside the project."""
+    p = c.dir / 'audit'
+    toml = lambda default: 'name = "audit"\ndefaultTargets = ["%s"]\n\n[[lean_lib]]\nname = "P"\nglobs = ["P.+"]\n\n[[lean_lib]]\nname = "Q"\n' % default
+    q = 'theorem plain : 1 = 1 := rfl\n'
+    for path, text in {'lakefile.toml': toml('P'), 'P/Claim.lean': CLAIM.replace('import Dep\n', ''), 'Q.lean': q, 'lean-toolchain': 'leanprover/lean4:v4.37.0\n',
+            'lake-manifest.json': '{"version": "1.2.0", "packagesDir": ".lake/packages", "packages": [], "name": "audit", "lakeDir": ".lake"}\n'}.items():
+        (p / path).parent.mkdir(parents=True, exist_ok=True)
+        (p / path).write_text(text)
+    c.run('ok', 'audit', 'build', 'Q')
+    for mode in ['--no-vlean'], []: c.run(C, 'audit', *mode, 'check')
+    shutil.copy(claim, p / 'P/double_even.vclaim')
+    (p / 'lakefile.toml').write_text(toml('Q'))
+    c.run('ok', 'audit', 'build', 'P', 'Q')
+    for mode in ['--no-vlean'], []: c.run('ok', 'audit', *mode, 'check')
+    (p / 'Q.lean').write_text(q + 'axiom own : False\ntheorem wrong : False := own\n')
+    for mode in ['--no-vlean'], []: c.run("Axiom 'own' is not permitted", 'audit', *mode, 'check')
+    c.run('cached', 'audit', 'build', 'P')
 
-CASES = [off_first, on_first, on_first_vlean_first, changed, changed_vlean_first, files, files_after_a_refusal, editor, named_as_a_library, another_project, another_project_on_and_off]
+
+CASES = [audit, off_first, on_first, on_first_vlean_first, changed, changed_vlean_first, files, files_after_a_refusal, editor, named_as_a_library, another_project, another_project_on_and_off]
 
 
 def case(check):

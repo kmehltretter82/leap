@@ -349,6 +349,9 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         return 0;
     }
 
+    // A claim's theorem rests on an axiom that this command does not permit. So neither the build nor the replay takes claims.
+    leap_sys::process::set_env_var(crate::claims::OFF, "1");
+
     let cmd_name = if as_lake { "lake check" } else { "leap check" };
 
     // 1. Validate `--from-export` before anything else (exit 2 on bad path).
@@ -564,6 +567,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         if let Some(threads) = std::env::var_os("LEAN_NUM_THREADS") {
             envs.push((OsString::from("LEAN_NUM_THREADS"), threads));
         }
+        envs.push((OsString::from(crate::claims::OFF), OsString::from("1")));
         envs
     };
 
@@ -731,8 +735,14 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         return emit_final(false, Some(&msg), resolve_rep, build_rep, axioms_rep, kernel_reps);
     }
 
-    let targets: Vec<String> = match fs::read_to_string(&targets_file) {
-        Ok(s) => s.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect(),
+    let built = fs::read_to_string(&targets_file).map_err(|e| e.to_string()).and_then(|s| {
+        let mut lines = s.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string);
+        let set = lines.next();
+        let dirs = [crate::cli::TOGETHER, crate::cli::APART].into_iter().find(|[name, _]| set.as_deref() == Some(*name)).ok_or("it does not name the set")?;
+        Ok((dirs, lines.collect()))
+    });
+    let ([set, waiting], targets): ([&str; 2], Vec<String>) = match built {
+        Ok(built) => built,
         Err(e) => {
             let msg = format!("failed to read default targets from build: {e}");
             build_rep = StepReport::str_fail(&msg);
@@ -750,7 +760,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
     // When sandboxed, the decoder child confines itself with strict seccomp (`allow_network: false`, no `AF_UNIX`
     // sockets), narrowed `/proc` (`allow_whole_proc: false`), and read-only Landlock over trusted artifact roots
     // only (zero writable paths) before opening any file produced by the build.
-    let set_dir = project_lake.join("leap/set");
+    let set_dir = project_lake.join("leap").join(set);
     let mut decoder_ro: Vec<PathBuf> = vec![project_lake.clone(), current_exe.clone()];
     if let Some(root) = crate::cli::distribution_root() {
         decoder_ro.push(root);
@@ -798,14 +808,14 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
 
     let mut first_kernel_err: Option<String> = None;
 
-    // Optional `--paranoid`: export `.lake/leap/set` to a temp NDJSON file and run bundled checkers in strict sandbox.
+    // Optional `--paranoid`: export the build's set to a temp NDJSON file and run bundled checkers in strict sandbox.
     if !bundled_kernels.is_empty() {
         let export_file_path = sandbox_tmp.path().join("export.ndjson");
         let export_res = (|| -> Result<(), String> {
             let f = fs::File::create(&export_file_path)
                 .map_err(|e| format!("{}: {e}", export_file_path.display()))?;
             let mut w = std::io::BufWriter::new(f);
-            let waiting = set_dir.parent().unwrap_or(&set_dir).join("waiting");
+            let waiting = project_lake.join("leap").join(waiting);
             crate::build::export::run(&set_dir, &waiting, &targets, None, Default::default(), &mut w)?;
             w.flush().map_err(|e| e.to_string())
         })();

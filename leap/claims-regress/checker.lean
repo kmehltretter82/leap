@@ -68,6 +68,7 @@ def main (args : List String) : IO Unit := do
   -- One theorem: by the claim, by two proofs of its own, by itself, and by a lemma that the module does not import.
   write `Cert #[`Def, `VLean.Core] #[certified]
   write `Valid #[`Def] #[even proof]
+  write `UseBoth #[`Cert, `Valid] #[theoremOf `used truth.type (mkConst `double_even)]
   write `Again #[`Def] #[even <| mkApp2 (mkConst ``id [.zero]) truth.type proof]
   write `Itself #[`Def] #[even <| mkConst `double_even]
   write `Lemma #[`Def] #[theoremOf `lemma truth.type proof]

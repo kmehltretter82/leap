@@ -36,7 +36,8 @@ AXIOM = 'the vlean certificate of `stated` is refused: its statement rests on th
 OTHER_CLAIM = 'is refused: no opening of the claim has the address'
 # `--fresh` first checks all modules in one environment, which refuses two declarations of a name that are not theorems.
 CONFLICT = 'error: fresh replay encountered conflicting non-theorem declarations across modules'
-# The default mode takes the theorems of imports for axioms, and looks for no certificates there.
+# The default mode trusts the proofs of imports, which it omits, and finds no certificate in one of those. It reads both proofs of a
+# theorem that it needs and two imports have.
 TRUSTED = object()
 def twice(theorem, module, name, first, second): return f"Cannot check '{theorem}' in {module}: both {first} and {second} declare '{name}', and"
 # Modules, in this order and others, and what is wrong with them: a part of the message, or two for `--fresh`, which gets a root that
@@ -44,6 +45,7 @@ def twice(theorem, module, name, first, second): return f"Cannot check '{theorem
 CASES = {
     'a claim': ([['Cert']], None),
     'with a proof beside it': ([['Cert', 'Valid'], ['Valid', 'Cert']], None),
+    'both used by a module with neither': ([['UseBoth']], None),
     'with a proof by itself beside it': ([['Cert', 'Itself'], ['Itself', 'Cert']], ITSELF),
     'with a proof by what is not imported beside it': ([['Lemma', 'Cert', 'Using'], ['Using', 'Cert', 'Lemma'], ['Cert', 'Lemma', 'Using']], UNSEEN),
     'over a proof': ([['CertOver']], twice('double_even', 'CertOver', 'double_even', 'Valid', 'CertOver')),

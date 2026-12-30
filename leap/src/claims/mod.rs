@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-/// Set in the environment of a command that was told `--no-vlean`, for it and the processes it starts: their kernels take no
-/// claims, and refuse everything that declares or imports [`SOUND`].
+/// Set in the environment of a command that was told `--no-vlean`, and of `leap check`, for it and the processes it starts: their
+/// kernels take no claims, and refuse everything that declares or imports [`SOUND`].
 pub const OFF: &str = "LEAP_NO_VLEAN";
 
 /// Whether this command's kernels take claims.
@@ -70,7 +70,7 @@ pub fn may_have_certificate(path: &Path, hash: &crate::artifact::Hash) -> bool {
 
 /// Why a command with `--no-vlean` refuses the file `file`, which imports the module `import` that leap brings along, and what imports it.
 pub fn refusal(file: &Path, import: &str) -> String {
-    format!("{} imports `{import}`, which is for theorems that vlean claims prove. `--no-vlean` refuses it and every module that imports it.",
+    format!("{} imports `{import}`, which is for theorems that vlean claims prove. `--no-vlean` and `leap check` refuse it and every module that imports it.",
         file.display())
 }
 
@@ -81,7 +81,7 @@ pub fn refuse_claims<'a>(modules: impl Iterator<Item = (&'a str, &'a crate::arti
     for (module, hash, path) in modules {
         if is_free(&path, hash) { continue; }
         eprintln!("error: {module} declares the axiom `{}`, on which every theorem proved by a vlean claim relies, or its build is \
-            incomplete. `--no-vlean` refuses everything that imports it.", SOUND.join("."));
+            incomplete. `--no-vlean` and `leap check` refuse everything that imports it.", SOUND.join("."));
         std::process::exit(1);
     }
 }

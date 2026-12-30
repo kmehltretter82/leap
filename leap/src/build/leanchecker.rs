@@ -54,7 +54,8 @@ Usage:
 Options:
   --fresh          Replay the module and all transitive imports into a fresh kernel environment
   --from-export    Verify a Lean 4 NDJSON export file
-  --no-vlean       Refuse the axiom that theorems proved by vlean claims rely on
+  --no-vlean       Refuse the axiom that theorems proved by vlean claims rely on. Use it with `--fresh`: without,
+                   imported proofs are omitted, and what they rely on is not looked at
   -v, --verbose    Print each module replayed and each import checked
   --silent         Suppress informational stdout messages
   -h, --help       Show this help text
@@ -1734,6 +1735,13 @@ fn parse_export_reader(st: &mut Store, reader: impl BufRead) -> Result<FxHashMap
     Ok(parser.consts)
 }
 
+/// Whether the certificates among the declarations of the export `file` can be checked on the system `os`.
+fn export_checkable(st: &Store, consts: &FxHashMap<Name, Const>, file: &str, os: &str) -> Result<(), String> {
+    let Some(sound) = crate::claims::SOUND.iter().try_fold(Name::ANON, |n, part| st.names.find_str(n, part)) else { return Ok(()) };
+    let is_certified = |c: &Const| matches!(&c.kind, Kind::Thm { value, .. } if crate::claims::certified_as(st, value.expect_ready(), sound).is_some());
+    if consts.values().any(is_certified) { crate::claims::verifier::checkable(file, os) } else { Ok(()) }
+}
+
 fn check_export(args: &[String], silent: bool) -> Result<i32, String> {
     if args.len() != 1 {
         return Err(format!("Exactly one export file expected but got: [{}]", args.join(", ")));
@@ -1741,6 +1749,7 @@ fn check_export(args: &[String], silent: bool) -> Result<i32, String> {
     let file = File::open(&args[0]).map_err(|e| format!("{}: {e}", args[0]))?;
     let mut st = Store::empty();
     let orig_consts = parse_export_reader(&mut st, BufReader::new(file))?;
+    export_checkable(&st, &orig_consts, &args[0], std::env::consts::OS)?;
 
     let quot_n = st.names.str(Name::ANON, "Quot");
     let quot_mk_n = st.names.str(quot_n, "mk");
@@ -2039,6 +2048,26 @@ mod tests {
         let bad = "{\"meta\":{}}\n{\"bogus\":1}\n";
         let mut st3 = Store::empty();
         assert!(parse_export_reader(&mut st3, bad.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn an_export_with_a_certificate_is_refused_where_claims_are_not_checked() {
+        // `T` proved by `VLean.sound "" "" T EVIDENCE`.
+        let checkable = |evidence: &str, os| {
+            let lines = [
+                "{\"meta\":{}}", "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"VLean\"}}", "{\"in\":2,\"str\":{\"pre\":1,\"str\":\"sound\"}}",
+                "{\"in\":3,\"str\":{\"pre\":0,\"str\":\"True\"}}", "{\"in\":4,\"str\":{\"pre\":3,\"str\":\"intro\"}}", "{\"in\":5,\"str\":{\"pre\":0,\"str\":\"T\"}}",
+                "{\"ie\":0,\"const\":{\"name\":2,\"us\":[]}}", "{\"ie\":1,\"const\":{\"name\":4,\"us\":[]}}", "{\"ie\":2,\"const\":{\"name\":5,\"us\":[]}}", "{\"ie\":3,\"strVal\":\"\"}",
+                "{\"ie\":4,\"app\":{\"fn\":0,\"arg\":3}}", "{\"ie\":5,\"app\":{\"fn\":4,\"arg\":3}}", "{\"ie\":6,\"app\":{\"fn\":5,\"arg\":2}}",
+                &format!("{{\"ie\":7,\"app\":{{\"fn\":6,\"arg\":{evidence}}}}}"), "{\"thm\":{\"name\":5,\"levelParams\":[],\"type\":2,\"value\":7,\"all\":[5]}}",
+            ];
+            let mut st = Store::empty();
+            let consts = parse_export_reader(&mut st, lines.join("\n").as_bytes()).unwrap();
+            export_checkable(&st, &consts, "e.ndjson", os)
+        };
+        assert_eq!(checkable("1", "linux"), Ok(()));
+        assert_eq!(checkable("1", "macos").unwrap_err(), "e.ndjson has a theorem that a vlean claim proves, and leap cannot check claims on macOS yet.");
+        assert_eq!(checkable("2", "macos"), Ok(()), "a proof like any other");
     }
 
     #[test]
