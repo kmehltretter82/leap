@@ -2557,9 +2557,9 @@ fn lean_misses_its_own_modules_as_an_import_needs_them() {
     for (file, text) in [
         ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n").to_owned()),
         ("lakefile.toml", "name = \"p\"\n[[lean_lib]]\nname = \"Own\"\nroots = [\"Std.Own\", \"Trie\"]\n".to_owned()),
-        ("Std/Own.lean", "def own := 5\n".to_owned()), ("Trie.lean", "module\npublic import Lean.ConstTrie\npublic def trie := 6\n".to_owned()),
-        ("Module.lean", format!("module\nimport Lean.ConstTrie\n{main}")), ("Plain.lean", format!("import Lean.ConstTrie\n{main}")),
-        ("All.lean", format!("module\nimport all Lean.ConstTrie\n{main}")), ("Meta.lean", format!("module\nmeta import Lean.ConstTrie\n{main}")),
+        ("Std/Own.lean", "def own := 5\n".to_owned()), ("Trie.lean", "module\npublic import Lean.Data.FuzzyMatching\npublic def trie := 6\n".to_owned()),
+        ("Module.lean", format!("module\nimport Lean.Data.FuzzyMatching\n{main}")), ("Plain.lean", format!("import Lean.Data.FuzzyMatching\n{main}")),
+        ("All.lean", format!("module\nimport all Lean.Data.FuzzyMatching\n{main}")), ("Meta.lean", format!("module\nmeta import Lean.Data.FuzzyMatching\n{main}")),
         ("OfTrie.lean", format!("module\nimport Trie\n{main}")), ("PlainOfTrie.lean", format!("import Trie\n{main}")),
         ("Later.lean", format!("import Trie\nimport MissingFirst\n{main}")), ("First.lean", format!("import MissingFirst\nimport Std.Data.HashMap\n{main}")),
     ] {
@@ -2574,7 +2574,7 @@ fn lean_misses_its_own_modules_as_an_import_needs_them() {
         (out.status.code(), text(&out.stdout), text(&out.stderr))
     };
     let run = |bin: &std::path::Path, args: &[&str]| run_in(&dir, bin, args);
-    let (no_data, no_ir) = ("HashMap/Basic.olean' of module Std.Data.HashMap.Basic does not exist", "missing data file for module Std.Data.HashMap.Basic");
+    let (no_data, no_ir) = ("TreeMap/Raw/Basic.olean' of module Std.Data.TreeMap.Raw.Basic does not exist", "missing data file for module Std.Data.TreeMap.Raw.Basic");
     let cases = [
         (&["Module.lean"][..], ""), (&["--run", "Module.lean"], ""), (&["Plain.lean"], no_data), (&["--run", "Plain.lean"], no_data), (&["All.lean"], no_data),
         (&["Meta.lean"], no_ir), (&["-DElab.inServer=true", "Module.lean"], no_ir), (&["OfTrie.lean"], ""), (&["--run", "OfTrie.lean"], ""),
@@ -2593,7 +2593,7 @@ fn lean_misses_its_own_modules_as_an_import_needs_them() {
     // An import by name on a search path that a script's `main` sets, or a command, which another run looks in again.
     let (other, shadow, own) = (root.join("q"), root.join("shadow"), elan.join("toolchains").join(env!("LEAN_ELAN")).join("lib/lean"));
     for dir in [&other, &shadow] { fs::create_dir(dir).unwrap(); }
-    let import = |level: &str| format!("searchPathRef.set [{shadow:?}, {own:?}]\n  let env ← importModules #[{{ module := `Lean.ConstTrie }}] {{}} (level := {level})");
+    let import = |level: &str| format!("searchPathRef.set [{shadow:?}, {own:?}]\n  let env ← importModules #[{{ module := `Lean.Data.FuzzyMatching }}] {{}} (level := {level})");
     for (file, text) in [
         ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n").to_owned()), ("lakefile.toml", "name = \"q\"\n".to_owned()),
         ("Command.lean", format!("import Lean\nopen Lean\n#eval show IO Unit from do\n  {}\n  IO.println env.header.moduleNames.size\ndef main : IO Unit := IO.println 1\n", import(".private"))),
@@ -2664,7 +2664,7 @@ fn lean_misses_its_own_modules_as_an_import_needs_them() {
     let basic = lib.join("Std/Data/HashMap/Basic.olean");
     for (gone, error) in [(&["olean.private"][..], "Basic.olean.private': No such file or directory"), (&["olean.server", "olean"], no_data)] {
         for extension in gone { fs::remove_file(basic.with_extension(extension)).unwrap(); }
-        for (header, error) in [("module\nmeta import Lean.ConstTrie", ""), ("import Lean.ConstTrie", error)] {
+        for (header, error) in [("module\nmeta import Lean.Data.FuzzyMatching", ""), ("import Lean.Data.FuzzyMatching", error)] {
             fs::write(other.join("Same.lean"), format!("{header}\n#check Nat\n")).unwrap();
             let theirs = run_in(&other, &stock, &["env", "lean", "Same.lean"]);
             assert!(theirs.0 == Some(if error.is_empty() { 0 } else { 1 }) && theirs.1.contains(error), "{gone:?} {header}: {theirs:?}");

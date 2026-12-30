@@ -57,9 +57,9 @@ pub(crate) fn emit_ilean<C: Core>(
         }
         let direct_imports = Obj::array(import_objs.into_iter());
 
-        // `Lean.Server.Ilean`: `{ version := 6, module, directImports, references, decls }`.
+        // `Lean.Server.Ilean`: `{ version := 5, module, directImports, references, decls }`.
         let mod_name = syntax::lean_name_owned(&mut rt.host, module).erase();
-        let ilean = Obj::ctor(0, [Obj::scalar(6), mod_name, direct_imports, lsp_refs, decls], 0);
+        let ilean = Obj::ctor(0, [Obj::scalar(5), mod_name, direct_imports, lsp_refs, decls], 0);
 
         let to_json_inst = rt
             .find_str("Lean.Server.instToJsonIlean")
