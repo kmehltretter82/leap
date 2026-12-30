@@ -491,6 +491,11 @@ impl Scopes {
         after != before
     }
     pub(super) fn retained_contexts(&self) -> usize { self.contexts.iter().filter(|c| c.strong_count() > 0).count() }
+    /// Count live realization contexts whose module differs from `module` (used before dynamic world
+    /// replacement to ignore the program's own startup wrapper module, which `main` cannot reference).
+    pub(super) fn retained_contexts_outside(&self, module: Name) -> usize {
+        self.contexts.iter().filter(|c| c.upgrade().is_some_and(|ctx| ctx.module != module)).count()
+    }
     pub(super) fn memo_cells_len(&self) -> usize { self.memo_cells.len() }
     pub(super) fn end_declaration(&mut self) { self.objects.end_declaration(); }
     pub(super) fn active(&self) -> usize { self.active }

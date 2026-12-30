@@ -20248,9 +20248,10 @@ fn ensure_dynamic_imports_loaded<C: Core>(
     rt.host.exts.realizations.evict_unused_empty_import_roots();
     rt.host.exts.collect_realizations();
     rt.host.hs.collect_lasting();
+    let program_module = rt.elab().module;
     let can_replace_world = !rt.host.hs.has_live_handles()
         && !rt.host.exts.realizations.has_import_roots()
-        && rt.host.exts.realizations.retained_contexts() == 0
+        && rt.host.exts.realizations.retained_contexts_outside(program_module) == 0
         && rt.host.exts.realizations.active() == 0;
     if can_replace_world {
         module_indices(rt);
