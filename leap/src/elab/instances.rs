@@ -260,8 +260,11 @@ impl<C: Core> Elab<C> {
         let aux_gen = (self.aux_name_base, self.aux_name_idx, self.command_aux_name_idx, std::mem::take(&mut self.aux_name_parents));
         // `runTermElabM` names auxiliary declarations, a matcher of the type say, on the command's generator (prefix
         // `_private.M.0`): under exporting, a type that needs a new one fails and the name is the fresh `inst`.
-        self.aux_name_base = self.mk_private_name(Name::ANON);
-        self.aux_name_idx = self.command_aux_name_idx;
+        let cmd_prefix = self.mk_private_name(Name::ANON);
+        if self.aux_name_base != cmd_prefix || !aux_gen.3.is_empty() {
+            self.aux_name_base = cmd_prefix;
+            self.aux_name_idx = self.command_aux_name_idx;
+        }
         let exporting = self.replace_exporting(exporting);
         let saved_errors = std::mem::take(&mut self.errors);
         let lctx = self.m.lctx();

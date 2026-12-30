@@ -3317,7 +3317,7 @@ fn resubmit_retained_prefix(
 
 /// Generate a non-zero, non-repeating 64-bit RPC session ID using OS entropy so session IDs
 /// never collide across open files, Restart File, or Server Restart (matching stock
-/// `RpcSession.new`, without altering `IO.getRandomBytes`'s determinism for file builds).
+/// `RpcSession.new`).
 fn fresh_rpc_session_id() -> u64 {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
