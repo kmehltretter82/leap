@@ -6,6 +6,7 @@ pub(crate) mod deps;
 pub(crate) mod dependency_cache;
 pub(crate) mod cache;
 mod census;
+pub(crate) mod check;
 mod checkpoint;
 mod closure_names;
 pub(crate) use checkpoint::{commit_root, of_root, Waits, DEFER_ROOTS};
@@ -22,9 +23,12 @@ pub(crate) mod executable;
 pub(crate) mod found;
 #[cfg(test)]
 mod format_fixtures;
+pub(crate) mod ilean;
 pub(crate) mod interface;
 pub mod layout;
 pub mod leanchecker;
+pub(crate) mod leanchecker_stream;
+mod olean_safe;
 pub(crate) mod lsp_env;
 pub(crate) mod module_data;
 pub(crate) mod memory;
@@ -154,7 +158,7 @@ pub struct Targets<'a> {
     pub json_messages: Option<&'a str>,
     /// `--emit-c FILE`: emit C output (`lean -c FILE`) for the target module upon clean elaboration.
     pub emit_c_path: Option<&'a Path>,
-    /// `--emit-ilean FILE`: emit `.ilean` v6 JSON (`lean -i FILE`) for the target module upon clean elaboration.
+    /// `--emit-ilean FILE`: emit `.ilean` v5 JSON (`lean -i FILE`) for the target module upon clean elaboration.
     pub emit_ilean_path: Option<&'a Path>,
     /// `--lean-env JSON`: the changes of the environment that the target module's commands see, each a name with its value or none.
     pub lean_env: Vec<(String, Option<String>)>,

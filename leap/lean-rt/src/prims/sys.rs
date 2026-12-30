@@ -109,8 +109,8 @@ crate::prim! {
         rt.check_shared_ref_write(r)?;
         mark_impure();
         let value = r.read_ref_cell(true);
-        // A converted cell's next write replaces what this takes (`Ref.modify` takes, then puts).
-        if r.is_shared_cell() || r.cell_context() == ESCAPED_CONTEXT {
+        // A converted or outer-context cell's next write replaces what this takes (`Ref.modify` takes, then puts).
+        if r.is_shared_cell() || r.cell_context() != *H::cell_context(rt) {
             rt.taken.insert(r.addr(), value.borrow().addr());
         }
         Ok(value)

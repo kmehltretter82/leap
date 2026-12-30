@@ -1,4 +1,4 @@
-//! Emit a stock `.ilean` v6 JSON file (`lean -i <iname>`) matching `Lean/Elab/Frontend.lean`:
+//! Emit a stock `.ilean` v5 JSON file (`lean -i <iname>`) matching `Lean/Elab/Frontend.lean`:
 //! runs `Lean.Server.findModuleRefs (localVars := false)`, `ModuleRefs.toLspModuleRefs`, and
 //! `Lean.Json.compress (toJson (Ilean.mk ...))`.
 #![forbid(unsafe_code)]
