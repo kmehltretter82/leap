@@ -978,7 +978,9 @@ def EndHeadTests (h : HistoryCut) (w : SessionTheory.DiscoveryAt SessionTheory.S
     ∃ A, gadget n fun pn => .lam (.sort (.param pn)) (.lam A (.bound 1))) ∧
   (∀ a, T.unary (.priv a) = false ∧ T.binary (.priv a) = false) ∧
   T.natSupportActive = SessionTheory.natLiteralNames.any (fun n => decide (SessionTheory.SessionHead.name n ∈ w.primary)) ∧
-  T.strSupportActive = SessionTheory.stringLiteralNames.any (fun n => decide (SessionTheory.SessionHead.name n ∈ w.primary))
+  T.strSupportActive = SessionTheory.stringLiteralNames.any (fun n => decide (SessionTheory.SessionHead.name n ∈ w.primary)) ∧
+  T.byteArraySupportActive = SessionTheory.byteArrayLiteralNames.any
+    (fun n => decide (SessionTheory.SessionHead.name n ∈ w.primary))
 
 /-- The source presentation of a submitted block on the run `w`: the decoded universe names, and the
 field presentations of every expanded body of `w` at the session's head tests, with index arities

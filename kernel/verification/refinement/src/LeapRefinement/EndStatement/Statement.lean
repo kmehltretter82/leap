@@ -405,7 +405,11 @@ inductive ModeledPrefix (S : Support) (ext : Extend S)
 applies to any selected required cut `h` of `D` whose retained axioms all carry a predecessor-model
 witness in `ModeledPrefix` (a cut containing an unmodeled axiom such as `sorryAx` does not
 satisfy the `ModeledPrefix` antecedent; restriction to an axiom-free sub-catalogue is a separate
-open target). -/
+open target).
+
+For safe inductive presentations, FamilyOK requires the byte-array support flag to agree with the
+block’s primary names. The consistency proof uses only the selected environment’s well-formedness
+and its model. -/
 def KernelConsistentStmt : Prop :=
   ∀ {p : RustPrefix} {J : Selection p} {D : WorldFamily p J}
     (_hD : FamilyOK D)

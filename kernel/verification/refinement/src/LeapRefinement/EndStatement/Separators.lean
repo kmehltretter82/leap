@@ -251,6 +251,26 @@ theorem sep_B2_literalSupport_NatAndP (W : World) :
     refine ⟨by simp [fixedSpellings], 6#u32, emptyDecl 6#u32 false .Axiom, a, ?_, b2Keys_denotes_Nat_zero⟩
     simp [h2, h1, cutNamedRows, mkDummySub, occ_zero]
 
+/-- Both names support string literals, but only `ByteArray` supports byte literals. -/
+theorem sep_byteArraySupport (active : Bool) :
+    let check := fun n : Lean.Name =>
+      let w : SessionTheory.DiscoveryAt SessionTheory.SessionHead Occurrence :=
+        ⟨[.name n], fun _ => none, [[]], [], [[]]⟩
+      let tests : SessionTheory.HeadTests SessionTheory.SessionHead :=
+        { memberOf := fun
+            | .name k => w.primary.idxOf? (.name k)
+            | .priv _ => none
+          defs := fun _ => none
+          unary := fun _ => false
+          binary := fun _ => false
+          natSupportActive := false
+          strSupportActive := true
+          byteArraySupportActive := active }
+      EndHeadTests (.fresh 0) w tests
+    (check `ByteArray ↔ active = true) ∧ (check `String ↔ active = false) := by
+  cases active <;> simp [EndHeadTests, NamedRowAt, cutNamedRows, SessionTheory.natLiteralNames,
+    SessionTheory.stringLiteralNames, SessionTheory.byteArrayLiteralNames]
+
 /-- Negative separator (M1·B2 — `indDecor` scope invariance):
 two read scopes at the same world disagreeing on `indDecor η` refute `CatalogueEq`. -/
 theorem sep_B2_decorScopeInvariance (D : Diagram) (h : HistoryCut) (hh : D.inDom h)
