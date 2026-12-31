@@ -138,3 +138,13 @@ leap_comb = run_sequence([leap_bin, "serve"], leap_proj, "import Dep", [comb_v1,
 assert leap_comb == stock_comb, f"combined mismatch:\nstock={stock_comb}\nleap={leap_comb}"
 assert any("unknown constant 'boundedHb'" in m for _, _, m in leap_comb[1]), leap_comb[1]
 assert all("already been declared" not in m for _, _, m in leap_comb[1]), leap_comb[1]
+
+# 5. Refused default values of structures, opaque constants and mutual blocks: didOpen and append at EOF.
+refused_v1 = Path(__file__).with_name("refused_declarations.lean").read_text().removeprefix("import Lean\n")
+refused_v2 = refused_v1 + "\ntheorem last : True := trivial\n"
+clear_ws_kernels()
+stock_refused = run_sequence([stock_lake, "serve", "--", str(stock_proj)], stock_proj, "import Lean", [refused_v1, refused_v2], extra_env=stock_env)
+leap_refused = run_sequence([leap_bin, "serve"], leap_proj, "import Lean", [refused_v1, refused_v2])
+assert leap_refused == stock_refused, f"refused declarations mismatch:\nstock={stock_refused}\nleap={leap_refused}"
+for name in ["OpenDefault", "OpenChild", "TwoErrors"]:
+    assert any(f"(kernel) declaration has free variables '{name}.y._default'" in m for _, _, m in leap_refused[1]), leap_refused[1]

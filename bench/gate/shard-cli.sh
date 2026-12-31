@@ -20,6 +20,12 @@ if [ "$1" = base ]; then
   CARGO_INCREMENTAL=0 exec cargo build --locked --release -q
 fi
 out=$1
+# On the filesystem of the toolchain sets, for the scripts' temporary directories too: in a home there leap links a set's artifacts, and across
+# filesystems it copies them, 4 GB for each home, which can keep the disk busy for longer than a script waits. The path is short, as sockets
+# lie below it. A script must not change the mode or the contents of a file that leap linked: it is the set's.
+TMPDIR=$(mktemp -d "$HOME/cli.XXXXXX")
+export TMPDIR
+trap 'find "$TMPDIR" -type d -exec chmod u+w {} +; rm -rf "$TMPDIR"' EXIT
 tmp=$(mktemp -d)
 ln -s "$tree" "$tmp/base"
 toolchain=$(bench/leap-toolchain.sh .)
@@ -35,7 +41,7 @@ begun=$(date +%s%N)
 sync
 echo "shard-cli: $behind MB waited to be written to the disk, for $((($(date +%s%N) - begun) / 1000000)) ms"
 # Each has directories and a HOME of its own. A failed one leaves the contributor the measurements and the others' results.
-scripts=(smoke regressions early-cutoff baseline exact-manifests readonly-dist plan-cache process unusable-artifacts old-version long-check waiting-root artifact-changes foreign-proc lost-builds edited-files)
+scripts=(smoke regressions early-cutoff baseline exact-manifests readonly-dist executable plan-cache process unusable-artifacts old-version long-check waiting-root artifact-changes foreign-proc lost-builds edited-files install-ahead)
 pids=()
 for script in "${scripts[@]}"; do
   bash "bench/leap-build/$script.sh" > "$tmp/$script.log" 2>&1 & pids+=($!)

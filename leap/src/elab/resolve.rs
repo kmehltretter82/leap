@@ -303,6 +303,10 @@ impl<C: Core> Elab<C> {
     pub(super) fn resolve_id(&mut self, id: &Syntax, kind: &str, with_info: bool) -> R<Option<Expr>> {
         self.with_ref(id, |me| {
             let Some(name) = id.ident_name() else { return err("identifier expected") };
+            // `resolveName`'s `CompletionInfo.id`.
+            if me.info.enabled {
+                me.push_info_leaf(super::info_tree::Info::IdCompletion { stx: id.clone(), id: name, dangling: false, lctx: me.m.lctx(), expected: None });
+            }
             let candidates = me.resolve_name_cands(name, id.pre(), &[]).unwrap_or_default();
             let exact: Vec<_> = candidates.into_iter().filter_map(|(e, projs, _)| projs.is_empty().then_some(e)).collect();
             match exact.as_slice() {

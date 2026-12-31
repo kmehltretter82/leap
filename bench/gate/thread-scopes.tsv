@@ -1,0 +1,22 @@
+# bench/gate/thread-scopes.tsv: non-test raw `std::thread::scope` sites allow-listed as never preceding `fork()`.
+# On macOS, `std::thread::scope` parks the calling thread and allocates a non-inherited Mach port in TLS;
+# any subsequent `fork()` traps with SIGTRAP in the child on its next park. Pre-fork code must use
+# `leap_sys::process::scope` instead (see #1436, #1438, #1447, #1455).
+# Columns (tab-separated): FILE, FUNCTION, COUNT, REASON.
+kernel/src/ingest.rs	blocks	1	standalone kernel ingest stream (and joins reader thread explicitly before scope exit); never forks
+leap/lean-native/src/exe_build.rs	compile_exe_modules	1	post-build executable C compilation after Lean module builds finish; never precedes fork()
+leap/lean-native/src/lib.rs	build_env	1	native-env subcommand compiling the native library; never forks
+leap/leap-sys/src/process.rs	scope	1	implementation of leap_sys::process::scope; explicitly joins every ScopedHandle before the inner scope returns
+leap/src/build/compare_artifacts.rs	compare	1	standalone compare-artifacts subcommand; never forks
+leap/src/build/compare_artifacts.rs	compare_parallel	1	standalone compare-artifacts subcommand; never forks
+leap/src/build/compare_artifacts.rs	importer_records	1	standalone compare-artifacts subcommand; never forks
+leap/src/build/dependency_cache.rs	start	1	runs on a short-lived download thread joined before returning; never executes on the forking main thread
+leap/src/build/leanchecker_stream.rs	child_discover_topo	1	runs inside a spawned leanchecker/check child process; never forks
+leap/src/build/leanchecker_stream.rs	run_decode_child	1	runs inside a spawned leanchecker/check child process; never forks
+leap/src/build/leanchecker_stream.rs	run_decode_child_cone	3	runs inside a spawned leanchecker/check child process; never forks
+leap/src/build/leanchecker_stream.rs	run_isolated_check_sharded	1	leap check/leanchecker subcommand spawning child processes via exec; never forks
+leap/src/cli.rs	long_phase	1	outer CLI progress timer in leap build (spawns build-worker via Command); never forks
+leap/src/cli/executable.rs	try_direct_llvm_program	3	post-build executable linking after Lean module builds finish; never precedes fork()
+leap/src/cli/executable.rs	try_direct_program	1	post-build executable linking after Lean module builds finish; never precedes fork()
+leap/src/kernel/worker.rs	replay_bootstrap_sections	1	runs inside the spawned kernel worker process; never forks
+leap/src/kernel/worker.rs	start_write_image	1	runs inside the spawned kernel worker process; never forks

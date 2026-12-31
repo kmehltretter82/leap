@@ -31,19 +31,17 @@ impl<C: Core> Elab<C> {
         Ok((out, vars))
     }
 
-    /// Lean's `collect`, under `withRef stx`: the syntax it quotes has `stx`'s synthetic position, and the syntax of
-    /// `stx` it returns or splices in keeps its own.
+    /// Lean's `collect`, under `withRef stx`: the syntax it quotes has `stx`'s synthetic position (`quoted_at`), the
+    /// applications it makes (`Syntax.mkApp`) have none, and the syntax of `stx` it returns or splices in keeps its own.
     pub(super) fn collect_pattern(&mut self, stx: &Syntax, vars: &mut Vec<Syntax>) -> R<Syntax> {
-        let r = self.with_ref(stx, |me| {
-            me.fresh_macro_scope();
-            me.collect_pattern_at(stx, vars)
-        })?;
-        let mut input = rustc_hash::FxHashSet::default();
-        subtrees(stx, &mut input);
-        Ok(with_ref_info_outside(&r, stx.synth_info(), &input))
+        self.with_ref(stx, |me| {
+            let scope = me.fresh_macro_scope();
+            me.collect_pattern_at(stx, vars, scope)
+        })
     }
 
-    fn collect_pattern_at(&mut self, stx: &Syntax, vars: &mut Vec<Syntax>) -> R<Syntax> {
+    /// `collect` with the macro scope `scope` of its `withFreshMacroScope`.
+    fn collect_pattern_at(&mut self, stx: &Syntax, vars: &mut Vec<Syntax>, scope: u64) -> R<Syntax> {
         let k = stx.kind();
         let kk = &self.k;
         if stx.is_ident() {
@@ -65,16 +63,14 @@ impl<C: Core> Elab<C> {
             return Ok(stx.clone());
         }
         if k == kk.hole || k == kk.synthetic_hole {
-            return Ok(self.mk_inaccessible_stx(stx.clone()));
+            return Ok(self.mk_inaccessible_stx(stx));
         }
         if k == kk.paren {
             return self.collect_pattern(&stx.arg(1), vars);
         }
         if k == kk.type_ascription {
             let t = self.collect_pattern(&stx.arg(1), vars)?;
-            let mut args = stx.args().to_vec();
-            args[1] = t;
-            return Ok(Syntax::node(k, args));
+            return Ok(stx.set_arg(1, t));
         }
         if k == kk.explicit_univ {
             return self.pattern_ctor_core(&stx.arg(0), stx, CtorArgs { named: Vec::new(), args: Default::default(), ellipsis: false }, vars);
@@ -83,34 +79,36 @@ impl<C: Core> Elab<C> {
             return self.pattern_ctor_core(stx, stx, CtorArgs { named: Vec::new(), args: Default::default(), ellipsis: false }, vars);
         }
         if k == kk.named_pattern {
-            // `x@h:p`: `namedPattern x p h`.
+            // `x@h:p`: the quotation `_root_.namedPattern x p h`.
+            let info = stx.synth_info();
             let id = stx.arg(0);
             self.pattern_process_var(&id, vars)?;
             // Without a name, the quotation `(h)`: a hygienic `h`.
-            let h = if stx.arg(2).nargs() == 0 { Syntax::ident(self.macro_scoped("h")) } else { stx.arg(2).arg(0) };
+            let scoped = |me: &mut Self, n: &str| {
+                let n = me.m.n(n);
+                me.add_scope(n, scope)
+            };
+            let h = if stx.arg(2).nargs() == 0 { Syntax::ident(scoped(self, "h")).quoted_at(info) } else { stx.arg(2).arg(0) };
             let p = self.collect_pattern(&stx.arg(3), vars)?;
             self.pattern_process_var(&h, vars)?;
-            let f = Syntax::ident(self.m.n("namedPattern"));
-            return Ok(Syntax::node(self.k.app, vec![f, Syntax::node(self.k.null, vec![id, p, h])]));
+            let pre = vec![crate::syntax::Pre::Decl(self.m.n("namedPattern"), Vec::new())];
+            let f = Syntax::with_info(crate::syntax::Node::Ident(scoped(self, "_root_.namedPattern"), crate::syntax::IdentMeta::from_pre(pre)), info);
+            let args = Syntax::node(self.k.null, vec![id, p, h]).quoted_at(info);
+            return Ok(Syntax::node(self.k.app, vec![f, args]).quoted_at(info));
         }
         if k == kk.binop {
             let f = stx.arg(1);
-            let Some(fname) = self.pattern_resolve_const(&f, true)? else { return self.pattern_ctor_expected(&f) };
+            let Some(fname) = self.pattern_resolve_const(&f, false)? else { return self.pattern_ctor_expected(&Syntax::missing()) };
             if !self.has_match_pattern_attr(fname) {
-                return self.pattern_ctor_expected(&f);
+                return self.pattern_ctor_expected(&Syntax::missing());
             }
             let lhs = self.collect_pattern(&stx.arg(2), vars)?;
             let rhs = self.collect_pattern(&stx.arg(3), vars)?;
-            let mut args = stx.args().to_vec();
-            args[2] = lhs;
-            args[3] = rhs;
-            return Ok(Syntax::node(k, args));
+            return Ok(stx.set_arg(2, lhs).set_arg(3, rhs));
         }
         if k == kk.unop {
             let a = self.collect_pattern(&stx.arg(2), vars)?;
-            let mut args = stx.args().to_vec();
-            args[2] = a;
-            return Ok(Syntax::node(k, args));
+            return Ok(stx.set_arg(2, a));
         }
         if k == kk.choice {
             let alts = stx.args();
@@ -143,9 +141,11 @@ impl<C: Core> Elab<C> {
         err("Invalid pattern")
     }
 
-    /// `.(e)`.
-    pub(super) fn mk_inaccessible_stx(&mut self, e: Syntax) -> Syntax {
-        Syntax::node(self.k.inaccessible, vec![Syntax::atom(".("), e, Syntax::atom(")")])
+    /// The quotation `.(e)` at `e`.
+    fn mk_inaccessible_stx(&self, e: &Syntax) -> Syntax {
+        let info = e.synth_info();
+        let atom = |s| Syntax::atom(s).quoted_at(info);
+        Syntax::node(self.k.inaccessible, vec![atom(".("), e.clone(), atom(")")]).quoted_at(info)
     }
 
     /// Lean's `withoutCheckDeprecated <| resolveId? stx "pattern"`: the unique global constant (no projections) an
@@ -232,13 +232,15 @@ impl<C: Core> Elab<C> {
             for (_, v, r) in std::mem::take(&mut ca.named) {
                 let v = self.collect_pattern(&v, vars)?;
                 // `ref[1]` stays original for the named-argument hints.
-                out.push(Syntax::node(self.k.named_argument, vec![Syntax::atom("("), r.arg(1), Syntax::atom(":="), v, Syntax::atom(")")]));
+                let info = r.synth_info();
+                let atom = |s| Syntax::atom(s).quoted_at(info);
+                out.push(Syntax::node(self.k.named_argument, vec![atom("("), r.arg(1), atom(":="), v, atom(")")]).quoted_at(info));
             }
             for a in std::mem::take(&mut ca.args) {
                 out.push(self.collect_pattern(&a, vars)?);
             }
             if ca.ellipsis {
-                out.push(Syntax::node(self.k.ellipsis, vec![Syntax::atom("..")]));
+                out.push(Syntax::node(self.k.ellipsis, vec![Syntax::atom("..").quoted_at(stx.synth_info())]));
             }
             return Ok(Syntax::node(self.k.app, vec![f, Syntax::node(self.k.null, out)]));
         }
@@ -247,7 +249,7 @@ impl<C: Core> Elab<C> {
 
     /// `processCtorAppCore`: `@f` applied to every parameter of `f`, an argument given or a hole, the accessible ones
     /// collected.
-    fn pattern_ctor_core(&mut self, f: &Syntax, _stx: &Syntax, mut ca: CtorArgs, vars: &mut Vec<Syntax>) -> R<Syntax> {
+    fn pattern_ctor_core(&mut self, f: &Syntax, stx: &Syntax, mut ca: CtorArgs, vars: &mut Vec<Syntax>) -> R<Syntax> {
         let (fid, explicit) = if f.is_ident() {
             (f.clone(), false)
         } else if f.kind() == self.k.explicit {
@@ -280,6 +282,8 @@ impl<C: Core> Elab<C> {
             t = self.m.st().instantiate1(b, x);
         }
         self.m.set_lctx(saved);
+        let info = stx.synth_info();
+        let hole = Syntax::node(self.k.hole, vec![Syntax::atom("_").quoted_at(info)]).quoted_at(info);
         let mut new_args = Vec::new();
         let mut used: Vec<Name> = Vec::new();
         for (i, &(pn, bi)) in params.iter().enumerate() {
@@ -291,11 +295,11 @@ impl<C: Core> Elab<C> {
                 used.push(pn);
                 ca.named.remove(k).1
             } else if bi != BI::Default && !explicit {
-                Syntax::node(self.k.hole, vec![Syntax::atom("_")])
+                hole.clone()
             } else {
                 match ca.args.pop_front() {
                     Some(a) => a,
-                    None if ca.ellipsis => Syntax::node(self.k.hole, vec![Syntax::atom("_")]),
+                    None if ca.ellipsis => hole.clone(),
                     None => {
                         // `throwWrongArgCount`'s `checkNamedArgs`: the named arguments of the parameters not reached.
                         for &(n, _) in &params[i + 1..] {
@@ -320,7 +324,7 @@ impl<C: Core> Elab<C> {
         if !ca.named.is_empty() {
             return self.throw_invalid_pattern_named_args(&fid, &ca, &params, used);
         }
-        let fexp = Syntax::node(self.k.explicit, vec![Syntax::atom("@"), fid]);
+        let fexp = Syntax::node(self.k.explicit, vec![Syntax::atom("@").quoted_at(info), fid]).quoted_at(info);
         if new_args.is_empty() {
             return Ok(fexp);
         }
@@ -360,42 +364,18 @@ impl<C: Core> Elab<C> {
         }
         let fields = stx.arg(2);
         let list = fields.arg(0);
+        // The quotation of a new structure pattern around the collected fields.
+        let info = stx.synth_info();
+        let at = |s: Syntax| Syntax(s.0, info);
         let mut out = Vec::new();
         for f in list.args().iter().step_by(2) {
             let rest = f.arg(1);
             let def = rest.arg(2);
             if def.kind() != self.k.struct_inst_field_def { return err("Invalid pattern"); }
             let value = self.collect_pattern(&def.arg(2), vars)?;
-            out.push(f.set_arg(1, rest.set_arg(2, def.set_arg(2, value))));
+            out.push(at(f.set_arg(1, at(rest.set_arg(2, at(def.set_arg(2, value)))))));
         }
-        let fields = fields.set_arg(0, Syntax::sep(list.kind(), out, Syntax::atom(",")));
-        let mut pattern = stx.set_arg(2, fields);
-        // CollectPatternVars quotes a new structure pattern around the collected fields.
-        pattern.1 = stx.synth_info();
-        Ok(pattern)
-    }
-}
-
-/// The nodes of `stx`, by identity.
-fn subtrees(stx: &Syntax, out: &mut rustc_hash::FxHashSet<*const crate::syntax::Node>) {
-    if out.insert(std::sync::Arc::as_ptr(&stx.0)) {
-        for a in stx.args() {
-            subtrees(a, out);
-        }
-    }
-}
-
-/// `stx` with the reference information `info` where it has none (`Syntax::with_ref_info`), except in the nodes of
-/// `input`, which keep their own.
-fn with_ref_info_outside(stx: &Syntax, info: crate::syntax::Info, input: &rustc_hash::FxHashSet<*const crate::syntax::Node>) -> Syntax {
-    if input.contains(&std::sync::Arc::as_ptr(&stx.0)) {
-        return stx.clone();
-    }
-    let own = if matches!(stx.1, crate::syntax::Info::None) { info } else { stx.1 };
-    match &*stx.0 {
-        crate::syntax::Node::Node(k, args) => {
-            Syntax::with_info(crate::syntax::Node::Node(*k, args.iter().map(|a| with_ref_info_outside(a, info, input)).collect()), own)
-        }
-        _ => Syntax(stx.0.clone(), own),
+        let fields = at(fields.set_arg(0, at(Syntax::sep(list.kind(), out, at(Syntax::atom(","))))));
+        Ok(at(stx.set_arg(2, fields)))
     }
 }

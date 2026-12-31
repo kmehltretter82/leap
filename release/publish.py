@@ -393,7 +393,7 @@ def listed(releases: list[Release]) -> dict[str, str]:
     for release in releases:
         active_patch = release.patches[-1] if release.line == "main" else None
         for patch in release.patches:
-            status = "active" if patch == active_patch else "maintenance"
+            status = "active" if patch == active_patch else "-"
             if f"{release.tag} {patch}" not in lists["tags.txt"].splitlines() or not re.search(
                     rf"^{re.escape(patch)} {re.escape(release.tag)} {status}$", lists["versions.txt"], re.M):
                 raise Refused(f"the lists of releases would not offer {release.tag} for Lean {patch} ({status})")

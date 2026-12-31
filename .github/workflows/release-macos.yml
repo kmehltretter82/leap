@@ -38,6 +38,10 @@ jobs:
       - *machine
       - name: Lean core and LeapMeta from source, against stock's
         run: bash release/macos/set.sh "$HOME/deps"
+      - name: The native library's calls
+        run: |
+          tools=$(cd leap && rustc --print sysroot)/lib/rustlib/aarch64-apple-darwin/bin
+          python3 -B bench/gate/aarch64-calls.py "$tools/llvm-objdump" "$HOME/.cache/leap/native/objects"
       - name: The smoke project
         run: |
           ln -s "$HOME/deps/leap/set" "$HOME/code/leap-scratch/deps/leap/$(python3 -B bench/leapmeta-key.py dir HEAD)"
@@ -82,6 +86,26 @@ jobs:
           compression-level: 0
           retention-days: 30
           if-no-files-found: error
+  mathlib:
+    name: Mathlib against stock
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 300
+    steps:
+      - *checkout
+      - &release
+        uses: *download
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+      - run: command -v zstd > /dev/null || brew install zstd
+      - run: bash release/macos/unprivileged.sh "$RUNNER_TEMP/release" "" "$RUNNER_TEMP/comparison" aarch64/mathlib.sh
+      - if: always()
+        uses: *upload
+        with:
+          name: mathlib-comparison
+          path: ${{ runner.temp }}/comparison
+          retention-days: 30
   packages:
     name: The cached packages
     runs-on: macos-15
@@ -106,11 +130,7 @@ jobs:
         build: ${{ fromJSON(needs.packages.outputs.builds) }}
     steps:
       - *checkout
-      - &release
-        uses: *download
-        with:
-          name: release
-          path: ${{ runner.temp }}/release
+      - *release
       - run: command -v zstd > /dev/null || brew install zstd
       - env:
           SCRIPT: ${{ matrix.build.script }}

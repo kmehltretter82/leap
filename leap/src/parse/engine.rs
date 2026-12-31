@@ -256,7 +256,7 @@ fn cat<T>(mut a: Vec<T>, b: Vec<T>) -> Vec<T> {
 
 /// Lean's `ParserInfo`: the first tokens, the tokens the parser uses (`collectTokens []`), and the node kinds in the
 /// order `collectKinds` inserts them into a set (`p.collectKinds ∘ q.collectKinds` inserts `q`'s first). An interpreted parser supplies the kinds of its evaluated set.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct PInfo {
     pub first: First,
@@ -993,6 +993,42 @@ impl Graph {
             }
         }
         upgraded
+    }
+
+    /// The parsers run in Lean that `p`'s info is made of.
+    pub(super) fn lean_nodes(&self, p: Pid) -> Vec<Pid> {
+        let (mut seen, mut todo, mut out) = (FxHashSet::default(), vec![p], Vec::new());
+        while let Some(q) = todo.pop() {
+            if !seen.insert(q) { continue; }
+            let node = self.node_view(q);
+            if matches!(node, PView::Lean(..)) { out.push(q); }
+            todo.extend(Self::info_children(node).into_iter().flatten());
+        }
+        out
+    }
+
+    /// Give the parsers run in Lean `infos` names their info, and compute again each info made of theirs.
+    pub(super) fn set_lean_infos(&mut self, infos: Vec<(Pid, PInfo)>) {
+        if infos.is_empty() { return; }
+        let total = self.next_pid() as usize;
+        let changed: Vec<Pid> = infos.iter().map(|&(p, _)| p).collect();
+        let mut affected = self.info_dependents(&changed, total);
+        affected.retain(|&q| self.has_info(q));
+        for (p, info) in infos {
+            let PView::Lean(h, name, _) = self.node_view(p) else { panic!("a parser run in Lean") };
+            self.set(p, P::Lean(h, name, Rc::new(info)));
+        }
+        for &q in &affected { self.invalidate_info(q); }
+        for &q in &affected { self.info(q); }
+    }
+
+    /// Whether the info of `id` was computed.
+    fn has_info(&self, id: Pid) -> bool {
+        match self.lane_infos.get(&id) {
+            Some(slot) => slot.is_some(),
+            None => self.infos.contains_key(&id)
+                || (!self.invalidated_infos.contains(&id) && self.flat.as_ref().is_some_and(|f| f.lookup_info_idx(id).is_some())),
+        }
     }
 
     /// A parser named by `parserOfStack` reads its declaration's cached info. Intermediate
@@ -2011,6 +2047,12 @@ pub struct St {
     pub drop: usize,
     pub lhs_prec: u32,
     pub pos: u32,
+    /// The furthest position a parser ended at or a token was read at, also in an alternative that was given up.
+    pub reached: u32,
+    /// Whether a parser function ran in Lean, which can read all of the text, the environment and the options.
+    pub opaque: bool,
+    /// Whether a name was resolved in the elaborator's environment, which a later command can change.
+    pub resolves: bool,
     pub err: Option<Error>,
     tk_cache: TokenCache,
     cache: FxHashMap<(u32, Name), Vec<CacheEntry>>,
@@ -2021,7 +2063,7 @@ pub struct St {
 
 impl St {
     pub fn new(src_len: usize, pos: u32) -> St {
-        St { stack: Vec::new(), drop: 0, lhs_prec: 0, pos, err: None, tk_cache: TokenCache { start: src_len as u32 + 1, stop: 0, token: Stx::Missing }, cache: FxHashMap::default(), recovered: Vec::new() }
+        St { stack: Vec::new(), drop: 0, lhs_prec: 0, pos, reached: pos, opaque: false, resolves: false, err: None, tk_cache: TokenCache { start: src_len as u32 + 1, stop: 0, token: Stx::Missing }, cache: FxHashMap::default(), recovered: Vec::new() }
     }
     pub fn size(&self) -> usize {
         self.stack.len() - self.drop
@@ -2072,6 +2114,10 @@ impl St {
     }
     fn set_error(&mut self, e: Error) {
         self.err = Some(e);
+    }
+    /// Something began that has no end: it was looked for up to the end of the text.
+    fn read_to_end(&mut self) {
+        self.reached = u32::MAX;
     }
     fn mk_error(&mut self, msg: &str) {
         self.set_error(Error::expected(msg));
@@ -2166,6 +2212,7 @@ impl<'a> Engine<'a> {
             Ok(p) => s.pos = p as u32,
             Err(e) => {
                 s.pos = e.pos as u32;
+                s.read_to_end();
                 s.mk_unexpected(e.msg, false);
             }
         }
@@ -2194,6 +2241,12 @@ impl<'a> Engine<'a> {
     }
 
     pub fn run(&mut self, id: Pid, c: &Ctx, s: &mut St) {
+        self.run_parser(id, c, s);
+        s.reached = s.reached.max(s.pos);
+    }
+
+    #[inline(always)]
+    fn run_parser(&mut self, id: Pid, c: &Ctx, s: &mut St) {
         let g = self.g;
         match g.lookup(id, self.mapped) {
             PView::Hole(n) => panic!("parser {n:?} run while it is being defined"),
@@ -2698,6 +2751,7 @@ impl<'a> Engine<'a> {
                 Ok(p) => s.pos = p as u32,
                 Err(e) => {
                     s.pos = e.pos as u32;
+                    s.read_to_end();
                     s.mk_unexpected(e.msg, push_missing);
                 }
             },
@@ -2709,6 +2763,7 @@ impl<'a> Engine<'a> {
             }
             PView::InterpolatedStr(p) => self.interpolated_str(p, c, s),
             PView::ParserOfStack(offset, prec) => {
+                s.resolves = true;
                 let c = &Ctx { prec, ..c.clone() };
                 let n = s.size();
                 if n < offset as usize + 1 {
@@ -2777,6 +2832,7 @@ impl<'a> Engine<'a> {
                 }
             }
             PView::WithOpen(p, whole) => {
+                s.resolves = true;
                 let top = s.back();
                 let decl = if !whole {
                     top
@@ -2863,6 +2919,7 @@ impl<'a> Engine<'a> {
                     if lean_error.is_none() { lean_error = e.lean_error; }
                 };
                 let r = self.rt.lean_run(h, src, c, s, &mut native);
+                s.opaque = true;
                 self.dep_check = dep_check;
                 for (n, k) in unsupported {
                     *self.unsupported.entry(n).or_default() += k;
@@ -2926,6 +2983,7 @@ impl<'a> Engine<'a> {
         loop {
             let i = s.pos;
             if self.at_end(i) {
+                s.read_to_end();
                 s.mk_error("unterminated string literal");
                 s.mk_node(kind, size);
                 return;
@@ -3399,6 +3457,7 @@ impl<'a> Engine<'a> {
 
     fn token_with(&mut self, expected: impl FnOnce() -> Vec<Arc<str>>, c: &Ctx, s: &mut St) {
         let i = s.pos;
+        s.reached = s.reached.max(i);
         if self.at_end(i) {
             s.set_error(Error::new("unexpected end of input".into(), expected()));
             s.stack.push(Stx::Missing);
@@ -3439,6 +3498,7 @@ impl<'a> Engine<'a> {
                 s.stack.push(stx.clone());
                 // `mkNodeToken`: the token pushed, then its whitespace's error (`updateTokenCache` caches no error).
                 if let Some(msg) = failed {
+                    s.read_to_end();
                     s.mk_unexpected(msg, false);
                     return;
                 }
@@ -3454,6 +3514,7 @@ impl<'a> Engine<'a> {
             s.mk_error_at(e.msg, e.pos as u32, None);
         } else {
             s.pos = e.pos as u32;
+            s.read_to_end();
             s.mk_unexpected(e.msg, e.push_missing);
         }
     }

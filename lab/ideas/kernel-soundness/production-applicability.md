@@ -51,7 +51,7 @@ Seven files under `leap/src/` call the kernel outside tests.
 
 ### Are the calls modeled?
 
-Across these modes the application uses 43 modeled operations. Of these, 27 belong to the session alphabet `Call` and 16 are additional operations in `MultiProcess.Call`. The streaming checker uses `name_text` for diagnostics. Only tests call `term_counts` and the unmodeled `Input::count`.
+Across these modes the application uses 44 modeled operations. Of these, 28 belong to the session alphabet `Call` and 16 are additional operations in `MultiProcess.Call`. The streaming checker uses `name_text` for diagnostics. Only tests call `term_counts` and the unmodeled `Input::count`.
 
 Account separately for `snapshot::path`, `is_special_name`, `universe_args`, `UniverseArgs::as_slice` (also through dereferencing), `Error::exception`, `Error::provisional_constants`, and `limits::with_limits`. `kernel::configure_rules` sets the process configuration through `limits::configure` (§3).
 
@@ -65,10 +65,10 @@ The worker’s `select_branch` uses `is_special_name` to decide which hidden dec
 |---|---|---|---|
 | **Session operations** | `Input::new`, builders, `declare`, `flush`, `checkpoint`, `commit_checkpoint`, `rollback`, queries, inspections, memory calls | `CallReturn` | `kernel.rs`, `kernel/report.rs`, `kernel/worker.rs`, `build/leanchecker.rs`, `build/leanchecker_stream.rs` (subsets below) |
 | **Root creation** | `Input::new_root(threads)` (`parse.rs`) | `InputId` (`root = true`) | `kernel/worker.rs` |
-| **Module identity and visibility** | `name_native_module(module, name)`, `register_unexposed_defs(module, display_names)` (`parse/views.rs`) | `Result<()>` | `kernel/worker.rs`, `build/leanchecker_stream.rs` (default mode) |
+| **Module identity and visibility** | `name_native_module(module, name)`, `register_unexposed_defs(module, display_names)` (`parse/views.rs`) | `Result<()>` | `kernel/worker.rs`, `build/leanchecker_stream.rs` (module views) |
 | **Root view** | `enter_root_view(module, name, imports, partial_axioms, expose_all, expose_private_of)` (`parse/views.rs`) | `Result<()>` | `kernel/worker.rs` |
 | **View naming and inspection (part of `Call`)** | `visible_constant`, `declaration_name`, `declared`, `display_name`, `repeated`, `view_generation` (`parse/views.rs`) | `Name` / `bool` / `u64` | `kernel.rs`, `kernel/worker.rs`, `build/leanchecker.rs`, `build/leanchecker_stream.rs` |
-| **Module transactions** | `begin_module_artifact`, `commit_module_artifact`, `rollback_module_artifact` (`artifact/{mod,io}.rs`) | `ModuleCheckpoint` / `Section` / `()` | `kernel/worker.rs`, `build/leanchecker_stream.rs` (default mode) |
+| **Module transactions** | `begin_module_artifact`, `commit_module_artifact`, `rollback_module_artifact` (`artifact/{mod,io}.rs`) | `ModuleCheckpoint` / `Section` / `()` | `kernel/worker.rs`, `build/leanchecker_stream.rs` (module views) |
 | **Section import** | `import_module_artifact` (`artifact/io.rs`) | `Provenance` | `kernel/worker.rs` |
 | **Bootstrap snapshots** | `snapshot::write_bootstrap`, `snapshot::load_bootstrap_mapped`, `snapshot::load_bootstrap_mapped_root` (`snapshot.rs`) | `io::Result<()>` / `io::Result<InputId>` | `kernel/worker.rs`, `build/dependency_cache.rs` (`load_bootstrap_mapped` only) |
 | **In-process freeze/thaw** | `snapshot::freeze`, `snapshot::thaw` (`snapshot/thaw.rs`) | `Result<Arc<Frozen>, (io::Error, Input)>` / `InputId` | `kernel/worker.rs` |
@@ -76,13 +76,13 @@ The worker’s `select_branch` uses `is_special_name` to decide which hidden dec
 
 ### Which calls does replay make?
 
-Export replay uses 17 session operations and streaming replay uses 18. They share 15, for a total of 20 distinct session operations.
+Export replay uses 17 session operations and streaming replay uses 19. They share 15, for a total of 21 distinct session operations.
 
 - Both paths use `Input::new`, `str_name`, `num_name`, `level`, `node`, `declare` and `flush`. They also call `get_decl`, `name_key`, `get_level`, `get_node`, `visible_constant`, `declared`, `declaration_name` and `display_name`.
 - Export translation via `ToKernel::name` and `ToKernel::expr` also reaches `repeated` and `view_generation`.
-- The streaming path also uses `name_text`, `checkpoint` and `rollback`.
+- The streaming path also uses `name_text`, `checkpoint` and `rollback`. Fresh replay in a flat input (without module views) can also use `append_node` once a batch and its post-flush checks succeed.
 
-Default replay with module views adds the five module identity, visibility and transaction operations in the table. These calls require `MultiProcess.Call` even within one process. Fresh and export replay use only session calls.
+Replay with module views adds the five module identity, visibility and transaction operations in the table. These calls require `MultiProcess.Call` even within one process. Flat fresh replay and export replay use only session calls. A fresh streaming replay can restart with module views on a declaration conflict or an out-of-scope axiom.
 
 ### Release checklist
 
@@ -178,7 +178,7 @@ Every successful image load requires an earlier successful image write, in the s
 
 Replay constructs declarations from the input files. It imports no kernel section and loads no bootstrap image. This includes core declarations read from Leap’s shipped artifacts. The kernel theorem needs no earlier producer for those files.
 
-Default replay can use a flat input or module views. With views, `replay_views_isolated_from` names modules and obtains dependency hashes from earlier commits in this run. It opens each module, submits declarations, flushes and checks the generated declarations. It rolls back a final target with no dependents. For other modules it commits a section. Where a later module imports it with definitions hidden, the checker registers those definitions after the commit. The sections stay within the run. The multi-process theorem’s collision alternative still applies to these commits.
+Default and fresh replay can use a flat input or module views. With views, `replay_views_isolated_from` names modules and obtains dependency hashes from earlier commits in this run. It opens each module, submits declarations, flushes and checks the generated declarations. It rolls back a final target with no dependents. For other modules it commits a section. Where a later module imports it with definitions hidden, the checker registers those definitions after the commit. The sections stay within the run. The multi-process theorem’s collision alternative still applies to these commits.
 
 ### A module built from source
 

@@ -210,7 +210,7 @@ expect "$(ls "$HOME/.leap/toolchains/4.35.0")" 4.35-0.7 "Lean 4.35.0 after --pru
 
 # `leap toolchain remove` of current's Lean version moves current to the newest left (promoting shared patch dirs).
 out=$("$leap" toolchain list)
-case $out in *"Lean 4.35.0: 4.35-0.7"*"Lean $active: $active_series-0.6 (current)"*"Lean $active: $active_series-0.6 (active)"*) ;; *) fail "list: $out" ;; esac
+case $out in *"Lean 4.35.0: 4.35-0.7"*"Lean $active: $active_series-0.6 (current)"*"Lean $active: $active_series-0.6 (default)"*) ;; *) fail "list: $out" ;; esac
 "$leap" toolchain remove "$active" > /dev/null
 if [ "$active" != "$active_series.0" ]; then
   expect "$(readlink "$HOME/.leap/current")" "toolchains/$active_series.0/$active_series-0.6" "current promoted to older patch"

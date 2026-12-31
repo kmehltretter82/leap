@@ -153,6 +153,8 @@ struct CommandSnapshot {
     raw_end: usize,
     /// Byte offset where the command's last token ended (`stx.tail_pos()`), or `raw_end` for post-header.
     token_end: usize,
+    /// How the command was parsed; none for the header, which every edit parses again.
+    parsed: Option<crate::parse::module::Parsed>,
     elab: CommandElabSnapshot,
     linters: FrontendLinterCheckpoint,
     kernel: Option<crate::kernel::worker::KernelCommandCheckpoint>,
@@ -327,7 +329,6 @@ fn partition_dependency_set(
         Some(layers) => layer_split(layers, all_index.get(target_module).copied()),
         None => all_index.get(target_module).copied().unwrap_or(set.modules.len()),
     };
-    let prefix_hashes: FxHashMap<&str, Hash> = set.modules[..prefix_len].iter().map(|m| (m.header.module.as_str(), m.hash)).collect();
     let suffix = &set.modules[prefix_len..];
 
     // Collect the strict transitive import closure of `direct_imports` and `plugins` that lives in `suffix`.
@@ -353,10 +354,10 @@ fn partition_dependency_set(
         }
     }
 
-    // If every needed module in `suffix` was built over the prefix (`deps::Module::built_over`), the session restores
+    // If every needed module in `suffix` was built over the set (`DependencySet::built_over_itself`), the session restores
     // them over the prefix, which every file of the workspace shares. Otherwise (e.g. multi-batch `.lake/leap/set`),
     // the base is all of the set but `target_module` and the modules that transitively import it.
-    let compatible = suffix.iter().enumerate().all(|(i, m)| !needed[i] || m.built_over(&prefix_hashes));
+    let compatible = set.built_over_itself(&(prefix_len..set.modules.len()).filter(|i| needed[i - prefix_len]).collect::<Vec<_>>());
     let of = if compatible {
         BaseOf::Layer(prefix_len)
     } else {
@@ -1515,6 +1516,7 @@ impl LspSession {
         let snap0 = CommandSnapshot {
             terminal: false,
             raw_end: header_end,
+            parsed: None,
             token_end: header_end,
             elab: cx.e.save_command_snapshot(),
             linters: lean_meta::save_frontend_linters(&mut cx.e),
@@ -1655,6 +1657,42 @@ impl LspSession {
         Ok((keep, resubmitted))
     }
 
+    /// The commands that an edit whose first change is at `diff_pos` leaves as they are: up to the first number, those whose
+    /// own text, trailing whitespace included, ends before it. Up to the second, also what the parser read behind them does.
+    /// What a parser function in Lean read isn't known: as stock's server, take it to be no more than the next two commands.
+    fn commands_before(&self, diff_pos: usize) -> (usize, usize) {
+        // Nothing goes on after a command that ends the file.
+        let own = self.snapshots[1..].iter().take_while(|s| !s.terminal && s.kernel_checked && s.raw_end < diff_pos && s.token_end < diff_pos);
+        let own: Vec<_> = own.enumerate().map(|(i, s)| s.parsed.as_ref().is_some_and(|p| {
+            p.looked_to <= diff_pos && (!p.opaque || self.snapshots.get(i + 3).is_some_and(|after| after.raw_end < diff_pos))
+        })).collect();
+        (own.len(), own.iter().take_while(|&&sure| sure).count())
+    }
+
+    /// The first command after `sure`, up to `keep`, that the edited text has otherwise: a word after a command can go on
+    /// with it (`dsimp o`, completed to `dsimp only`). The session is at `keep`, where a command that changed the parser
+    /// since can't be parsed again, so that it counts as changed.
+    fn first_parsed_anew(&mut self, sure: usize, keep: usize) -> Option<usize> {
+        let mut anew = None;
+        for i in sure + 1..=keep {
+            let (before, end, snap) = (&self.snapshots[i - 1], &self.snapshots[keep], &self.snapshots[i]);
+            let parsed = snap.parsed.expect("a command's parse");
+            let same_parser = before.parser_entries_len == end.parser_entries_len
+                && before.registered_parser_decls_len == end.registered_parser_decls_len && before.fe_saved.same(&end.fe_saved);
+            let mut src = Src::new(&mut self.cx.e, None);
+            let again = if same_parser { self.fe.parses_again(&mut self.cx.ps, &mut src, before.file_mark, snap.file_mark, &parsed) } else { None };
+            let Some(again) = again else {
+                anew = Some(i);
+                break;
+            };
+            self.snapshots[i].parsed = Some(again);
+        }
+        self.fe.file.rewind(self.snapshots[keep].file_mark);
+        self.fe.file.errors.clear();
+        self.fe.file.unsupported.clear();
+        anew
+    }
+
     /// End a pass that a newer edit has cancelled, at the snapshot `keep`: nothing the pass did after it is left.
     fn cancelled(
         &mut self, keep: usize, new_text: &str,
@@ -1762,20 +1800,11 @@ impl LspSession {
                 snap.cached_semantic_tokens = None;
                 0
             } else {
-                // Keep all commands whose trailing whitespace ended strictly before `diff_pos`
-                // (so appending comments/whitespace right at `raw_end` reparses that command's
-                // trailing trivia cleanly instead of seeing raw comment text at `has_leading`).
-                let mut keep = 0usize;
-                for i in 1..self.snapshots.len() {
-                    let s = &self.snapshots[i];
-                    // Nothing goes on after a command that ends the file.
-                    if !s.terminal && s.kernel_checked && s.raw_end < diff_pos && s.token_end < diff_pos {
-                        keep = i;
-                    } else {
-                        break;
-                    }
-                }
-                match self.rollback_to(keep, new_text, false) {
+                let (keep, sure) = self.commands_before(diff_pos);
+                match self.rollback_to(keep, new_text, false).and_then(|(keep, n)| match self.first_parsed_anew(sure, keep) {
+                    None => Ok((keep, n)),
+                    Some(anew) => self.rollback_to(anew - 1, new_text, false).map(|(keep, more)| (keep, n + more)),
+                }) {
                     Ok((actual_keep, n)) => {
                         kernel_resubmitted = n;
                         actual_keep
@@ -1814,6 +1843,18 @@ impl LspSession {
             env_len: usize,
             extra_names: Vec<crate::name::Name>,
             lint: Option<crate::elab::lean_meta::PendingCommandLint>,
+            shown: Option<Shown>,
+        }
+        /// What was published of a command when its elaboration ended, before its kernel checks and linters. Its finished
+        /// messages take the place of these.
+        struct Shown {
+            /// The command's own messages and those of its report.
+            messages: [Vec<Rc<LogMessage>>; 2],
+            /// How many of each are final.
+            known: [usize; 2],
+            /// How many the snapshot has of them.
+            diagnostics: usize,
+            interactive: usize,
         }
         // Kernel positions are captured with the editor snapshot. Releasing a command
         // advances diagnostics and the stateful linters only through the next boundary.
@@ -1845,7 +1886,7 @@ impl LspSession {
 
         macro_rules! finish_pending_entry {
             ($pk:expr, $finish_ok:expr, $take_cp:expr, $linters_end:expr) => {{
-                let PendingKernel { snap_idx, cmd_start: prev_cmd_start, env_len: prev_env_len, extra_names, lint } = $pk;
+                let PendingKernel { snap_idx, cmd_start: prev_cmd_start, env_len: prev_env_len, extra_names, lint, shown } = $pk;
                 if is_cancelled() {
                     pending_import_lints.clear();
                     let last_idx = snap_idx.saturating_sub(1);
@@ -1875,8 +1916,38 @@ impl LspSession {
                         Ok((msgs, extra_errors, linted_trees, sync_msg_count)) => {
                             let (rendered, _) = self.cx.e.command_messages_from(msgs, extra_errors, &top_ref);
                             let split = sync_msg_count.min(rendered.len());
-                            sync_msgs.extend(rendered[..split].iter().cloned());
-                            refusal_msgs.extend(rendered[split..].iter().cloned());
+                            let finished = [&rendered[..split], &rendered[split..]];
+                            let same = |a: &[Rc<LogMessage>], b: &[Rc<LogMessage>]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.shows_as(b));
+                            match shown {
+                                Some(shown) => {
+                                    let early = [0, 1].map(|i| &shown.messages[i][shown.known[i]..]);
+                                    if same(early[0], finished[0]) && finished[1].get(..early[1].len()).is_some_and(|f| same(early[1], f)) {
+                                        refusal_msgs.extend(finished[1][early[1].len()..].iter().cloned());
+                                    } else {
+                                        let now = [0, 1].map(|i| [&shown.messages[i][..shown.known[i]], finished[i]].concat());
+                                        let all = now.concat();
+                                        let snap = &mut self.snapshots[snap_idx];
+                                        snap.diagnostics.splice(..shown.diagnostics, messages_to_diagnostics(&all, file_map, self.silent_diagnostic_support));
+                                        if let Some(si) = snap.snap_input.as_mut() {
+                                            si.replace_messages([0, 1].map(|i| extract_lean_messages(&shown.messages[i]).len()), [0, 1].map(|i| extract_lean_messages(&now[i])));
+                                        }
+                                        snap.prepared_snap = None;
+                                        if let Some(fm) = self.lean_file_map.as_ref() {
+                                            let interactive = messages_to_interactive_diags(&mut self.cx.e, fm.borrow(), &all, file_map, self.has_widgets);
+                                            self.snapshots[snap_idx].interactive_diags.splice(..shown.interactive, interactive);
+                                        }
+                                        self.cached_doc = None;
+                                        emit(ElaborateEvent::Diagnostics {
+                                            diagnostics: self.snapshots.iter().flat_map(|s| s.diagnostics.iter().cloned()).collect(),
+                                            is_incremental: false,
+                                        });
+                                    }
+                                }
+                                None => {
+                                    sync_msgs.extend(finished[0].iter().cloned());
+                                    refusal_msgs.extend(finished[1].iter().cloned());
+                                }
+                            }
                             if !linted_trees.is_empty() {
                                 if let Some(si) = self.snapshots[snap_idx].snap_input.as_mut() {
                                     si.replace_trees(linted_trees);
@@ -2110,6 +2181,7 @@ impl LspSession {
                             env_len: self.cx.e.m.env.len(),
                             extra_names,
                             lint: None,
+                            shown: None,
                         });
                     }
                     if let Some(t0) = t_k0 {
@@ -2233,6 +2305,7 @@ impl LspSession {
                 self.fe.next_command(&mut self.cx.ps, &mut src)
             };
             let cmd_raw_end = self.fe.file.pos as usize;
+            let cmd_parsed = self.fe.file.parsed(&stx);
             let cmd_token_end = stx
                 .tail_info()
                 .and_then(crate::parse::stx::Info::end)
@@ -2325,6 +2398,7 @@ impl LspSession {
             let top_ref = stx.to_syntax();
             let mut cmd_const_names: Vec<crate::name::Name> = Vec::new();
             let mut captured_lint: Option<crate::elab::lean_meta::PendingCommandLint> = None;
+            let mut shown: Option<Shown> = None;
             self.cx.e.enter_top_level_command(&stx, &self.fe.file.src);
             self.cx.e.end_of_input = is_eoi;
             self.cx.e.suppress_elab_errors = stx.has_missing()
@@ -2410,7 +2484,7 @@ impl LspSession {
                 }
                 let last_handler = todo.is_empty() && self.cx.e.effects.commands.is_empty();
                 // The command's task logs around its linters, as the file frontend reports them.
-                if !last_handler && let Err(x) = self.cx.e.report_task_logs(0) {
+                if !last_handler && let Err(x) = self.cx.e.report_task_logs_so_far() {
                     let _ = self.cx.e.with_ref(&top_ref, |e| e.log_command_exception(x));
                 }
                 if last_handler {
@@ -2427,8 +2501,17 @@ impl LspSession {
                             info.map(|info| self.cx.e.capture_pending_lint(&top_ref, all.clone(), info)).transpose()
                         });
                         match pending {
-                            Ok(Some(lint)) => {
+                            Ok(Some(mut lint)) => {
                                 cmd_info = Some(lint.info.clone());
+                                // The next command can take long, and this one's kernel checks and linters end only after it began.
+                                // Without them, they come with the linters'.
+                                if let Ok(early) = self.cx.e.pending_messages(&mut lint) && early.iter().any(|m| !m.is_empty()) {
+                                    let known = [cmd_msgs.len(), report_msgs.len()];
+                                    let [own, of_tasks] = early;
+                                    cmd_msgs.extend(own);
+                                    report_msgs.extend(of_tasks);
+                                    shown = Some(Shown { messages: [cmd_msgs.clone(), report_msgs.clone()], known, diagnostics: 0, interactive: 0 });
+                                }
                                 captured_lint = Some(lint);
                                 deferred = true;
                             }
@@ -2605,6 +2688,7 @@ impl LspSession {
             all_cmd_msgs.extend(report_msgs.iter().cloned());
             let mut cmd_diags =
                 messages_to_diagnostics(&all_cmd_msgs, file_map, self.silent_diagnostic_support);
+            if let Some(shown) = &mut shown { shown.diagnostics = cmd_diags.len(); }
             cmd_diags.extend(extra_diags);
             if !cmd_diags.is_empty() {
                 emit(ElaborateEvent::Diagnostics {
@@ -2635,6 +2719,7 @@ impl LspSession {
                     )
                 })
                 .unwrap_or_default();
+            if let Some(shown) = &mut shown { shown.interactive = interactive_diags.len(); }
 
             if let Some(t0) = t_cmd_snap0 {
                 t_snap_input_ns += t0.elapsed().as_nanos();
@@ -2655,6 +2740,7 @@ impl LspSession {
             let snap = CommandSnapshot {
                 terminal,
                 raw_end: cmd_raw_end,
+                parsed: Some(cmd_parsed),
                 token_end: cmd_token_end,
                 elab: self.cx.e.save_command_snapshot(),
                 linters: lean_meta::save_frontend_linters(&mut self.cx.e),
@@ -2695,6 +2781,7 @@ impl LspSession {
                         env_len,
                         extra_names: import_extra,
                         lint: captured_lint,
+                        shown,
                     });
                     if pending_import_lints.len() >= MAX_PENDING_IMPORT_LINTS {
                         flush_import_lints!(true);
@@ -2702,7 +2789,7 @@ impl LspSession {
                 }
             } else if captured_lint.is_some() || !extra_names.is_empty() {
                 let entry = PendingKernel {
-                    snap_idx: new_snap_idx, cmd_start, env_len, extra_names, lint: captured_lint,
+                    snap_idx: new_snap_idx, cmd_start, env_len, extra_names, lint: captured_lint, shown,
                 };
                 if submission_failed {
                     // There is no receipt for the failed submission. The command
@@ -2941,15 +3028,8 @@ impl LspSession {
         if diff_pos <= self.header_end {
             return Ok(lean_meta::encode_semantic_tokens_envelope(&[], Some(false)));
         }
-        let mut keep = 0usize;
-        for i in 1..self.snapshots.len() {
-            let s = &self.snapshots[i];
-            if s.kernel_checked && s.raw_end < diff_pos && s.token_end < diff_pos {
-                keep = i;
-            } else {
-                break;
-            }
-        }
+        // Of the later ones, the edited text may have other commands.
+        let (_, keep) = self.commands_before(diff_pos);
         let data = self.collect_semantic_tokens_up_to(pre_edit_file_map, keep + 1, 0, None)?;
         Ok(lean_meta::encode_semantic_tokens_envelope(&data, Some(false)))
     }
@@ -3807,6 +3887,186 @@ mod tests {
         }
         assert!(cancelled > ROUNDS / 2, "only {cancelled} passes were cancelled");
         println!("{MARKER}{}", serde_json::to_string(&wrong).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Text typed one character after the other, and deleted again, has the messages of the same text elaborated from the
+    /// start after each of them. What is typed goes on with the command above it, ends it, or begins one of its own, and
+    /// which of these can change with every character (`dsimp o`, `dsimp only`).
+    #[test]
+    fn typed_text_has_the_messages_of_a_fresh_elaboration() {
+        const CHILD: &str = "LEAP_TEST_TYPED_TEXT_CHILD";
+        const MARKER: &str = "TYPED_TEXT_MESSAGES=";
+        type Messages = Vec<(String, Diags)>;
+        let Ok(mode) = std::env::var(CHILD) else {
+            let Some(run_child) = session_child("typed_text_has_the_messages_of_a_fresh_elaboration", CHILD, MARKER) else { return };
+            let [typed, fresh] = std::thread::scope(|scope| {
+                ["typed", "fresh"].map(|mode| scope.spawn(|| serde_json::from_str::<Messages>(&run_child(mode)).unwrap())).map(|t| t.join().unwrap())
+            });
+            assert_eq!(typed.len(), fresh.len());
+            for (typed, fresh) in typed.iter().zip(&fresh) { assert_eq!(typed, fresh, "typed, and elaborated from the start"); }
+            return;
+        };
+        let proof = "theorem below (a b : Nat) (h : (fun x => x + 0) a = b) : a = b ∧ True := by\n  have k := h\n";
+        // A command whose parser, written in Lean, fails when a `!` comes anywhere after it.
+        let reads_ahead = "open Lean Parser Elab Command\n\
+            def quiet : Parser := { fn := fun c s => if (c.extract s.pos c.endPos).contains '!' then s.mkError \"quiet\" else s }\n\
+            @[combinator_formatter quiet] def quiet.formatter : PrettyPrinter.Formatter := pure ()\n\
+            @[combinator_parenthesizer quiet] def quiet.parenthesizer : PrettyPrinter.Parenthesizer := pure ()\n\
+            @[command_parser] def ahead := leading_parser \"#ahead\" >> quiet\n\
+            @[command_elab ahead] def elabAhead : CommandElab := fun _ => logInfo \"quiet\"\n\
+            #ahead\n";
+        // The text above, the typed text and the text below.
+        let documents = [
+            (proof, "  dsimp only at h", "\n  exact ⟨h, trivial⟩\n"),
+            (proof, "  simp only [Nat.add_zero] at h ⊢", "\n  exact ⟨h, trivial⟩\n"),
+            (proof, "  obtain rfl | hn := Nat.eq_zero_or_pos a <;> simp_all", "\n\nexample : 1 = 1 := rfl\n"),
+            (proof, "  refine ⟨?_, trivial⟩; exact h", ""),
+            (proof, "  constructor\n  · exact h\n  · trivial", "\n\ntheorem last : True := trivial\n"),
+            (proof, "  exact ⟨by rw [← h], trivial⟩ -- done", "\n\ndef last := 1\n"),
+            ("structure S where\n  x : Nat\n", "  y : Nat := x\n  deriving Repr", "\n\n#check S.y\n"),
+            ("inductive T where\n  | a\n", "  | b (n : Nat) : T", "\n\n#check T.b\n"),
+            ("def f : Nat → Nat\n  | 0 => 0\n", "  | n + 1 => f n\ntermination_by n => n", "\n\n#eval f 3\n"),
+            ("def g (n : Nat) : Nat := go n\n", "where go (n : Nat) : Nat := n + 1", "\n\n#eval g 3\n"),
+            ("def v := 1\n\n", "@[simp] theorem v_eq : v = 1 := rfl", ""),
+            ("structure P where\n  x : Nat\n\n", "/-- A note. -/ @[simp] ", "theorem v_eq : 1 = 1 := rfl\n"),
+            ("def w := 1\n", "open Nat in\nset_option maxRecDepth 100 in", "\ntheorem w_eq : w = 1 := rfl\n"),
+            ("#check Nat.succ 1", " /- open -/", "\n"),
+            ("axiom a : List Nat", " /- open -/", "\n\n#check a\n"),
+            ("def s := \"a\"", " ++ \"b\" ++ s!\"{1}\"", "\n\n#eval s\n"),
+            (reads_ahead, "def x := 1\n-- !", "\n"),
+            ("notation \"⟪\" a \"⟫\" => a + 1\n", "example : ⟪1⟫ = 2 := rfl", "\n"),
+        ];
+        let dir = std::env::temp_dir().join(format!("leap-typed-text-{}", std::process::id()));
+        // A change in the header takes every command back.
+        let text = |header: usize, (above, typed, below): (&str, &str, &str)| format!("import Lean -- {header}\ntheorem first : 1 + 1 = 2 := by\n  decide\n\n{above}{typed}{below}");
+        let header = |version: usize| if mode == "fresh" { version } else { 0 };
+        let mut session = open_session(&dir, &text(header(1), (documents[0].0, "", documents[0].2)));
+        let mut messages = Messages::new();
+        for document in documents {
+            let ends: Vec<usize> = document.1.char_indices().map(|(i, _)| i).chain([document.1.len()]).collect();
+            for &end in ends.iter().chain(ends.iter().rev()) {
+                let version = messages.len() + 1;
+                let typed = &document.1[..end];
+                let text = text(header(version), (document.0, typed, document.2));
+                let mut diags = Diags::new();
+                let outcome = session.elaborate(
+                    &super::FileMap::new(&text), version as i64, version == 1, &|| false, |ev| collect_diags(ev, &mut diags),
+                    |_, _, _| {}, |_| None, |_, _| {},
+                );
+                assert!(matches!(outcome, super::ElaborateOutcome::Done { .. }), "{outcome:?}");
+                messages.push((typed.to_owned(), diags));
+            }
+        }
+        println!("{MARKER}{}", serde_json::to_string(&messages).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A command's messages come before the next command begins, also those of its proof: its kernel check and its linters,
+    /// which end later, add only their own.
+    #[test]
+    fn a_command_shows_its_messages_before_the_next_begins() {
+        const CHILD: &str = "LEAP_TEST_MESSAGES_BEFORE_NEXT_CHILD";
+        const MARKER: &str = "MESSAGES_BEFORE_NEXT=";
+        if std::env::var_os(CHILD).is_none() {
+            let Some(run_child) = session_child("a_command_shows_its_messages_before_the_next_begins", CHILD, MARKER) else { return };
+            assert_eq!(run_child("run"), "ok");
+            return;
+        }
+        let text = |top: u32| {
+            let mut t = format!("import Init\ndef top : Nat := {top}\n");
+            for i in 0..8 {
+                t += &format!("def wrong{i} : Nat := \"a\"\ntheorem open{i} (n : Nat) : n + top = top + n := by\n  skip\ndef linted{i} (unused{i} : Nat) : Nat := top\n");
+            }
+            t
+        };
+        let dir = std::env::temp_dir().join(format!("leap-messages-before-next-{}", std::process::id()));
+        let mut sess = open_session(&dir, &text(0));
+        for version in 1..4 {
+            let text = text(version as u32);
+            let shown = std::cell::RefCell::new(Diags::new());
+            let outcome = sess.elaborate(
+                &super::FileMap::new(&text), version, version == 1, &|| false, |ev| collect_diags(ev, &mut shown.borrow_mut()),
+                |start, _, _| {
+                    let errors = shown.borrow().iter().filter(|d| d.2 == Some(1)).count();
+                    assert_eq!(errors, text[..start].matches("wrong").count() + text[..start].matches("open").count(), "version {version}, at byte {start}");
+                },
+                |_| None, |_, _| {},
+            );
+            assert!(matches!(outcome, super::ElaborateOutcome::Done { .. }), "{outcome:?}");
+            let shown = shown.into_inner();
+            let mut once = shown.clone();
+            once.sort();
+            once.dedup();
+            assert_eq!(once.len(), shown.len(), "a message came twice: {shown:?}");
+            assert_eq!(shown.iter().filter(|d| d.2 == Some(1)).count(), 16, "{shown:?}");
+            assert_eq!(shown.iter().filter(|d| d.3.contains("unused")).count(), 8, "a linter's warning is missing: {shown:?}");
+        }
+        println!("{MARKER}ok");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a finished command has takes the place of what was shown of it before. A message whose text is made anew each time
+    /// it is formatted comes once, and one of a task that ends late comes at its place, also after an edit further down.
+    /// The kernel checks `slow` so long that, once the Lean code is loaded, its linters run when the tasks of `late` are
+    /// queued, and end before these do.
+    #[test]
+    fn a_finished_command_has_its_messages_once_and_in_order() {
+        const CHILD: &str = "LEAP_TEST_FINISHED_MESSAGES_CHILD";
+        const MARKER: &str = "FINISHED_MESSAGES=";
+        if std::env::var_os(CHILD).is_none() {
+            let Some(run_child) = session_child("a_finished_command_has_its_messages_once_and_in_order", CHILD, MARKER) else { return };
+            assert_eq!(run_child("run"), "ok");
+            return;
+        }
+        let text = |slow: u32, last: u32| format!("{}theorem slow : leaves 13 {slow} < 1000003 := by kernel_decide\n{}def last : Nat := {last}\n", r#"import Lean
+open Lean Elab Tactic Language
+elab "log_task " ms:num text:str : tactic => do
+  let log := MessageLog.empty.add { fileName := "", pos := ⟨1, 0⟩, data := m!"{text.getString}" }
+  let tree := SnapshotTree.mk { diagnostics := (← Snapshot.Diagnostics.ofMessageLog log) } #[]
+  let task ← BaseIO.asTask (do IO.sleep ms.getNat.toUInt32; return tree)
+  Core.logSnapshotTask { stx? := none, cancelTk? := none, task }
+elab "kernel_decide" : tactic => do
+  let g ← getMainGoal
+  let p ← g.getType
+  let inst ← Meta.synthInstance (mkApp (mkConst ``Decidable) p)
+  g.assign (mkApp3 (mkConst ``of_decide_eq_true) p inst (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)))
+def leaves : Nat → Nat → Nat
+  | 0, a => a % 1000003
+  | n + 1, a => (leaves n (2 * a) + leaves n (2 * a + 1)) % 1000003
+theorem lazy : True := by
+  run_tac logInfo (MessageData.lazy fun _ => do return m!"made at {← IO.monoNanosNow}")
+  trivial
+"#, r#"theorem late : True := by
+  log_task 400 "first"
+  log_task 0 "second"
+  trivial
+"#);
+        let dir = std::env::temp_dir().join(format!("leap-finished-messages-{}", std::process::id()));
+        let mut sess = open_session(&dir, &text(1, 0));
+        let mut before: Option<Vec<String>> = None;
+        for version in 1..6 {
+            // The last two passes elaborate `slow` and `late` again, now that the Lean code they run is loaded.
+            let text = if version < 4 { text(1, version as u32) } else { text(version as u32, 3) };
+            let (mut shown, mut made) = (Diags::new(), std::collections::BTreeSet::new());
+            let outcome = sess.elaborate(
+                &super::FileMap::new(&text), version, version == 1, &|| false,
+                |ev| {
+                    collect_diags(ev, &mut shown);
+                    made.extend(shown.iter().filter(|d| d.3.starts_with("made at")).map(|d| d.3.clone()));
+                },
+                |_, _, _| {}, |_| None, |_, _| {},
+            );
+            assert!(matches!(outcome, super::ElaborateOutcome::Done { .. }), "{outcome:?}");
+            let shown: Vec<String> = shown.into_iter().map(|d| d.3).collect();
+            assert!(matches!(&shown[..], [made, first, second] if made.starts_with("made at") && first == "first" && second == "second"), "version {version}: {shown:?}");
+            assert_eq!(made.len(), 1, "formatted more than once: {made:?}");
+            // With the three theorems' silent `Goals accomplished!`.
+            assert_eq!(sess.snapshots.iter().map(|s| s.interactive_diags.len()).sum::<usize>(), 3 + 3);
+            if version < 4 && let Some(before) = &before { assert_eq!(*before, shown, "a kept command's messages changed"); }
+            before = Some(shown);
+        }
+        println!("{MARKER}ok");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

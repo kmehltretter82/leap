@@ -1452,7 +1452,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
             held_back = held_by_memory || held_by_slot;
         }
         let wait_action = decide_loop_wait(
-            install_paused,
+            install_paused || zygote.has_ahead(),
             !idle.is_empty(),
             held_back,
             !running.is_empty(),
@@ -1734,6 +1734,7 @@ pub(super) fn remove_outputs(out: &Path, module: &str) -> std::io::Result<()> {
     for suffix in ["bin", "jsonl", "diff.json", "messages"] {
         remove_if_present(&out.join(format!("{module}.{suffix}")))?;
     }
+    super::early_errors::retire(module);
     Ok(())
 }
 

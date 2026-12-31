@@ -6,7 +6,7 @@
 # module of Mathlib's sources is not built or one differs. Runs packages' code: as unprivileged.sh runs it.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-tag=$1 out=$(realpath -m "$2")
+tag=$1 out=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$2")
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 [ ! -e "$HOME/.elan" ] || { echo "release/aarch64/mathlib.sh: $HOME has stock Lean already" >&2; exit 1; }

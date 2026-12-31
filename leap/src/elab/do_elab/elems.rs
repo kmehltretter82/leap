@@ -431,7 +431,8 @@ impl<C: Core> Elab<C> {
     fn elab_do_let_id_tv(&mut self, d: &Syntax, nondep: bool) -> R<(Expr, Expr)> {
         self.check_let_id_decl_paren_binder(d)?;
         let binders: Vec<Syntax> = d.arg(1).args().to_vec();
-        let ty_stx = if d.arg(2).nargs() > 0 { d.arg(2).arg(0).arg(1) } else { self.do_hole() };
+        // `expandOptType id optType`.
+        let ty_stx = if d.arg(2).nargs() > 0 { d.arg(2).arg(0).arg(1) } else { self.hole_from(&d.arg(0).arg(0)) };
         let val_stx = d.arg(4);
         let lctx = self.m.lctx();
         let tv = self.elab_binders_then(&binders, |me, xs| {

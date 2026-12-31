@@ -4018,8 +4018,27 @@ impl<C: Core> Meta<C> {
         )
     }
 
-    /// Run a Lean command.
+    /// Run a Lean command in a frame of its own, which `frame` makes. The tactic or term the engine elaborates can need one
+    /// (`open … in tac` runs the linter of `open`) while Lean code waits for it: that code's contexts are set aside
+    /// meanwhile.
     fn run_lean_command_impl<T>(
+        &mut self,
+        frame: impl FnOnce(&mut Rt<MetaHost<C>>) -> lean_rt::interp::R<Obj<lean_rt::views::FrameSpec>>,
+        run: impl FnMut(&mut Rt<MetaHost<C>>, Obj<lean_rt::views::FrameSpec>) -> lean_rt::interp::R<Obj<lean_rt::view::IoResult<CommandOut>>>,
+        complete: impl FnOnce(&mut Rt<MetaHost<C>>, &env::State, Ref<'_>, (usize, usize)) -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        let generation = self.rt.elab().reset_generation;
+        let caller = self.rt.host.sync.suspend();
+        let result = self.run_lean_command_framed(frame, run, complete);
+        // In a task, the caller's declaration can end meanwhile, and its contexts' terms with it.
+        if self.rt.elab().reset_generation == generation {
+            state::resume(&mut self.rt, caller);
+        }
+        result
+    }
+
+    /// `run_lean_command_impl` outside every other frame.
+    fn run_lean_command_framed<T>(
         &mut self,
         frame: impl FnOnce(&mut Rt<MetaHost<C>>) -> lean_rt::interp::R<Obj<lean_rt::views::FrameSpec>>,
         mut run: impl FnMut(&mut Rt<MetaHost<C>>, Obj<lean_rt::views::FrameSpec>) -> lean_rt::interp::R<Obj<lean_rt::view::IoResult<CommandOut>>>,
@@ -4051,7 +4070,7 @@ impl<C: Core> Meta<C> {
         }
         let spec = spec.into_obj();
         let quotation = super::hygiene::command_quotation(module_n);
-        rt.host.command = true;
+        let command = std::mem::replace(&mut rt.host.command, true);
         let queued = rt.elab().aux_decls.len();
         let commits_before = rt.elab().command_aux_commits.len();
         let parser_before = rt.elab().effects.parser.len();
@@ -4068,7 +4087,7 @@ impl<C: Core> Meta<C> {
         scope_frame.end_state();
         rt.host.exts.frames_epoch = frames0;
         rt.host.command_aux = aux;
-        rt.host.command = false;
+        rt.host.command = command;
         rt.elab().command_aux_commits.truncate(commits_before);
         let r = r.map_err(|t| trap_message(rt, t));
         if rt.elab().reset_generation == generation {
@@ -8300,6 +8319,30 @@ pub(super) enum CommandStep {
     Ran,
 }
 
+/// A term of a declaration that the kernel refuses unchecked, as it isn't closed.
+#[derive(Clone, Copy)]
+pub(super) struct OpenTerm {
+    /// Whether it has metavariables, and else free variables.
+    mvars: bool,
+    /// Whether it is the declaration's value, and else its type.
+    value: bool,
+}
+
+impl OpenTerm {
+    /// The kind of the kernel's exception: `declHasMVars` or `declHasFVars`.
+    fn kind(self) -> usize {
+        if self.mvars { 3 } else { 4 }
+    }
+}
+
+/// The term elaborators of a syntax kind that others than Lean declare (`Elab::added_term_elabs`).
+pub(super) struct AddedTermElabs {
+    /// Their functions and declarations, the latest first.
+    pub added: Vec<(u32, crate::name::Name)>,
+    /// The declaration of Lean's own first elaborator of the kind.
+    pub builtin: Option<crate::name::Name>,
+}
+
 impl<C: Core> Meta<C> {
     fn lean_meta_term_go(&mut self, kind: &str, stx: &Stx, expected: Option<crate::expr::Expr>, fs: &[u32]) -> R<crate::expr::Expr> {
         // Lean's `elabUsingElabFns`: elaborators that all decline.
@@ -8398,6 +8441,8 @@ pub(crate) struct PendingCommandLint {
     task_logs: Vec<super::TaskLog>,
     decl_kernel: rustc_hash::FxHashMap<Name, super::DeclKernelPos>,
     pub(crate) frame: LintFrame,
+    /// The task messages that [`Elab::pending_messages`] rendered.
+    rendered: Vec<std::rc::Rc<super::log::Message>>,
 }
 
 /// The native command inputs move into whichever runtime runs the linters.
@@ -8467,6 +8512,14 @@ impl EditorInput {
             self.info.replace_trees(trees);
             self.ready = None;
         }
+    }
+
+    /// The first messages, as many as `before` has of the command's own and of its report, become `now`.
+    pub(crate) fn replace_messages(&mut self, before: [usize; 2], now: [Vec<Obj>; 2]) {
+        let [own, report] = now;
+        self.messages.splice(..before[0], own);
+        self.report_messages.splice(..before[1], report);
+        self.ready = None;
     }
 
     pub(crate) fn push_messages(&mut self, msgs: impl IntoIterator<Item = Obj>) {
@@ -8840,6 +8893,7 @@ impl<C: Core> Elab<C> {
     /// what they declare and the records of what they add are the module's.
     pub(crate) fn lean_meta_derive(&mut self, class: crate::name::Name, types: &[crate::name::Name]) -> R<()> {
         let deriving_ref = self.deriving_ref.clone();
+        let before = self.aux_decls.len();
         let Some(mut meta) = Meta::enter(self) else { return err("deriving handlers without the meta layer") };
         let cls = syntax::lean_name_owned(&mut meta.rt.host, class);
         let ts: Vec<_> = types.iter().map(|&t| syntax::lean_name_owned(&mut meta.rt.host, t)).collect();
@@ -8861,6 +8915,7 @@ impl<C: Core> Elab<C> {
         match r {
             Ok(Some(recs)) => {
                 self.take_records(recs)?;
+                self.commit_aux_since(before)?;
                 if threw {
                     self.publish_command_entries();
                     self.retain_meta_traces()?;
@@ -8876,6 +8931,7 @@ impl<C: Core> Elab<C> {
     /// Lean's delta deriving of the classes `classes` (`derivingClass` syntax) for the definition `decl`, run on
     /// the meta layer: it is Lean's elaborator's.
     pub(crate) fn lean_meta_def_deriving(&mut self, decl: crate::name::Name, classes: &[crate::syntax::Syntax]) -> R<()> {
+        let before = self.aux_decls.len();
         let Some(mut meta) = Meta::enter(self) else { return err("delta deriving without the meta layer") };
         let n = syntax::lean_name_owned(&mut meta.rt.host, decl);
         let source = meta.rt.host.source.clone();
@@ -8895,6 +8951,7 @@ impl<C: Core> Elab<C> {
         match r {
             Ok(Some(recs)) => {
                 self.take_records(recs)?;
+                self.commit_aux_since(before)?;
                 if threw {
                     self.publish_command_entries();
                     self.retain_meta_traces()?;
@@ -9079,6 +9136,24 @@ impl<C: Core> Elab<C> {
         pending
     }
 
+    /// The messages of the command that `pending` has, its own and its tasks', before its kernel checks and linters add theirs.
+    pub(crate) fn pending_messages(&mut self, pending: &mut PendingCommandLint) -> R<[Vec<std::rc::Rc<super::log::Message>>; 2]> {
+        let hb = self.m.enter_realization_heartbeats();
+        let messages = self.messages_so_far(&pending.messages, &pending.task_logs);
+        self.m.leave_realization_heartbeats(hb);
+        let messages = messages?;
+        pending.rendered = messages[1].clone();
+        Ok(messages)
+    }
+
+    /// The lines of the errors among [`Self::pending_messages`].
+    pub(crate) fn pending_errors(&mut self, pending: &mut PendingCommandLint) -> R<Vec<String>> {
+        let failed = |log: &super::log::MessageLog| log.has_errors() || log.snapshot_tasks.as_ref().is_some_and(Self::finished_task_failed);
+        if !failed(&pending.messages) && !pending.task_logs.iter().any(|t| failed(&t.log)) { return Ok(Vec::new()); }
+        let messages = self.pending_messages(pending)?;
+        Ok(messages.iter().flatten().filter(|m| m.severity == super::log::Severity::Error && !m.silent).map(|m| m.shown_line()).collect())
+    }
+
     fn freeze_lint_inputs(&mut self, top_ref: &crate::syntax::Syntax, all: Vec<Name>, info: CommandInfo) -> R<PendingCommandLint> {
         self.freeze_diagnostics();
         let guard_kind = self.m.n("Lean.guardMsgsCmd");
@@ -9130,6 +9205,7 @@ impl<C: Core> Elab<C> {
                 all,
                 parser_view: self.parser_view.clone(),
             },
+            rendered: Vec::new(),
         };
         Ok(pending)
     }
@@ -9148,6 +9224,7 @@ impl<C: Core> Elab<C> {
                 top_ref, goals_accomplished, command_pos, command_scope, quot, suppress_elab_errors, output, refused_exponents,
                 linter_realized, branch_realized, command_aux_name_idx, all: _, parser_view,
             },
+            rendered,
         } = pending;
         let sync_msg_count = messages.iter().filter(|m| !m.reported).count();
         let hb = self.m.enter_realization_heartbeats();
@@ -9173,11 +9250,13 @@ impl<C: Core> Elab<C> {
                     elab.suppress_elab_errors = suppress_elab_errors;
                     elab.messages = messages;
                     elab.task_logs = task_logs;
+                    elab.rendered_early = rendered;
                     elab.decl_kernel = decl_kernel;
                     elab.set_command_output(output);
                     elab.linter_realized = linter_realized;
                     elab.branch_realized = branch_realized;
                     elab.command_aux_name_idx = command_aux_name_idx;
+                    elab.aux_name_idx = command_aux_name_idx;
                     elab.parser_view = parser_view;
                     elab.replace_ref(setup_ref);
                 },
@@ -10819,35 +10898,43 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    /// The first of a declaration's `terms`, its type and value, that has metavariables or free variables, and which of
-    /// them the kernel refuses it for (`declHasMVars`, 3, or `declHasFVars`, 4), as `check_no_metavar_no_fvar` finds them.
-    fn open_term(&self, terms: impl IntoIterator<Item = crate::expr::Expr>) -> Option<(usize, crate::expr::Expr)> {
-        let ex = &self.m.st_ref().ex;
-        terms.into_iter().find_map(|e| if ex.has_any_mvar(e) { Some((3, e)) } else { ex.has_fvar(e).then_some((4, e)) })
+    /// The first term of `c` the kernel refuses unchecked, its type and then its value.
+    pub(super) fn decl_open_term(&self, c: &crate::env::Const) -> Option<OpenTerm> {
+        let st = self.m.st_ref();
+        [Some(c.ty), c.eager_value()].into_iter().enumerate().find_map(|(i, e)| {
+            let e = e?;
+            let mvars = st.ex.has_any_mvar(e);
+            (mvars || st.has_fvar(e)).then_some(OpenTerm { mvars, value: i == 1 })
+        })
     }
 
-    pub(super) fn native_decl_term_refusal(&mut self, c: &crate::env::Const) -> R<Option<(String, env::State)>> {
-        let Some((kind, term)) = self.open_term(std::iter::once(c.ty).chain(c.eager_value())) else { return Ok(None) };
+    /// The text of the kernel's refusal of the declaration `name` for its term `open`, from its preliminary constant.
+    pub(super) fn open_term_refusal(&mut self, name: crate::name::Name, open: OpenTerm, preliminary: &env::State) -> R<String> {
         let mut meta = Meta::enter(self).ok_or_else(|| crate::meta::Ex::error("kernel refusal without the meta layer"))?;
         let rt = &mut meta.rt;
         let opts = options::caller(rt).map_err(crate::meta::Ex::trap)?;
-        let text = kernel_exception::decl_term_text(rt, kind, c.name, term, opts.borrow()).map_err(crate::meta::Ex::trap)?;
-        let info = env::preliminary_constant(rt, c).map_err(crate::meta::Ex::trap)?;
-        Ok(Some((text, info)))
+        // A `ConstantInfo` of a `ConstantVal`, which ends with the type, and the value.
+        let info = preliminary.ref_handle().field(0);
+        let term = if open.value { info.field(1) } else { info.field(0).field(2) };
+        let term = term.to_owned().downcast::<lean_rt::views::Expr>().map_err(|e| crate::meta::Ex::trap(Trap(e)))?;
+        kernel_exception::decl_term_text(rt, open.kind(), name, term, opts.borrow()).map_err(crate::meta::Ex::trap)
     }
 
-    /// Stock Lean's `declHasMVars` or `declHasFVars` kernel exception for a declaration `name` of `terms` that never gets to
-    /// the kernel.
-    pub(super) fn open_term_refusal(&mut self, name: crate::name::Name, terms: &[crate::expr::Expr]) -> R<Option<crate::meta::Ex>> {
-        let Some((kind, term)) = self.open_term(terms.iter().copied()) else { return Ok(None) };
+    /// Reject a declaration carrying metavariables or free variables before sending it to the kernel,
+    /// matching stock Lean's `declHasMVars` / `declHasFVars` kernel exceptions.
+    pub(super) fn native_decl_open_refusal(&mut self, c: &crate::env::Const) -> R<Option<crate::meta::Ex>> {
+        let Some(open) = self.decl_open_term(c) else { return Ok(None) };
         if let Some(mut meta) = Meta::enter(self) {
             let rt = &mut meta.rt;
             let opts = options::caller(rt).map_err(crate::meta::Ex::trap)?;
-            let text = kernel_exception::decl_term_text(rt, kind, name, term, opts.borrow()).map_err(crate::meta::Ex::trap)?;
+            let term = if open.value { c.eager_value().expect("an open value") } else { c.ty };
+            let term = handles::term(&mut rt.host, term);
+            let text = kernel_exception::decl_term_text(rt, open.kind(), c.name, term, opts.borrow()).map_err(crate::meta::Ex::trap)?;
             return Ok(Some(crate::meta::Ex::error(format!("(kernel) {text}"))));
         }
-        let has = if kind == 3 { "metavariables" } else { "free variables" };
-        Ok(Some(crate::meta::Ex::error(format!("(kernel) declaration has {has} '{}'", self.m.st_ref().names.display(name)))))
+        let name = self.m.st_ref().names.display(c.name);
+        let variables = if open.mvars { "metavariables" } else { "free variables" };
+        Ok(Some(crate::meta::Ex::error(format!("(kernel) declaration has {variables} '{name}'"))))
     }
 
     pub(super) fn preliminary_decl_info(&mut self, c: &crate::env::Const) -> R<env::State> {
@@ -11952,10 +12039,10 @@ impl<C: Core> Elab<C> {
         out
     }
 
-    /// Lean's `elabUsingElabFns` before the builtin elaborator (the native one standing in for it): the term
-    /// elaborators of `stx`'s kind that a dependency outside Lean's core or a module of the build declares, the latest
-    /// first; `None` when there are none or they all reject the syntax.
-    pub(super) fn lean_meta_term_first(&mut self, stx: &Stx, expected: Option<crate::expr::Expr>) -> Option<R<crate::expr::Expr>> {
+    /// The term elaborators of `stx`'s kind that Lean's `elabUsingElabFns` tries before the builtin one (the native one
+    /// standing in for it), those of a dependency outside Lean's core or of a module of the build, the latest first.
+    /// `None` when there are none.
+    pub(super) fn added_term_elabs(&mut self, stx: &Stx) -> R<Option<AddedTermElabs>> {
         if !TERM_ELAB_KINDS_READY.get() && Meta::<C>::loaded() {
             if let Some(mut meta) = Meta::enter(self) {
                 ensure_term_elab_kinds(&mut meta.rt);
@@ -11973,21 +12060,32 @@ impl<C: Core> Elab<C> {
             }
         };
         if !has {
-            return None;
+            return Ok(None);
         }
-        let kind = self.m.st_ref().names.display(k);
-        let mut meta = Meta::enter(self)?;
+        let Some(mut meta) = Meta::enter(self) else { return Ok(None) };
         let key = NameRef(syntax::lean_name_ref(&mut meta.rt.host, k));
         let fs = meta.imported(Table::Terms, key);
-        let out = if fs.is_empty() {
-            None
-        } else if let Some(e) = &meta.rt.host.exts.module_error {
-            Some(err(e.clone()))
-        } else {
-            meta.lean_meta_term_run(&kind, stx, expected, &fs)
-        };
+        if fs.is_empty() {
+            return Ok(None);
+        }
+        if let Some(e) = &meta.rt.host.exts.module_error {
+            return err(e.clone());
+        }
+        let table = take_keyed_table(&mut meta.rt, Table::Terms);
+        let builtin = meta.applicable(Table::Terms, &table, key).into_iter().find(|f| meta.is_core(&table, key, *f));
+        put_keyed_table(&mut meta.rt, Table::Terms, table);
+        let added = fs.into_iter().map(|f| (f, meta.decl_name(f))).collect();
+        Ok(Some(AddedTermElabs { added, builtin: builtin.map(|f| meta.decl_name(f)) }))
+    }
+
+    /// The term elaborator `f` (`added_term_elabs`) on `stx`; an unsupported syntax exception when it declines.
+    pub(super) fn lean_meta_term_with(&mut self, stx: &Stx, expected: Option<crate::expr::Expr>, f: u32) -> R<crate::expr::Expr> {
+        let k = self.syntax_kind(stx);
+        let kind = self.m.st_ref().names.display(k);
+        let mut meta = Meta::enter(self).expect("the loaded meta layer");
+        let r = meta.lean_meta_term_run(&kind, stx, expected, &[f]);
         drop(meta);
-        out
+        r.unwrap_or_else(|| Err(crate::meta::Ex::unsupported_syntax()))
     }
 
     pub(super) fn lean_meta_tactic(&mut self, stx: &Stx, goals: &mut Goals) -> Option<R<()>> {

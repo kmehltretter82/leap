@@ -290,27 +290,39 @@ impl Notices {
 }
 
 /// What the terminal is told of the checks of a build while it runs.
-pub(crate) struct Told { dir: PathBuf, notices: Notices, notes: usize, at: Instant }
+pub(crate) struct Told { dir: PathBuf, notices: Notices, errors: crate::build::early_errors::Seen, notes: usize, at: Instant }
 
 impl Told {
     /// Of the build with the output directory `out`.
-    pub(crate) fn of(out: &Path) -> Self { Self { dir: beside(out), notices: Notices::default(), notes: 0, at: Instant::now() } }
+    pub(crate) fn of(out: &Path) -> Self { Self { dir: beside(out), notices: Notices::default(), errors: Default::default(), notes: 0, at: Instant::now() } }
 
-    /// What is new, looked for once a second: which modules start again, and what has been checked for long.
-    pub(crate) fn news(&mut self) -> Vec<String> {
-        if self.at.elapsed() < TICK { return Vec::new(); }
+    /// What is new, looked for once a second: the errors of modules that go on, and beside them which modules start again
+    /// and what has been checked for long.
+    pub(crate) fn news(&mut self) -> (Vec<String>, Vec<String>) {
+        if self.at.elapsed() < TICK { return Default::default(); }
         self.at = Instant::now();
         let mut news = self.rest();
         news.extend(self.notices.now(&self.dir));
-        news
+        (self.errors.late(&self.dir, self.at), news)
     }
+
+    /// What isn't finished now, for a build that is about to be stopped.
+    pub(crate) fn unfinished(&self) -> Unfinished { Unfinished { errors: self.errors.unfinished(&self.dir), checks: unfinished(&self.dir) } }
 
     /// Which modules started again since, for a build that ended.
     pub(crate) fn rest(&mut self) -> Vec<String> { notes(&self.dir, &mut self.notes) }
 }
 
-/// Every check that has a record in `dir`, for the log of a build that is interrupted.
-pub(crate) fn unfinished(dir: &Path) -> Vec<String> {
+/// What a build that is interrupted leaves unfinished.
+pub(crate) struct Unfinished {
+    /// The errors of its modules, each with whether the terminal was told of it.
+    pub(crate) errors: Vec<(String, bool)>,
+    /// What the kernel was checking for long.
+    pub(crate) checks: Vec<String>,
+}
+
+/// Every check that has a record in `dir`.
+fn unfinished(dir: &Path) -> Vec<String> {
     records(dir).into_iter().filter(|(_, _, record)| record.panic.is_none())
         .map(|(_, _, record)| format!("{}: the kernel was checking {}", record.module, record.shown())).collect()
 }
@@ -439,7 +451,7 @@ mod tests {
     fn a_note_written_as_the_build_ends_is_told() {
         let out = checks("notes", Instant::now(), &[]).dir.unwrap();
         let mut told = Told::of(&out);
-        assert!(told.news().is_empty());
+        assert_eq!(told.news(), Default::default());
         // Between two looks, the last thing the build does.
         assert!(std::process::Command::new("sh").args(["-c", r#"mkdir "$0"; echo '"M: again"' > "$0/notes.jsonl""#]).arg(beside(&out)).status().unwrap().success());
         assert_eq!(told.rest(), ["M: again"]);
