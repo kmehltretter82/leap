@@ -8,7 +8,7 @@ case $1 in
   --ready)
     [ ! -e "$home/broken" ] || { echo "no GPU found" >&2; exit 1; }
     head -c 400 "$home/Mathlib.vlean" | sed -n '1s/.*"after":"\([0-9a-f]*\)".*/{"library":"\1","device":"stand-in"}/p'; exit ;;
-  --stop) kill -- "-$(cat "$2/session")"; exit ;;
+  --stop) if session=$(cat "$2/session") && kill -- "-$session"; then while kill -0 -- "-$session"; do sleep 0.1; done; fi 2> /dev/null; exit 0 ;;
 esac
 args=("$@")
 while [ $# -gt 0 ]; do

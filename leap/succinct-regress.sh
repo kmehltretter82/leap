@@ -177,9 +177,10 @@ echo "private theorems of one name: told apart"
 
 # Nothing is written that leap's kernel does not take, nor over a file that somebody else has written meanwhile.
 printf 'theorem double_even : True := trivial\n' > Demo/Stale.lean
+before=$(ls .lake/succinct/proofs)
 WRONG=stale refused prover prove --theorem double_even -o proofs/stale.vclaim
 grep -q "leap's kernel does not take" "$out/refused.json" || { cat "$out/refused.json" >&2; fail "a claim of another statement"; }
-[ ! -e proofs/stale.vclaim ] || fail "a claim of another statement was written"
+[ ! -e proofs/stale.vclaim ] && [ "$(ls .lake/succinct/proofs)" = "$before" ] || fail "a claim of another statement was kept"
 WRONG=meddle refused output prove --theorem em_used -o proofs/meddle.vclaim
 [ "$(cat proofs/meddle.vclaim)" = other ] || fail "a file of somebody else was replaced"
 

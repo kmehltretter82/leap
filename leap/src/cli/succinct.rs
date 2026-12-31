@@ -450,11 +450,11 @@ fn prove(ws: &Workspace, args: &Arguments, opts: &CliOptions) -> Result<Report, 
     } else {
         eprintln!("{} {}", to_prove(&theorems), plan.counts.text());
         if plan.counts.new > 0 { eprintln!("This can take a while. If it is interrupted, the same command goes on from there."); }
-        let publication = job.prove(&plan, &shown, args.machine.as_ref())?;
-        let claim = state.open(&tools, Some(&publication), &found.names, &addresses)?;
-        job.check(ws, &selection.modules(), &claim)?;
-        for file in &selection.files { file.is_unchanged()?; }
+        let proof = job.prove(&plan, &shown, args.machine.as_ref())?;
+        let claim = job.claim(ws, &selection.modules(), &proof, &found.names, &addresses)?;
         // The proofs are finished, whatever becomes of the claim's file.
+        let publication = job.keep(proof)?;
+        for file in &selection.files { file.is_unchanged()?; }
         state.record(&publication, &selection, &picked, &found, &addresses)?;
         publish(ws, &args.output, old.as_ref(), &claim)?;
         job.finish()?;
@@ -549,7 +549,7 @@ fn open(ws: &Workspace, args: &Arguments) -> Result<Report, Refusal> {
             leap succinct prove {} -o {}", missing.join(", "), selectors.join(" "), args.output.shown), names: missing });
     }
     loses_nothing(&args.output, old.as_ref(), &names)?;
-    let claim = state.open(&tools, None, &names, &addresses)?;
+    let claim = state.open(&tools, &names, &addresses)?;
     publish(ws, &args.output, old.as_ref(), &claim)?;
     notes.push("The proof is verified. `leap build` compares the statements with the sources.".into());
     Ok(Report { files: Vec::new(), theorems: Vec::new(), unused: Vec::new(), counts: None, written: Some(written(&claim, old.is_none())),

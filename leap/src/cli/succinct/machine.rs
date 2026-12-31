@@ -1,17 +1,18 @@
 //! The machine of `--gpu HOST`, where vlean proves on a GPU. Only the proving step runs there: leap uploads what it needs, starts
 //! vlean's command and fetches the extension. vlean's setup script puts the command, [`PROVE`], and the library there.
 //!
-//! What a job needs is in a folder of its own on the machine, by the name of its folder here. A file is there under its name once
-//! it is whole: before that it has the ending `.part`, and an upload goes on at its end. So does the download. vlean's command does
-//! not end with the connection, and started again it goes on, or waits for the first one. So a run that lost its connection goes on
-//! when the same command is given again.
+//! What a job needs is in a folder of its own on the machine, by a name that no other job has, on any computer: [`HERE`] has it.
+//! A file is there under its name once it is whole: before that it has the ending `.part`, and an upload goes on at its end. So does
+//! the download. vlean's command does not end with the connection, and started again it goes on, or waits for the first one. So a
+//! run that lost its connection goes on when the same command is given again. The folder there goes once the proof is here.
 //!
 //! Nothing that comes back is trusted. The extension is put together with the proof it goes on from, a claim is opened from that,
 //! and leap's verifier and kernel check the claim, as for a proof made here.
 use super::prover::{failure, watch};
-use super::{Refusal, at, format_bytes, refuse};
+use super::{Refusal, at, format_bytes, refuse, write_atomic};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::io::{BufRead, Read, Seek, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -22,8 +23,12 @@ const PROVE: &str = "vlean-gpu/prove";
 const LIBRARY: &str = "vlean-gpu/Mathlib.vlean";
 /// Where leap has the folders of its jobs there.
 const JOBS: &str = "vlean-gpu/jobs";
+/// In the folder of a job here: the names of its folders on machines, by the host.
+const HERE: &str = "gpu.json";
 /// The exit status of ssh when it has no connection, or lost it.
 const NO_CONNECTION: i32 = 255;
+/// That of leap's question whether the machine is ready, when it has vlean's repository without the command.
+const HALF_SET_UP: i32 = 120;
 
 pub(super) struct Machine { host: String }
 
@@ -45,6 +50,31 @@ fn sum(path: &Path) -> Result<String, Refusal> {
     let mut hasher = Sha256::new();
     std::fs::File::open(path).and_then(|mut f| std::io::copy(&mut f, &mut hasher)).map_err(at(path))?;
     Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The names of the folders that the job in `dir` has on machines, by the host.
+fn folders(dir: &Path) -> Result<BTreeMap<String, String>, Refusal> {
+    let path = dir.join(HERE);
+    let text = match std::fs::read_to_string(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        text => text.map_err(at(&path))?,
+    };
+    // Folders are deleted by these names.
+    let is_name = |name: &String| !name.is_empty() && name.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+    serde_json::from_str(&text).ok().filter(|all: &BTreeMap<String, String>| all.values().all(is_name))
+        .ok_or_else(|| Refusal { code: "state", message: format!("{} is damaged. Delete {}, and the work starts again.", path.display(), dir.display()), names: Vec::new() })
+}
+
+fn write_folders(dir: &Path, all: &BTreeMap<String, String>) -> Result<(), Refusal> {
+    let path = dir.join(HERE);
+    write_atomic(&path, serde_json::to_string(all).expect("names as JSON").as_bytes()).map_err(at(&path))
+}
+
+/// Tell of the folders that the job in `dir`, which goes, still has on machines. Those are not asked.
+pub(super) fn tell_of_folders(dir: &Path) {
+    for (host, name) in folders(dir).unwrap_or_default() {
+        eprintln!("{host} still has work that nobody needs any more. To delete it: ssh {host} '{PROVE} --stop {JOBS}/{name}/work; rm -r {JOBS}/{name}'");
+    }
 }
 
 /// The last lines of what a command said.
@@ -108,16 +138,19 @@ impl Machine {
 
     /// Whether vlean can prove there what goes on from the library with the root `library`.
     pub fn ready(&self, library: &str) -> Result<Ready, Refusal> {
-        let done = self.run("asking the machine", &format!("exec {PROVE} --ready"), Stdio::null(), None, None)?;
+        let done = self.run("asking the machine", &format!("[ -e {PROVE} ] || [ ! -d vlean ] || exit {HALF_SET_UP}; exec {PROVE} --ready"), Stdio::null(), None, None)?;
         let host = &self.host;
+        let again = format!("ssh {host} 'cd vlean && git pull && scripts/gpu/setup.sh'");
         match done.status {
             0 => {}
             NO_CONNECTION => return problem(format!("{host} cannot be reached. `ssh {host} true` has to work without a question. ssh says:\n{}", end_of(&done.stderr))),
-            126 | 127 => return problem(format!("{host} is not set up: `{PROVE}` cannot run there. This sets it up, on Ubuntu 24.04 or newer with an NVIDIA GPU:\n  \
+            126 | 127 => return problem(format!("{host} is not set up: `{PROVE}` cannot run there. This sets it up, on Ubuntu 24.04 or newer on x86-64, \
+                with an NVIDIA GPU and its driver of version 580 or newer:\n  \
                 ssh {host} 'git clone https://github.com/zksecurity/vlean && vlean/scripts/gpu/setup.sh'")),
+            HALF_SET_UP => return problem(format!("{host} is not set up: it has vlean, but `{PROVE}` is not there yet. This goes on with the setup, and says what is missing:\n  {again}")),
             _ => return problem(format!("{host} is not ready:\n{}", end_of(&done.stderr))),
         }
-        let update = format!("This brings it up to date:\n  ssh {host} 'cd vlean && git pull && scripts/gpu/setup.sh'");
+        let update = format!("This brings it up to date:\n  {again}");
         let Ok(ready) = serde_json::from_str::<Ready>(&done.stdout) else {
             return problem(format!("`{PROVE} --ready` on {host} says something that this leap does not understand. {update}"));
         };
@@ -128,15 +161,20 @@ impl Machine {
     }
 
     /// Prove on the machine what `export` has on top of `from`, or of the library, over the project's proofs `bases`, and put the
-    /// extension at `to`. The work is in `dir` here, by whose name it goes there.
+    /// extension at `to`. The work is in `dir` here.
     pub fn prove(&self, dir: &Path, export: &Path, from: Option<&Path>, bases: &[&Path], to: &Path) -> Result<(), Refusal> {
-        let there = Self::folder(dir);
+        let there = self.folder(dir)?;
+        let (work, extension) = (format!("{there}/work"), format!("{there}/new.vlean"));
         let files: Vec<(&str, &Path)> = [("export", export)].into_iter().chain(from.map(|f| ("from", f))).chain(bases.iter().map(|&b| ("base", b))).collect();
         let sums = files.iter().map(|(_, file)| sum(file)).collect::<Result<Vec<_>, _>>()?;
         let names: Vec<String> = files.iter().zip(&sums).map(|((kind, _), sum)| format!("{there}/{kind}-{}", &sum[..16])).collect();
         let mut left = Vec::new();
         for (((_, file), name), sum) in files.iter().zip(&names).zip(&sums) {
-            let has = self.must("looking for files", &format!("mkdir -p {there} && if [ -f {name} ]; then echo whole; elif [ -f {name}.part ]; then wc -c < {name}.part; else echo 0; fi"), Stdio::null(), None)?;
+            // A file that has been damaged since goes, with what has been made of it.
+            let has = self.must("looking for files", &format!("mkdir -p {there} && if [ -f {name} ]; then \
+                if [ \"$(sha256sum < {name})\" = \"{sum}  -\" ]; then echo whole; else \
+                [ ! -d {work} ] || {PROVE} --stop {work} >&2; rm -rf {work} {extension} {name} && echo 0; fi; \
+                elif [ -f {name}.part ]; then wc -c < {name}.part; else echo 0; fi"), Stdio::null(), None)?;
             if has.trim() == "whole" { continue; }
             let size = file.metadata().map_err(at(file))?.len();
             // More than the file has is of no use.
@@ -156,7 +194,6 @@ impl Machine {
         let export = names.next().expect("the export's name");
         let from = from.and_then(|_| names.next()).unwrap_or_else(|| LIBRARY.into());
         let bases: String = names.map(|b| format!(" --base {b}")).collect();
-        let (work, extension) = (format!("{there}/work"), format!("{there}/new.vlean"));
         eprintln!("Proving on {}, which goes on if this command ends. The same command then takes the result. To stop it: ssh {} {PROVE} --stop {work}", self.host, self.host);
         let log = dir.join("gpu.log");
         let done = self.run("proving", &format!("exec {PROVE} {export} --initial {from}{bases} --work-dir {work} -o {extension}"), Stdio::null(), None, Some(&log))?;
@@ -191,20 +228,27 @@ impl Machine {
         std::fs::rename(&part, to).map_err(at(to))
     }
 
-    /// Where the machine has the work of the job in `dir`.
-    fn folder(dir: &Path) -> String { format!("{JOBS}/{}", dir.file_name().expect("a job's folder").to_string_lossy()) }
-
-    /// How to have the job in `dir` proved again, whose proof is at `extension`.
-    pub fn again(&self, dir: &Path, extension: &Path) -> String {
-        format!("To have it proved again, delete {} and run `ssh {} rm -r {}`.", extension.display(), self.host, Self::folder(dir))
+    /// Where the machine has the work of the job in `dir`. A new name is kept here before the machine hears of it.
+    fn folder(&self, dir: &Path) -> Result<String, Refusal> {
+        let mut all = folders(dir)?;
+        if !all.contains_key(&self.host) {
+            let mut random = [0; 8];
+            let source = Path::new("/dev/urandom");
+            std::fs::File::open(source).and_then(|mut f| f.read_exact(&mut random)).map_err(at(source))?;
+            let name = format!("{}-{:016x}", dir.file_name().expect("a job's folder").to_string_lossy(), u64::from_le_bytes(random));
+            all.insert(self.host.clone(), name);
+            write_folders(dir, &all)?;
+        }
+        Ok(format!("{JOBS}/{}", all[&self.host]))
     }
 
-    /// Drop the work of the job in `dir` on the machine, whose proof is here.
-    pub fn forget(&self, dir: &Path) {
-        let there = Self::folder(dir);
-        if let Err(e) = self.must("cleaning up", &format!("rm -rf {there}"), Stdio::null(), None) {
-            eprintln!("warning: {} still has {there}, which nobody needs any more: {}", self.host, e.message);
-        }
+    /// Drop the work of the job in `dir` on this machine, if it has any. The proof is here. Without a connection the name stays
+    /// here, for [`tell_of_folders`].
+    pub fn forget(&self, dir: &Path) -> Result<(), Refusal> {
+        let mut all = folders(dir)?;
+        let Some(name) = all.remove(&self.host) else { return Ok(()) };
+        if self.must("cleaning up", &format!("rm -rf {JOBS}/{name}"), Stdio::null(), None).is_ok() { write_folders(dir, &all)?; }
+        Ok(())
     }
 }
 
@@ -222,5 +266,21 @@ mod tests {
     fn the_end_of_what_a_command_said() {
         assert_eq!(end_of("1\n2\n\n3\n4\n5\n6\n7\n\n"), "2\n3\n4\n5\n6\n7");
         assert_eq!(end_of("why\n"), "why");
+    }
+
+    #[test]
+    fn a_job_has_a_name_of_its_own_on_each_machine() {
+        let dir = std::env::temp_dir().join(format!("leap-succinct-machine-{}/0123456789ab-0123456789ab", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (Machine::new("a").unwrap(), Machine::new("b").unwrap());
+        let (on_a, on_b) = (a.folder(&dir).unwrap(), b.folder(&dir).unwrap());
+        assert_ne!(on_a, on_b);
+        assert_eq!((a.folder(&dir).unwrap(), b.folder(&dir).unwrap()), (on_a, on_b));
+        // What could delete something else is no name.
+        for name in ["", "..", "x y", "a/b"] {
+            write_folders(&dir, &[("a".to_owned(), name.to_owned())].into()).unwrap();
+            assert_eq!(a.folder(&dir).unwrap_err().code, "state", "{name:?}");
+        }
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 }
