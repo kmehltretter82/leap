@@ -123,8 +123,21 @@ const LAYERS: &str = "layers";
 
 impl Layers {
     pub fn read(dir: &Path) -> Option<Layers> {
-        let text = std::fs::read_to_string(dir.join(LAYERS)).ok()?;
-        Some(Self::parse(&text).unwrap_or_else(|| panic!("{}: no `toolchain` and `base` counts", dir.join(LAYERS).display())))
+        Self::try_read(dir).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Fallible counterpart of [`Layers::read`]: returns `Ok(None)` when `layers` is absent,
+    /// and `Err` when `layers` is present but unreadable or malformed.
+    pub fn try_read(dir: &Path) -> Result<Option<Layers>, String> {
+        let path = dir.join(LAYERS);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        Self::parse(&text)
+            .map(Some)
+            .ok_or_else(|| format!("{}: no `toolchain` and `base` counts", path.display()))
     }
 
     /// Those of the set `dir`, which another process may be writing or removing: none unless their file is there and whole.
@@ -641,7 +654,11 @@ impl SetText {
         if fmt.trim() != ours {
             return Err(format!("{}: a dependency set of another artifact format than this binary's", dir.display()));
         }
-        Ok(Self { manifest: read("modules.txt")?, layers: Layers::read(dir), lossy: std::fs::read_to_string(dir.join(LOSSY_MODULES)).ok() })
+        Ok(Self {
+            manifest: read("modules.txt")?,
+            layers: Layers::try_read(dir)?,
+            lossy: std::fs::read_to_string(dir.join(LOSSY_MODULES)).ok(),
+        })
     }
 
     fn hash(&self) -> Hash {
@@ -897,14 +914,14 @@ impl DependencySet {
         Self::load_with_text(dir).0
     }
 
-    /// Whether `dir` is a complete dependency set whose `format` matches this binary's toolchain
-    /// and every artifact listed in `modules.txt` exists in `dir/artifacts/`.
+    /// Whether `dir` is a complete dependency set whose `format` matches this binary's toolchain,
+    /// whose optional `layers` file is well-formed if present, and where every artifact listed in
+    /// `modules.txt` exists in `dir/artifacts/`.
     pub(crate) fn has_all_artifacts(dir: &Path) -> bool {
         if !Self::is_complete(dir) {
             return false;
         }
-        let Ok(fmt) = std::fs::read_to_string(dir.join("format")) else { return false };
-        if fmt.trim() != crate::artifact::hex(&crate::artifact::toolchain()) {
+        if Layers::try_read(dir).is_err() {
             return false;
         }
         let Ok(manifest) = std::fs::read_to_string(dir.join("modules.txt")) else { return false };
@@ -1253,6 +1270,129 @@ impl DependencySet {
         Self::write_from_stores_with_lossy(dir, base, stores, modules, &[], head, layers)
     }
 
+    /// Publish a verified dependency set at `dir` atomically, or repair an existing incomplete
+    /// `dir` without ever retiring another process's freshly published or reader-leased set.
+    ///
+    /// - Cold path (`dir` absent): stages into a sibling directory and tries a single atomic
+    ///   rename; if a concurrent writer published a complete set first, its directory is kept.
+    /// - Existing incomplete `dir`: acquires `lock_update(dir, true)`, rechecks
+    ///   [`Self::has_all_artifacts`], repairs missing artifact links in place when metadata is
+    ///   intact (preserving active reader leases), and only retires/rewrites corrupt metadata when
+    ///   [`try_lock_set_exclusive`] proves no reader holds a lease.
+    pub(crate) fn publish_or_repair_from_stores(
+        dir: &Path,
+        base: &DependencySet,
+        stores: &[&Path],
+        modules: &[(String, Hash)],
+        head: &Path,
+        layers: Option<Layers>,
+    ) -> Result<(), String> {
+        if Self::has_all_artifacts(dir) {
+            return Ok(());
+        }
+        // Cold path: try atomic publish without ever retiring a concurrent writer's complete dir.
+        if !dir.exists() {
+            return Self::publish_staged_cold(dir, base, stores, modules, head, layers);
+        }
+        Self::repair_existing_from_stores(dir, base, stores, modules, head, layers)
+    }
+
+    pub(crate) fn publish_staged_cold(
+        dir: &Path,
+        base: &DependencySet,
+        stores: &[&Path],
+        modules: &[(String, Hash)],
+        head: &Path,
+        layers: Option<Layers>,
+    ) -> Result<(), String> {
+        let staged = Self::stage_from(dir, base, &Artifacts::Stores(stores), modules, &[], head, layers)?;
+        if let Some(parent) = dir.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        match std::fs::rename(staged.path(), dir) {
+            Ok(()) => Ok(()),
+            Err(first_err) => {
+                drop(staged);
+                if Self::has_all_artifacts(dir) {
+                    return Ok(());
+                }
+                if !dir.exists() {
+                    return Err(format!("{}: {first_err}", dir.display()));
+                }
+                Self::repair_existing_from_stores(dir, base, stores, modules, head, layers)
+            }
+        }
+    }
+
+    fn repair_existing_from_stores(
+        dir: &Path,
+        base: &DependencySet,
+        stores: &[&Path],
+        modules: &[(String, Hash)],
+        head: &Path,
+        layers: Option<Layers>,
+    ) -> Result<(), String> {
+        let Some(update_guard) = lock_update(dir, true) else {
+            if !dir.exists() {
+                let staged = Self::stage_from(dir, base, &Artifacts::Stores(stores), modules, &[], head, layers)?;
+                return match std::fs::rename(staged.path(), dir) {
+                    Ok(()) => Ok(()),
+                    Err(e) => {
+                        drop(staged);
+                        if Self::has_all_artifacts(dir) { Ok(()) } else { Err(format!("{}: {e}", dir.display())) }
+                    }
+                };
+            }
+            return Err(format!("{}: cannot lock incomplete cached set for repair", dir.display()));
+        };
+        if Self::has_all_artifacts(dir) {
+            return Ok(());
+        }
+        let metadata_ok = Self::is_complete(dir)
+            && Layers::try_read(dir).is_ok()
+            && std::fs::read_to_string(dir.join("modules.txt")).is_ok();
+        if metadata_ok {
+            let artifacts = dir.join("artifacts");
+            let mut seen = rustc_hash::FxHashSet::default();
+            let missing_links: Vec<(PathBuf, PathBuf)> = base
+                .modules
+                .iter()
+                .map(|a| (a.path.clone(), a.hash))
+                .chain(modules.iter().map(|(_, h)| (resolve_artifact_path(stores, h), *h)))
+                .filter(|(_, h)| seen.insert(*h))
+                .filter_map(|(from, h)| {
+                    let dst = crate::artifact::path(&artifacts, &h);
+                    (!dst.is_file()).then_some((from, dst))
+                })
+                .collect();
+            if !missing_links.is_empty() {
+                link_artifacts(&missing_links)?;
+            }
+            if Self::has_all_artifacts(dir) {
+                return Ok(());
+            }
+        }
+        let Some(readers_guard) = try_lock_set_exclusive(dir) else {
+            return Err(format!(
+                "{}: incomplete cached set is in use by another reader; retry",
+                dir.display(),
+            ));
+        };
+        // Stage the replacement before retiring the broken directory so a staging failure never
+        // leaves the directory absent.
+        let staged = Self::stage_from(dir, base, &Artifacts::Stores(stores), modules, &[], head, layers)?;
+        retire_dir(dir);
+        drop(readers_guard);
+        drop(update_guard);
+        match std::fs::rename(staged.path(), dir) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                drop(staged);
+                if Self::has_all_artifacts(dir) { Ok(()) } else { Err(format!("{}: {e}", dir.display())) }
+            }
+        }
+    }
+
     pub(crate) fn write_from_stores_with_lossy(
         dir: &Path,
         base: &DependencySet,
@@ -1296,6 +1436,19 @@ impl DependencySet {
         head: &Path,
         layers: Option<Layers>,
     ) -> Result<(), String> {
+        let cleanup = Self::stage_from(dir, base, from, modules, extra_lossy, head, layers)?;
+        publish_complete_dir(cleanup.path(), dir, Self::is_complete).map_err(|e| format!("{}: {e}", dir.display()))
+    }
+
+    fn stage_from(
+        dir: &Path,
+        base: &DependencySet,
+        from: &Artifacts,
+        modules: &[(String, Hash)],
+        extra_lossy: &[String],
+        head: &Path,
+        layers: Option<Layers>,
+    ) -> Result<crate::cli::TempPath, String> {
         // Written in a unique sibling staging directory and renamed into place, so a set exists only complete.
         let cleanup = stage_set(dir, head)?;
         let staging = cleanup.path();
@@ -1342,7 +1495,11 @@ impl DependencySet {
                 modules.iter().map(|(_, hash)| theirs[hash])
                     .map(|m| SetIndexEntry { hash: m.hash, header: m.header.clone(), directory: m.directory.clone(), cold_exts: m.cold_exts.clone() }).collect()
             }
-            Artifacts::Stores(_) => super::par::map(modules, |(module, hash)| SetIndexEntry::read(&staging, &artifacts, module, hash)),
+            Artifacts::Stores(_) => super::par::map(modules, |(module, hash)| {
+                SetIndexEntry::try_read(&staging, &artifacts, module, hash)
+            })
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?,
         };
         let stand_in_text = format_stand_in_modules(
             &manifest_hash,
@@ -1357,7 +1514,7 @@ impl DependencySet {
             let index = encode_set_index(&crate::artifact::toolchain(), &manifest_hash, &IndexBase::default(), &rows);
             let _ = crate::cli::write_atomic(&staging.join(SET_INDEX), &index);
         }
-        publish_complete_dir(staging, dir, Self::is_complete).map_err(|e| format!("{}: {e}", dir.display()))
+        Ok(cleanup)
     }
 
     /// Make the dependency set `dir` the one [`DependencySet::write`] would write, from the set already there: the

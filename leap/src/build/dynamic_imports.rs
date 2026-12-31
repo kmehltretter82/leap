@@ -244,9 +244,6 @@ pub(crate) fn persist_verified_set(
     }
 
     if !DependencySet::has_all_artifacts(&set_dir) {
-        if set_dir.exists() {
-            crate::build::deps::retire_dir(&set_dir);
-        }
         if let Some(parent) = set_dir.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
@@ -255,7 +252,7 @@ pub(crate) fn persist_verified_set(
         if let Some(ro) = readonly_store.as_deref() {
             stores.push(ro);
         }
-        DependencySet::write_from_stores(
+        DependencySet::publish_or_repair_from_stores(
             &set_dir,
             toolchain,
             &stores,
@@ -1020,5 +1017,92 @@ mod tests {
         assert!(!DependencySet::has_all_artifacts(&set_dir));
         let err = DependencySet::try_load(&set_dir).err().expect("missing artifact must return Err, not panic");
         assert!(err.contains("Fake.Mod"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn try_load_rejects_malformed_layers_without_panicking() {
+        let dir = crate::cli::TempDir::new("leap-dyn-bad-layers");
+        let set_dir = dir.path().join("set");
+        std::fs::create_dir_all(set_dir.join("artifacts")).unwrap();
+        std::fs::write(set_dir.join("format"), format!("{}\n", hex(&crate::artifact::toolchain()))).unwrap();
+        std::fs::write(set_dir.join("head.jsonl"), b"").unwrap();
+        std::fs::write(set_dir.join(crate::build::deps::BUILTIN_PARSER), b"").unwrap();
+        std::fs::write(set_dir.join("modules.txt"), b"").unwrap();
+        // Legitimate absence of `layers` succeeds.
+        assert!(DependencySet::has_all_artifacts(&set_dir));
+        assert!(DependencySet::try_load(&set_dir).is_ok());
+        // Present but malformed `layers` is rejected without panicking.
+        std::fs::write(set_dir.join("layers"), "toolchain 0\nbase ").unwrap();
+        assert!(!DependencySet::has_all_artifacts(&set_dir));
+        let err = DependencySet::try_load(&set_dir).err().expect("malformed layers must return Err");
+        assert!(err.contains("layers"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn publish_or_repair_preserves_concurrent_leased_set_and_repairs_in_place() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = crate::cli::TempDir::new("leap-dyn-concurrent-publish");
+        let tc_dir = dir.path().join("tc");
+        std::fs::create_dir_all(tc_dir.join("artifacts")).unwrap();
+        std::fs::write(tc_dir.join("format"), format!("{}\n", hex(&crate::artifact::toolchain()))).unwrap();
+        std::fs::write(tc_dir.join("head.jsonl"), b"").unwrap();
+        std::fs::write(tc_dir.join(crate::build::deps::BUILTIN_PARSER), b"").unwrap();
+        std::fs::write(tc_dir.join("modules.txt"), b"").unwrap();
+        let tc = DependencySet::try_load(&tc_dir).unwrap();
+
+        let store = dir.path().join("store");
+        std::fs::create_dir_all(&store).unwrap();
+        let header = crate::artifact::Header {
+            module: "ModA".into(),
+            origin: crate::artifact::Origin::Built,
+            base: [0; 32],
+            direct: Vec::new(),
+        };
+        let h = crate::artifact::store(&store, &header, &[], &[(crate::artifact::Section::Module, b"{}")]).unwrap();
+
+        let set_dir = dir.path().join("sets").join("k");
+        let head = tc_dir.join("head.jsonl");
+        let layers = Some(Layers { toolchain: 0, base: 1 });
+        let pairs = vec![("ModA".to_string(), h)];
+
+        // Simulate A observing `!has_all_artifacts(&set_dir)` before `set_dir` exists.
+        assert!(!DependencySet::has_all_artifacts(&set_dir));
+        // Concurrent B publishes `set_dir` and acquires a shared reader lease.
+        DependencySet::publish_or_repair_from_stores(&set_dir, &tc, &[store.as_path()], &pairs, &head, layers).unwrap();
+        let lease_b = crate::build::deps::acquire_reader_lease(&set_dir).expect("reader lease");
+        let ino_b = std::fs::metadata(&set_dir).unwrap().ino();
+        let art_path = crate::artifact::path(&set_dir.join("artifacts"), &h);
+        let art_ino_b = std::fs::metadata(&art_path).unwrap().ino();
+
+        // A resumes both via `publish_or_repair_from_stores` and directly in the post-miss cold
+        // rename race (`publish_staged_cold`): B's published, leased directory must survive with
+        // identical inode and files.
+        DependencySet::publish_or_repair_from_stores(&set_dir, &tc, &[store.as_path()], &pairs, &head, layers).unwrap();
+        assert_eq!(std::fs::metadata(&set_dir).unwrap().ino(), ino_b);
+        assert_eq!(std::fs::metadata(&art_path).unwrap().ino(), art_ino_b);
+        DependencySet::publish_staged_cold(&set_dir, &tc, &[store.as_path()], &pairs, &head, layers).unwrap();
+        assert_eq!(std::fs::metadata(&set_dir).unwrap().ino(), ino_b);
+        assert_eq!(std::fs::metadata(&art_path).unwrap().ino(), art_ino_b);
+
+        // Now delete the artifact link while B holds its lease: repair restores the missing link
+        // in place without retiring `set_dir`.
+        std::fs::remove_file(&art_path).unwrap();
+        assert!(!DependencySet::has_all_artifacts(&set_dir));
+        DependencySet::publish_or_repair_from_stores(&set_dir, &tc, &[store.as_path()], &pairs, &head, layers).unwrap();
+        assert_eq!(std::fs::metadata(&set_dir).unwrap().ino(), ino_b);
+        assert!(DependencySet::has_all_artifacts(&set_dir));
+
+        // Corrupt `layers` while B holds its lease: cannot retire while leased, returns retryable
+        // error without removing B's directory; once B releases its lease, repair rewrites it.
+        std::fs::write(set_dir.join("layers"), "toolchain 0\nbase ").unwrap();
+        assert!(!DependencySet::has_all_artifacts(&set_dir));
+        let err = DependencySet::publish_or_repair_from_stores(&set_dir, &tc, &[store.as_path()], &pairs, &head, layers)
+            .expect_err("corrupt metadata under active reader lease must return retryable error");
+        assert!(err.contains("in use by another reader"), "unexpected error: {err}");
+        assert_eq!(std::fs::metadata(&set_dir).unwrap().ino(), ino_b);
+        drop(lease_b);
+        DependencySet::publish_or_repair_from_stores(&set_dir, &tc, &[store.as_path()], &pairs, &head, layers).unwrap();
+        assert!(DependencySet::has_all_artifacts(&set_dir));
+        assert!(DependencySet::try_load(&set_dir).is_ok());
     }
 }

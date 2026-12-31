@@ -20458,7 +20458,10 @@ fn ensure_dynamic_imports_loaded<C: Core>(
             .map(|&(n, ..)| m.st_ref().names.module_text(n))
             .collect()
     };
-    let tc_set = crate::build::deps::DependencySet::load(&tc_dir);
+    let tc_set = match crate::build::deps::DependencySet::try_load(&tc_dir) {
+        Ok(set) => set,
+        Err(e) => return Ok(Err(user_error_raw(&e))),
+    };
     if !crate::build::dynamic_imports::any_on_search_path(&tc_set, &search_path, &missing) {
         return Ok(Ok(()));
     }
