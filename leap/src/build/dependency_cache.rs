@@ -967,8 +967,6 @@ impl Transfer {
     /// after the one before it as that one.
     const ATTEMPTS: [u32; 2] = [2, 5];
     const WAIT: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 5 } else { 1000 });
-    /// The seconds without a byte after which a transfer has broken off.
-    const STALL: &str = if cfg!(test) { "3" } else { "30" };
 
     /// With `progress`, curl's progress bar on standard error when it is a terminal.
     fn start(url: &str, errors: PathBuf, progress: bool) -> Result<Self, String> {
@@ -982,7 +980,7 @@ impl Transfer {
         // Without retries of curl's own, also where the user's configuration of curl asks for them: it would begin again where it began after
         // it has written some of the bytes.
         curl.args([if progress { "--progress-bar" } else { "--silent" }, "--show-error", "--location", "--fail", "--retry", "0",
-            "--speed-limit", "1", "--speed-time", Self::STALL, "--output", "-"]).stdout(std::process::Stdio::piped());
+            "--speed-limit", "1", "--speed-time", super::partial::stalled_after(), "--output", "-"]).stdout(std::process::Stdio::piped());
         if from > 0 { curl.args(["--continue-at", &from.to_string()]); }
         curl.arg(url);
         leap_sys::process::die_with_parent_cmd(&mut curl);
@@ -2317,7 +2315,8 @@ pub(super) mod tests {
             std::fs::write(at.with_extension(how), n.to_string()).unwrap();
             let resumed = root.join(format!("cache-{how}"));
             std::fs::create_dir_all(&resumed).unwrap();
-            let got = get_from(&serve(dir), &key, &resumed, true, || {});
+            let get = || get_from(&serve(dir), &key, &resumed, true, || {});
+            let got = if how == "stall" { super::super::partial::tests::stalling(get) } else { get() };
             assert!(matches!(got, Ok(Got::Unpacked { modules: 1, bytes: b }) if b == bytes.len() as u64), "{how}: {:?}", got.err());
             assert_eq!(std::fs::read(resumed.join(&artifact)).unwrap(), &whole[..record.cut as usize], "{how}");
         }

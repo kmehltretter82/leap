@@ -283,11 +283,11 @@ impl Host for Plain<'_> {
         self.env.get_eager(n)
     }
     fn env_get_id(&self, n: Name) -> Option<(u32, Name, &crate::env::Const)> {
-        let i = self.env.index_of(n)?;
+        let i = self.env.unseen_index_of(n)?;
         Some((i as u32, Name::ANON, self.env.get_eager(n)?))
     }
     fn env_decl_id(&self, n: Name) -> Option<(u32, Name)> {
-        self.env.index_of(n).map(|i| (i as u32, Name::ANON))
+        self.env.unseen_index_of(n).map(|i| (i as u32, Name::ANON))
     }
     /// The namespace scope's `open`s only: no aliases, `protected` names or private names.
     fn resolve_global(&mut self, id: Name, opened: &[Name]) -> Vec<(Name, Vec<Name>)> {
@@ -327,11 +327,11 @@ impl Host for PlainStore<'_> {
     fn env(&self) -> &Env { self.env }
     fn env_get(&self, n: Name) -> Option<&crate::env::Const> { self.env.get(self.st, n) }
     fn env_get_id(&self, n: Name) -> Option<(u32, Name, &crate::env::Const)> {
-        let i = self.env.index_of(n)?;
+        let i = self.env.unseen_index_of(n)?;
         Some((i as u32, Name::ANON, self.env.at(self.st, i)))
     }
     fn env_decl_id(&self, n: Name) -> Option<(u32, Name)> {
-        self.env.index_of(n).map(|i| (i as u32, Name::ANON))
+        self.env.unseen_index_of(n).map(|i| (i as u32, Name::ANON))
     }
     fn resolve_global(&mut self, id: Name, opened: &[Name]) -> Vec<(Name, Vec<Name>)> {
         let opens = std::sync::Arc::new(self.ns.opened().into_iter().chain(opened.iter().copied()).map(|ns| crate::elab::OpenDecl::Simple(ns, Vec::new())).collect());
@@ -423,7 +423,7 @@ impl<'a> Src<'a> {
         if self.builtin {
             match self.boot {
                 Some((_, env)) => {
-                    let i = env.index_of(n)?;
+                    let i = env.unseen_index_of(n)?;
                     Some(((i as u32) | BOOT_ID_BIT, Name::ANON, env.get_eager(n)?))
                 }
                 None => self.host.env_get_builtin_id(n),
@@ -435,7 +435,7 @@ impl<'a> Src<'a> {
     pub fn env_decl_id(&self, n: Name) -> Option<(u32, Name)> {
         if self.builtin {
             match self.boot {
-                Some((_, env)) => env.index_of(n).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON)),
+                Some((_, env)) => env.unseen_index_of(n).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON)),
                 None => self.host.env_decl_builtin_id(n),
             }
         } else {
@@ -698,7 +698,7 @@ impl Parsers {
     /// `Lean.Parser.Command.declaration`, with the parsers of every declaration in it, is large to compile again.
     pub fn cached_decl(&self, src: &Src, decl: Name) -> Option<Pid> {
         src.env_decl_id(decl)
-            .or_else(|| src.boot().and_then(|(_, benv)| benv.index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON)))
+            .or_else(|| src.boot().and_then(|(_, benv)| benv.unseen_index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON)))
             .and_then(|(const_id, owner)| self.decl_get(decl, const_id, owner))
             .map(|(_, p)| p)
             .or_else(|| self.builtin.cats.values().find_map(|c| c.decls.get(&decl).copied()))
@@ -955,7 +955,7 @@ impl Parsers {
             let saved = (owner != Name::ANON).then(|| src.enter_parser_visibility(owner)).flatten();
             let id_owner = src.env_decl_id(decl).or_else(|| {
                 (owner == Name::ANON)
-                    .then(|| src.boot().and_then(|(_, b)| b.index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON)))
+                    .then(|| src.boot().and_then(|(_, b)| b.unseen_index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON)))
                     .flatten()
             });
             if let Some((const_id, actual_owner)) = id_owner
@@ -1186,7 +1186,7 @@ impl Parsers {
         let pid_before = self.g.next_pid();
         let (in_boot, const_id, owner) = match if src.env_contains(decl) { src.env_decl_id(decl) } else { None } {
             Some((id, owner)) => (false, id, owner),
-            None => match src.boot().and_then(|(_, benv)| benv.index_of(decl)) {
+            None => match src.boot().and_then(|(_, benv)| benv.unseen_index_of(decl)) {
                 Some(i) => (true, (i as u32) | BOOT_ID_BIT, Name::ANON),
                 None => return Err(ParserLoadErr::Stock(format!("Unknown constant `{}`", src.names().display(decl)))),
             },
@@ -1856,7 +1856,7 @@ impl Parsers {
             let decl_to_track = match e {
                 super::flat_export::EntryView::Parser { decl, .. } => {
                     let id_owner = src.env_decl_id(decl).or_else(|| {
-                        src.boot().and_then(|(_, b)| b.index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON))
+                        src.boot().and_then(|(_, b)| b.unseen_index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON))
                     });
                     id_owner.and_then(|(id, owner)| self.decl_get(decl, id, owner).is_none().then_some((decl, id, owner)))
                 }
@@ -1936,7 +1936,7 @@ impl Parsers {
                 match e {
                     super::flat_export::EntryView::Parser { decl, .. } => {
                         let id_owner = src.env_decl_id(decl).or_else(|| {
-                            src.boot().and_then(|(_, b)| b.index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON))
+                            src.boot().and_then(|(_, b)| b.unseen_index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON))
                         });
                         id_owner.and_then(|(id, owner)| self.decl_get(decl, id, owner).is_none().then_some((decl, id, owner)))
                     }
@@ -2226,7 +2226,7 @@ impl Parsers {
     /// for it again.
     pub fn mark_unsupported(&mut self, src: &Src, d: Name) {
         let Some((const_id, owner)) = src.env_decl_id(d).or_else(|| {
-            src.boot().and_then(|(_, b)| b.index_of(d)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON))
+            src.boot().and_then(|(_, b)| b.unseen_index_of(d)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON))
         }) else {
             return;
         };
@@ -3020,8 +3020,8 @@ mod tests {
                 unsafe_: false,
             },
         ]);
-        let id_a = env.index_of(shared).unwrap() as u32;
-        let id_b = env.push_repeated(crate::env::Const {
+        let id_a = env.unseen_index_of(shared).unwrap() as u32;
+        let id_b = env.push(crate::env::Const {
             name: shared,
             lparams: Vec::new(),
             ty: descr_ty_e,
@@ -3051,14 +3051,14 @@ mod tests {
                 if n == self.shared {
                     return Some((self.active_id, self.active_owner, self.env.at(self.st, self.active_id as usize)));
                 }
-                let i = self.env.index_of(n)?;
+                let i = self.env.unseen_index_of(n)?;
                 Some((i as u32, Name::ANON, self.env.at(self.st, i)))
             }
             fn env_decl_id(&self, n: Name) -> Option<(u32, Name)> {
                 if n == self.shared {
                     return Some((self.active_id, self.active_owner));
                 }
-                self.env.index_of(n).map(|i| (i as u32, Name::ANON))
+                self.env.unseen_index_of(n).map(|i| (i as u32, Name::ANON))
             }
             fn resolve_global(&mut self, _: Name, _: &[Name]) -> Vec<(Name, Vec<Name>)> { Vec::new() }
             fn runs_lean(&self) -> bool { false }
@@ -3224,11 +3224,11 @@ mod tests {
         fn names_mut(&mut self) -> &mut Names { &mut self.st.names }
         fn ex(&self) -> &Exprs { &self.st.ex }
         fn env(&self) -> &Env { self.env }
-        fn env_get(&self, n: Name) -> Option<&crate::env::Const> { self.env.index_of(n).map(|i| self.env.at(self.st, i)) }
+        fn env_get(&self, n: Name) -> Option<&crate::env::Const> { self.env.unseen_index_of(n).map(|i| self.env.at(self.st, i)) }
         fn env_get_id(&self, n: Name) -> Option<(u32, Name, &crate::env::Const)> {
-            self.env.index_of(n).map(|i| (i as u32, Name::ANON, self.env.at(self.st, i)))
+            self.env.unseen_index_of(n).map(|i| (i as u32, Name::ANON, self.env.at(self.st, i)))
         }
-        fn env_decl_id(&self, n: Name) -> Option<(u32, Name)> { self.env.index_of(n).map(|i| (i as u32, Name::ANON)) }
+        fn env_decl_id(&self, n: Name) -> Option<(u32, Name)> { self.env.unseen_index_of(n).map(|i| (i as u32, Name::ANON)) }
         fn resolve_global(&mut self, n: Name, _: &[Name]) -> Vec<(Name, Vec<Name>)> { vec![(n, Vec::new())] }
         fn runs_lean(&self) -> bool { true }
         fn lean_eval(&mut self, parser: LeanParser, _: &[Pid], _: &mut Graph) -> R<(u32, PInfo)> {
@@ -3251,7 +3251,7 @@ mod tests {
         let names = [st.names.of("good"), st.names.of("bad")];
         let env = Env::new(names.map(|name| crate::env::Const { name, lparams: Vec::new(), ty, kind: crate::env::Kind::Axiom, unsafe_: false }).into());
         let parsers = names.map(|name| {
-            let id = env.index_of(name).unwrap() as u32;
+            let id = env.unseen_index_of(name).unwrap() as u32;
             let info = PInfo::new(super::super::engine::First::Unknown, Vec::new());
             let p = ps.g.add(P::Lean(u32::from(name == names[1]), name, Rc::new(info)));
             ps.g.lean_app_insert((LeanParser::Declaration(name, id), Vec::new()), Name::ANON, p);
