@@ -118,7 +118,7 @@ pub trait Core: 'static {
         imports: &[Name],
         requested: &[Name],
         seen: &mut rustc_hash::FxHashMap<Name, Vec<Name>>,
-    ) -> Result<(), ImportRootError>;
+    ) -> Result<(), ResolveAxiomsError>;
     /// The engine itself.
     fn engine(&mut self) -> &mut Meta;
     /// An engine of `of`'s names and known constants holding nothing else, to hold another engine's data while that
@@ -942,6 +942,20 @@ pub enum ImportRootError {
     Conflict(String),
 }
 
+/// Why [`Core::resolve_imported_axioms`] failed.
+pub enum ResolveAxiomsError {
+    /// The private import closure could not be opened or contained conflicting declarations.
+    Import(ImportRootError),
+    /// A requested constant was not found in the private import closure.
+    UnknownConstant(Name),
+    /// An imported theorem's proof body was unavailable.
+    MissingProof(Name),
+}
+
+impl From<ImportRootError> for ResolveAxiomsError {
+    fn from(e: ImportRootError) -> Self { Self::Import(e) }
+}
+
 /// A running program's import root ([`Core::import_root`]).
 pub struct ImportRoot {
     pub environment: crate::meta::realize::Environment,
@@ -1063,14 +1077,14 @@ impl Core for Meta {
         imports: &[Name],
         requested: &[Name],
         seen: &mut rustc_hash::FxHashMap<Name, Vec<Name>>,
-    ) -> Result<(), ImportRootError> {
+    ) -> Result<(), ResolveAxiomsError> {
         let modules = self.installed_modules().expect("resolveImported without the build's modules");
         let imports: Vec<u32> = imports.iter()
             .map(|&m| modules.index(m).ok_or(ImportRootError::Unknown(m)))
             .collect::<Result<Vec<_>, _>>()?;
         let current = modules.current;
         if let Some(current) = current && imports.iter().any(|&i| modules.loaded(i).contains(current)) {
-            return Err(ImportRootError::Current(modules.name(current)));
+            return Err(ImportRootError::Current(modules.name(current)).into());
         }
         let current_loaded = current.map(|c| modules.loaded(c));
         let workspace_start = self.root_kernels.sources.workspace_start;
@@ -1151,7 +1165,7 @@ impl Core for Meta {
                     && modules.holders(None, idx).any(|m| in_loaded(loaded_bits, m)))
         }
         impl<'a> Walk<'a> {
-            fn resolve_slots(&mut self, name: Name, slots: &[u32]) -> Result<Option<&'a crate::env::Const>, ImportRootError> {
+            fn resolve_slots(&mut self, name: Name, slots: &[u32]) -> Result<Option<&'a crate::env::Const>, ResolveAxiomsError> {
                 let modules = self.modules;
                 let loaded_bits = self.loaded_bits;
                 let rank = self.rank.get_or_insert_with(|| modules.import_rank_of(self.imports));
@@ -1169,15 +1183,14 @@ impl Core for Meta {
                 copies.dedup_by(|later, earlier| {
                     if later.1 == earlier.1 { std::mem::swap(later, earlier); true } else { false }
                 });
-                let Some(&(_, first, mut kept, mut kept_lossy, mut kept_ty, _)) = copies.first() else {
+                let Some(&(_, first, first_c, first_lossy, first_ty, _)) = copies.first() else {
                     return Ok(None);
                 };
                 if copies.len() == 1 {
-                    return Ok(Some(kept));
+                    return Ok(Some(first_c));
                 }
-                let is_prop = |ty: Expr| self.meta.is_prop_cheap_private(modules, rank, &in_mod, ty);
-                let mut exact_ty = (!kept_lossy).then_some(kept_ty);
-                for &(_, owner, c, lossy, ty, _) in &copies[1..] {
+                let mut exact_ty = (!first_lossy).then_some(first_ty);
+                for &(_, owner, _, lossy, ty, _) in &copies[1..] {
                     if !lossy {
                         if let Some(ety) = exact_ty {
                             if !self.meta.st.expr_eqv(ty, ety) {
@@ -1187,12 +1200,32 @@ impl Core for Meta {
                                     names.module_text(modules.name(owner)),
                                     names.display(name),
                                     names.module_text(modules.name(first)),
-                                )));
+                                )).into());
                             }
                         } else {
                             exact_ty = Some(ty);
                         }
                     }
+                }
+                // Holders of the same slot share one declaration (e.g. adopted realizations); collapse to one entry
+                // per slot (preferring a lossless type if any holder of that slot has one) before running subsumption.
+                let mut per_slot: Vec<(u32, &'a crate::env::Const, bool, Expr, u32)> = Vec::new();
+                for &(_, owner, c, lossy, ty, slot) in &copies {
+                    if let Some(existing) = per_slot.iter_mut().find(|e| e.4 == slot) {
+                        if !lossy {
+                            existing.2 = false;
+                            existing.3 = ty;
+                        }
+                    } else {
+                        per_slot.push((owner, c, lossy, ty, slot));
+                    }
+                }
+                let &(_, mut kept, mut kept_lossy, mut kept_ty, _) = &per_slot[0];
+                if per_slot.len() == 1 {
+                    return Ok(Some(kept));
+                }
+                let is_prop = |ty: Expr| self.meta.is_prop_cheap_private(modules, rank, &in_mod, ty);
+                for &(owner, c, lossy, ty, _) in &per_slot[1..] {
                     if self.meta.subsumes_typed(c, lossy, ty, kept, kept_lossy, kept_ty, is_prop) {
                         kept = c;
                         kept_lossy = lossy;
@@ -1204,12 +1237,12 @@ impl Core for Meta {
                             names.module_text(modules.name(owner)),
                             names.display(name),
                             names.module_text(modules.name(first)),
-                        )));
+                        )).into());
                     }
                 }
                 Ok(Some(kept))
             }
-            fn find_private(&mut self, c: Name) -> Result<Option<&'a crate::env::Const>, ImportRootError> {
+            fn find_private(&mut self, c: Name) -> Result<Option<&'a crate::env::Const>, ResolveAxiomsError> {
                 if let Some(copies) = self.meta.env.copies(c) {
                     return self.resolve_slots(c, copies);
                 }
@@ -1229,7 +1262,7 @@ impl Core for Meta {
                 root: Expr,
                 acc: &mut rustc_hash::FxHashSet<Name>,
                 lowlink: &mut usize,
-            ) -> Result<(), ImportRootError> {
+            ) -> Result<(), ResolveAxiomsError> {
                 use crate::expr::E;
                 let mut expr_seen = rustc_hash::FxHashSet::default();
                 let mut work = vec![root];
@@ -1268,7 +1301,7 @@ impl Core for Meta {
                 require_present: bool,
                 acc: &mut rustc_hash::FxHashSet<Name>,
                 lowlink: &mut usize,
-            ) -> Result<(), ImportRootError> {
+            ) -> Result<(), ResolveAxiomsError> {
                 if let Some(axs) = self.seen.get(&c) {
                     acc.extend(axs.iter().copied());
                     return Ok(());
@@ -1279,12 +1312,11 @@ impl Core for Meta {
                 }
                 let Some(k) = self.find_private(c)? else {
                     if require_present {
-                        return Err(ImportRootError::Conflict(format!(
-                            "unknown imported constant '{}' while collecting axioms",
-                            self.meta.st.names.display(c),
-                        )));
+                        return Err(ResolveAxiomsError::UnknownConstant(c));
                     }
-                    // Constants absent from the module listing (such as kernel-only recursors) contribute no axioms.
+                    // Constants absent from the module listing (such as kernel-only recursors) contribute no axioms;
+                    // cache the empty list so repeated occurrences do not look them up again.
+                    self.seen.insert(c, Vec::new());
                     return Ok(());
                 };
                 let idx = self.stack.len();
@@ -1306,10 +1338,7 @@ impl Core for Meta {
                     crate::env::Kind::Thm { value, .. } => {
                         let ty = k.ty;
                         let Some(val) = self.meta.env.thm_value(&self.meta.st, value) else {
-                            return Err(ImportRootError::Conflict(format!(
-                                "missing proof body for imported theorem '{}' while collecting axioms",
-                                self.meta.st.names.display(c),
-                            )));
+                            return Err(ResolveAxiomsError::MissingProof(c));
                         };
                         self.collect_expr(ty, &mut local_axs, &mut local_lowlink)?;
                         self.collect_expr(val, &mut local_axs, &mut local_lowlink)?;
@@ -3263,5 +3292,84 @@ mod extra_mod_uses_tests {
         assert!(!m.import_root(r5, &[(dep, true, false, false)], false, false).ok().unwrap().uses_workspace);
         let r6 = m.st.names.of("_root6");
         assert!(m.import_root(r6, &[(imported, true, false, false)], false, false).ok().unwrap().uses_workspace);
+    }
+
+    #[test]
+    fn resolve_imported_axioms_handles_adopted_def_slot_and_errors() {
+        use super::{ImportRootError, ResolveAxiomsError};
+        use crate::env::{Block, Const, Hints, Kind, LazyExpr};
+        use crate::modules::Exported;
+
+        let mut st = Store::empty();
+        let mod_a = st.names.of("ModA");
+        let mod_b = st.names.of("ModB");
+        let mod_c = st.names.of("ModC");
+        let ax_name = st.names.of("secretAx");
+        let def_name = st.names.of("sharedRealizedDef");
+        let thm_name = st.names.of("usesRealizedDef");
+        let missing_name = st.names.of("noSuchConst");
+
+        let prop = st.sort(crate::level::LevelStore::ZERO);
+        let ax_expr = st.cnst(ax_name, &[]);
+        let def_expr = st.cnst(def_name, &[]);
+
+        let mut env = Env::new(Vec::new());
+        let mut mods = Modules::empty();
+        let a_i = mods.add_module(mod_a, &[], true);
+        let b_i = mods.add_module(mod_b, &[(a_i, true, false, false)], true);
+        let c_i = mods.add_module(mod_c, &[(b_i, true, false, false)], true);
+
+        let ax = Const { name: ax_name, lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
+        let def = Const {
+            name: def_name, lparams: vec![], ty: prop,
+            kind: Kind::Def { value: ax_expr, hints: Hints::Opaque, all: Block::Alone },
+            unsafe_: false,
+        };
+        let thm = Const {
+            name: thm_name, lparams: vec![], ty: prop,
+            kind: Kind::Thm { value: LazyExpr::ready(def_expr), all: Block::Alone },
+            unsafe_: false,
+        };
+
+        let ax_slot = env.push(ax);
+        mods.record_const(ax_slot, a_i, Exported::Absent);
+        let def_slot = env.push(def.clone());
+        mods.record_const(def_slot, a_i, Exported::Absent);
+        let thm_slot = env.push(thm);
+        mods.record_const(thm_slot, b_i, Exported::Axiom);
+
+        let mut m = Meta::new(st, env, Info::default());
+        m.modules = Some(mods);
+        // Module B adopts the exact same `Def` slot from module A (realized in both modules).
+        m.modules.as_mut().unwrap().current = Some(b_i);
+        assert!(m.adopt_const(&def, Exported::Absent));
+        m.modules.as_mut().unwrap().current = Some(c_i);
+
+        let mut seen = rustc_hash::FxHashMap::default();
+        m.resolve_imported_axioms(&[b_i].map(|_| mod_b), &[thm_name], &mut seen).unwrap();
+        assert_eq!(seen.get(&thm_name), Some(&vec![ax_name]));
+
+        // Requesting an unknown constant is an error, not an empty list.
+        let mut seen2 = rustc_hash::FxHashMap::default();
+        assert!(matches!(
+            m.resolve_imported_axioms(&[mod_b], &[missing_name], &mut seen2),
+            Err(ResolveAxiomsError::UnknownConstant(n)) if n == missing_name
+        ));
+
+        // A second distinct `Def` slot in another imported module conflicts instead of silently choosing one.
+        let mod_d = m.st.names.of("ModD");
+        let d_i = m.modules.as_mut().unwrap().add_module(mod_d, &[], true);
+        let def_d = Const {
+            name: def_name, lparams: vec![], ty: prop,
+            kind: Kind::Def { value: prop, hints: Hints::Opaque, all: Block::Alone },
+            unsafe_: false,
+        };
+        let d_slot = m.env.push(def_d);
+        m.modules.as_mut().unwrap().record_const(d_slot, d_i, Exported::Axiom);
+        let mut seen3 = rustc_hash::FxHashMap::default();
+        assert!(matches!(
+            m.resolve_imported_axioms(&[mod_b, mod_d], &[thm_name], &mut seen3),
+            Err(ResolveAxiomsError::Import(ImportRootError::Conflict(_)))
+        ));
     }
 }

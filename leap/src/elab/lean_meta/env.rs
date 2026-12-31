@@ -20380,19 +20380,25 @@ lean_rt::prim! {
         if !missing.is_empty() {
             if let Err(err) = rt.elab().m.resolve_imported_axioms(&imports, &missing, &mut seen) {
                 let msg = match err {
-                    crate::core::ImportRootError::Unknown(m) => {
+                    crate::core::ResolveAxiomsError::Import(crate::core::ImportRootError::Unknown(m)) => {
                         let m = rt.elab().m.st_ref().names.module_text(m);
                         format!("unknown module '{m}': not among the build's modules")
                     }
-                    crate::core::ImportRootError::Current(m) => {
+                    crate::core::ResolveAxiomsError::Import(crate::core::ImportRootError::Current(m)) => {
                         let m = rt.elab().m.st_ref().names.module_text(m);
                         format!("importModules: the imports reach {m}, the module the program is")
                     }
-                    crate::core::ImportRootError::NotLoaded(m) => {
+                    crate::core::ResolveAxiomsError::Import(crate::core::ImportRootError::NotLoaded(m)) => {
                         let m = rt.elab().m.st_ref().names.module_text(m);
                         format!("importModules: {m} is not loaded in this process, which imports only its own modules' dependencies")
                     }
-                    crate::core::ImportRootError::Conflict(message) => message,
+                    crate::core::ResolveAxiomsError::Import(crate::core::ImportRootError::Conflict(message)) => message,
+                    crate::core::ResolveAxiomsError::UnknownConstant(c) => {
+                        format!("unknown imported constant '{}' while collecting axioms", rt.elab().m.st_ref().names.display(c))
+                    }
+                    crate::core::ResolveAxiomsError::MissingProof(c) => {
+                        format!("missing proof body for imported theorem '{}' while collecting axioms", rt.elab().m.st_ref().names.display(c))
+                    }
                 };
                 return Ok(Obj::<lean_rt::view::IoResult<Any>>::error(user_error(&msg)));
             }

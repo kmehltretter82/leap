@@ -389,6 +389,42 @@ fn print_axioms_refuses_conflicting_private_copies() {
     check_project(&[a, b, b_then_a]);
 }
 
+/// A definition realized in one module and adopted by a downstream module (same slot, multiple holders) must not
+/// self-conflict when `#print axioms` walks a theorem depending on it from a third module.
+#[test]
+fn print_axioms_accepts_adopted_realized_definition() {
+    let base = (
+        "Aeneas.Tactic.Step.Tests",
+        "module\n\
+         public inductive Tag | a | b\n\
+         @[expose] public def tagVal (t : Tag) : Nat := match t with | .a => 0 | .b => 1\n",
+    );
+    let real1 = (
+        "Aeneas.Tactic.Tests",
+        "module\n\
+         public import Aeneas.Tactic.Step.Tests\n\
+         private theorem t1 (t : Tag) : tagVal t < 2 := by\n\
+           unfold tagVal; split <;> decide\n",
+    );
+    let real2 = (
+        "Aeneas.Tactic",
+        "module\n\
+         public import Aeneas.Tactic.Step.Tests\n\
+         import Aeneas.Tactic.Tests\n\
+         public theorem t2 (t : Tag) : tagVal t < 2 := by\n\
+           unfold tagVal; split <;> decide\n",
+    );
+    let top = (
+        "Aeneas",
+        "module\n\
+         public import Aeneas.Tactic\n\
+         /-- info: 't2' does not depend on any axioms -/\n\
+         #guard_msgs in\n\
+         #print axioms t2\n",
+    );
+    check_project(&[base, real1, real2, top]);
+}
+
 /// A module that imports a dependency's module by `Lean.importModules`, without an import of its own, is built again
 /// when that module changes, in its workspace and in another checkout with the same cache; and it is cached otherwise.
 /// One that catches the error of such an import is built again when the dependency has the module.
