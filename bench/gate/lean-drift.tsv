@@ -86,7 +86,7 @@ v4.37.0	v4.36.0	port	Init/Meta/Defs.lean	c58311518e3a	065574b0b9e7	c380b687e486	
 v4.37.0	v4.36.0	port	Init/Prelude.lean	7ce2fe6965b8	1da3c2322a2d	726319a3e8c9	the cited functions on syntax positions are the same in both
 v4.37.0	v4.36.0	port	Init/System/IO.lean	39cb5bce48d9	955ab59db3b6	9ccb6931a6e3	processes stay on lean-4.36's own implementation (runtime/process.cpp): the merge leaves out #738, the part of #986 on children, the native wait for bv_decide's solver, which uses 4.37's process objects, and 4.37's renameIfNew; what it brings records reads for leap's own use and keeps leap's descriptors from the processes that Lean code starts
 v4.37.0	v4.36.0	port	Lean/AddDecl.lean	342692841403	593a87cae4f4	f20fab2e54f1	4.37 changes only how maxRecDepth is passed to the kernel; the registration of namespaces is the same
-v4.37.0	v4.36.0	port	Lean/Attributes.lean	898669687e76	aba843d6d947	8ee879dccdf3	4.37 adds automationAttrsRef for its further reports of deprecated names; lookups in module entries give the same result
+v4.37.0	v4.36.0	port	Lean/Attributes.lean	898669687e76	aba843d6d947	dcce784f64ca	4.37 adds automationAttrsRef for its further reports of deprecated names; lookups in module entries give the same result
 v4.37.0	v4.36.0	port	Lean/Compiler/IR/Checker.lean	327007d2a3b6	b8596d1ee67a	aac0fb35313d	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Compiler/LCNF/EmitC.lean	7aa0d50562a3	297998c5327e	0198280ce514	the initializers and main that leap writes for a native program are the same, read from 4.36's module data, which has five fields before its flag; 4.37 only writes Nat literals of 64 bits in another way, in code that Lean's own emitter makes
 v4.37.0	v4.36.0	port	Lean/Compiler/LCNF/InferBorrow.lean	02b3801c0b46	30562118ea19	be58981f78fd	4.37 owns allocated literals (literalResult); lean-4.36's worklists do not, and the merge leaves them as they were
@@ -112,7 +112,7 @@ v4.37.0	v4.36.0	port	Lean/Elab/Tactic/Basic.lean	2025ded68ccb	43ae15930c2d	e9193
 v4.37.0	v4.36.0	port	Lean/Elab/Tactic/Conv/Unfold.lean	5d37ae80910b	1d607d987dfb	d081ed5dfe6c	4.37 adds checks and contexts for reports of deprecated names and syntax, as for do elements; leap 4.36 reports them where 4.36 does
 v4.37.0	v4.36.0	port	Lean/Elab/Tactic/Induction.lean	64b22cf81b63	08064689bbbc	69fc2e0188b7	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Elab/Tactic/Simp.lean	3151da1fb084	b8046b6b93fb	c1447803d9fe	lean-4.36's own code, which this merge leaves as it was
-v4.37.0	v4.36.0	port	Lean/Elab/Tactic/Unfold.lean	421cdb3ea39e	5e415c2cbdd4	3a3e57f48a9e	4.37 adds checks and contexts for reports of deprecated names and syntax, as for do elements; leap 4.36 reports them where 4.36 does
+v4.37.0	v4.36.0	port	Lean/Elab/Tactic/Unfold.lean	421cdb3ea39e	5e415c2cbdd4	cb57d60e8f72	4.37 adds checks and contexts for reports of deprecated names and syntax, as for do elements; leap 4.36 reports them where 4.36 does
 v4.37.0	v4.36.0	port	Lean/Elab/Term/TermElabM.lean	3141e932c3e0	cb30ae30b869	5e6bf379c18a	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Environment.lean	34927517b622	0f279fd363ea	902e742e34ea	4.36's getModuleIdxFor? and isImportedConst ignore whether the module exports, and leap 4.36 does as they do; the other cited functions are the same but for 4.37's imported constant tries, which lean-4.36 does not have; the files of a stock build that --setup reads have the same names; the initialization of a plugin (`Leap.runModuleInits`) reads only the module data that both have
 v4.37.0	v4.36.0	port	Lean/Level.lean	d263f44d173c	-	8270fbc01b4f	lean-4.36's own code, which this merge leaves as it was
@@ -125,7 +125,7 @@ v4.37.0	v4.36.0	port	Lean/Meta/Match/SimpH.lean	bb208622fef3	0cd3875fe5f6	30cb5e
 v4.37.0	v4.36.0	port	Lean/Meta/Sym/AlphaShareCommon.lean	c471a83604b7	aca282600427	112eede7a5e8	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Meta/Sym/SymM.lean	69f0560c2438	2939a9136b10	9a75012329c1	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Meta/SynthInstance.lean	f5ec0798e0a2	dbc1a3d96ed6	71ecb317de31	lean-4.36's own instance cache (#679); the merge leaves it as it was
-v4.37.0	v4.36.0	port	Lean/Meta/Tactic/Contradiction.lean	d18cd6d1fdab	83efe6db259e	3fc81fad09c0	4.37 also closes distinct Float literals; the merge leaves lean-4.36's version as it was
+v4.37.0	v4.36.0	port	Lean/Meta/Tactic/Contradiction.lean	d18cd6d1fdab	83efe6db259e	14e790166126	4.37 also closes distinct Float literals; the merge leaves lean-4.36's version as it was
 v4.37.0	v4.36.0	port	Lean/Meta/Tactic/Grind/Attr.lean	ef330a96916a	16ce8a9beb5d	5d3147edefc8	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Meta/Tactic/Grind/SimpUtil.lean	e9d387e3d6c0	d488a264dbdf	c02fb75a7c63	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Meta/Tactic/Simp/Main.lean	8608e48222e9	b70a2993b7e3	c40f6c43c16f	the proof changes of 4.37's simpProj and arrow congruence are not in lean-4.36, and the merge does not bring them
