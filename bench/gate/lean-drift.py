@@ -150,7 +150,8 @@ def toolchain_version(raw):
 def elan_dir_name(tc):
     tc = tc.strip()
     if ':' not in tc:
-        tc = f'leanprover/lean4:{tc}'
+        repo = 'leanprover/lean4-nightly' if tc.startswith('nightly-') else 'leanprover/lean4'
+        tc = f'{repo}:{tc}'
     return tc.replace('/', '--').replace(':', '---')
 
 
