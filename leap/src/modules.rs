@@ -2716,6 +2716,32 @@ impl Modules {
         }
         rank
     }
+    /// The `header_modules` position of each module in the private import closure of `imports`
+    /// (`u32::MAX` for modules outside it), matching `import_rank` for a non-module root importing `imports`.
+    pub fn import_rank_of(&self, imports: &[u32]) -> Vec<u32> {
+        let mut rank = vec![u32::MAX; self.imports.len()];
+        let mut next = 0u32;
+        fn visit(
+            lists: &crate::shared::AppendVec<crate::shared::Shared<Vec<Import>>>,
+            m: u32,
+            rank: &mut [u32],
+            next: &mut u32,
+        ) {
+            if rank[m as usize] != u32::MAX {
+                return;
+            }
+            rank[m as usize] = u32::MAX - 1;
+            for i in lists[m as usize].iter() {
+                visit(lists, i.module, rank, next);
+            }
+            rank[m as usize] = *next;
+            *next += 1;
+        }
+        for &m in imports {
+            visit(&self.imports, m, &mut rank, &mut next);
+        }
+        rank
+    }
     /// Whether a declaration seeing `v` sees an entry module `m` added; `private_only` says whether Lean exports the
     /// entry only at the private level, which takes `m`'s private part.
     #[inline]
@@ -2884,6 +2910,39 @@ impl Modules {
                         (true, seen.ty)
                     };
                     out.push((adopter, seen, lossy, ty));
+                }
+            }
+        }
+        out
+    }
+
+    /// Like [`Modules::seen_holders`] at the private import level: every holder in `in_loaded` sees `c` whole.
+    pub(crate) fn private_holders<'a>(
+        &'a self,
+        in_loaded: impl Fn(u32) -> bool,
+        i: usize,
+        c: &'a Const,
+    ) -> Vec<(u32, &'a Const, bool, crate::expr::Expr)> {
+        let mut out = Vec::new();
+        let owner = self.of_const[i];
+        let owner_lossy = self.is_lossy(owner);
+        if in_loaded(owner) {
+            out.push((owner, c, owner_lossy, c.ty));
+        }
+        if self.has_adopted(i) {
+            for &(adopter, _) in self.adopted.get(&(i as u32)).into_iter().flatten() {
+                if in_loaded(adopter) {
+                    let adopter_lossy = self.is_lossy(adopter);
+                    let (lossy, ty) = if !owner_lossy {
+                        (adopter_lossy, c.ty)
+                    } else if !adopter_lossy
+                        && let Some(&exact) = self.adopted_exact_ty.get(&(i as u32, adopter))
+                    {
+                        (false, exact)
+                    } else {
+                        (true, c.ty)
+                    };
+                    out.push((adopter, c, lossy, ty));
                 }
             }
         }

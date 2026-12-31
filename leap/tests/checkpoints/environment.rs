@@ -309,6 +309,258 @@ fn elaborators_of_the_end_of_the_file_run() {
     assert!(said("Later", "hook ran in Uses") && said("Later", "hook ran in Later") && said("Fails", "Fails.required is missing"));
 }
 
+/// Helper for multi-module `module`-system `#print axioms` checkpoint tests built via `leap --no-olean build`.
+fn build_print_axioms_project(name: &'static str, files: &[(&str, &str)], targets: &[&str]) -> (bool, String) {
+    use std::fs;
+    let fixture = Project::temporary(name);
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let shared_cache = root.join("shared-cache");
+    let ws = root.join("ws");
+    fs::create_dir_all(ws.join("Proj")).unwrap();
+    fs::write(ws.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(
+        ws.join("lakefile.toml"),
+        "name = \"proj\"\ndefaultTargets = [\"Proj\"]\n[[lean_lib]]\nname = \"Proj\"\nglobs = [\"Proj.+\"]\n",
+    )
+    .unwrap();
+    for &(rel, src) in files {
+        let path = ws.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, src).unwrap();
+    }
+    let out = run_fixture_command(
+        Command::new(&leap)
+            .current_dir(&ws)
+            .args(["--no-olean", "build"])
+            .args(targets)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env("LEAP_BUILD_CACHE", &shared_cache)
+            .env("LEAP_NATIVE", "off")
+            .env("LEAP_BUILD_LANES", "2")
+            .env("LEAP_NO_INSTR", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH"),
+    );
+    (
+        out.status.success(),
+        format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+    )
+}
+
+/// `#print axioms` in a `module` file resolves axioms through non-exposed definition bodies, private helper theorems
+/// in modules that are not publicly imported, and `sorryAx` proofs directly from the loaded private module data.
+#[test]
+fn print_axioms_resolves_private_module_dependencies() {
+    let (ok, text) = build_print_axioms_project(
+        "print_axioms_private_deps",
+        &[
+            (
+                "Proj/Priv.lean",
+                "module\n\
+                 public axiom privModAx : True\n\
+                 public theorem privHelper : True := privModAx\n",
+            ),
+            (
+                "Proj/Mid.lean",
+                "module\n\
+                 import Proj.Priv\n\
+                 public axiom defBodyAx : Nat\n\
+                 public noncomputable def nonExposedDef : Nat := defBodyAx\n\
+                 public theorem viaNonExposed : nonExposedDef = nonExposedDef := rfl\n\
+                 public theorem viaPrivHelper : True := privHelper\n\
+                 public theorem viaSorry : True := sorry\n",
+            ),
+            (
+                "Proj/Top.lean",
+                "module\n\
+                 public import Proj.Mid\n\
+                 /-- info: 'viaNonExposed' depends on axioms: [defBodyAx] -/\n\
+                 #guard_msgs in\n\
+                 #print axioms viaNonExposed\n\
+                 /-- info: 'viaPrivHelper' depends on axioms: [privModAx] -/\n\
+                 #guard_msgs in\n\
+                 #print axioms viaPrivHelper\n\
+                 /-- info: 'viaSorry' depends on axioms: [sorryAx] -/\n\
+                 #guard_msgs in\n\
+                 #print axioms viaSorry\n",
+            ),
+        ],
+        &["Proj.Top"],
+    );
+    assert!(ok, "print_axioms_resolves_private_module_dependencies failed:\n{text}");
+}
+
+/// When two imported `module`s declare non-exposed definitions of the same `Prop` type with different bodies, their
+/// exported axiom forms subsume each other so the importer builds, but `#print axioms` must refuse the private-level
+/// conflict in both import orders instead of resolving to the other copy and reporting fewer axioms.
+#[test]
+fn print_axioms_refuses_conflicting_private_copies() {
+    let a = (
+        "Proj/A.lean",
+        "module\n\
+         axiom secretAx : True\n\
+         public def sharedDef : True := secretAx\n\
+         public theorem usesA : sharedDef = sharedDef := rfl\n",
+    );
+    let b = (
+        "Proj/B.lean",
+        "module\n\
+         public def sharedDef : True := trivial\n",
+    );
+    let a_then_b = (
+        "Proj/TopAB.lean",
+        "module\n\
+         public import Proj.A\n\
+         public import Proj.B\n\
+         /--\n\
+         error: failed to collect the axioms of imported declarations: import Proj.B failed, environment already contains 'sharedDef' from Proj.A\n\
+         -/\n\
+         #guard_msgs in\n\
+         #print axioms usesA\n",
+    );
+    let b_then_a = (
+        "Proj/TopBA.lean",
+        "module\n\
+         public import Proj.B\n\
+         public import Proj.A\n\
+         /--\n\
+         error: failed to collect the axioms of imported declarations: import Proj.A failed, environment already contains 'sharedDef' from Proj.B\n\
+         -/\n\
+         #guard_msgs in\n\
+         #print axioms usesA\n",
+    );
+    let (ok, text) = build_print_axioms_project("print_axioms_conflicts", &[a, b, a_then_b, b_then_a], &["Proj.TopAB", "Proj.TopBA"]);
+    assert!(ok, "print_axioms_refuses_conflicting_private_copies failed:\n{text}");
+}
+
+/// A definition realized in one module and adopted by a downstream module (same slot, multiple holders) must not
+/// self-conflict when `#print axioms` walks a theorem depending on it from a third module.
+#[test]
+fn print_axioms_accepts_adopted_realized_definition() {
+    let (ok, text) = build_print_axioms_project(
+        "print_axioms_adopted_def",
+        &[
+            (
+                "Proj/Base.lean",
+                "module\n\
+                 public inductive Tag | a | b\n\
+                 @[expose] public def tagVal (t : Tag) : Nat := match t with | .a => 0 | .b => 1\n",
+            ),
+            (
+                "Proj/Real1.lean",
+                "module\n\
+                 public import Proj.Base\n\
+                 private theorem t1 (t : Tag) : tagVal t < 2 := by unfold tagVal; split <;> decide\n",
+            ),
+            (
+                "Proj/Real2.lean",
+                "module\n\
+                 public import Proj.Base\n\
+                 import Proj.Real1\n\
+                 public theorem t2 (t : Tag) : tagVal t < 2 := by unfold tagVal; split <;> decide\n",
+            ),
+            (
+                "Proj/Top.lean",
+                "module\n\
+                 public import Proj.Real2\n\
+                 /-- info: 't2' does not depend on any axioms -/\n\
+                 #guard_msgs in\n\
+                 #print axioms t2\n",
+            ),
+        ],
+        &["Proj.Top"],
+    );
+    assert!(ok, "print_axioms_accepts_adopted_realized_definition failed:\n{text}");
+}
+
+/// A `module` file running `#print axioms` on a `public import`'s theorem depends on the import's private proof body
+/// even though the import's public interface hash does not change; adding `sorry` to the import's proof must rebuild
+/// the downstream module instead of hitting interface cache with a stale axiom list.
+#[test]
+fn print_axioms_rebuilds_when_import_proof_gains_sorry() {
+    use std::fs;
+    let fixture = Project::temporary("print_axioms_rebuilds_on_sorry");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let shared_cache = root.join("shared-cache");
+    let ws = root.join("ws");
+    fs::create_dir_all(ws.join("Proj")).unwrap();
+    fs::write(ws.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(
+        ws.join("lakefile.toml"),
+        "name = \"proj\"\ndefaultTargets = [\"Proj\"]\n[[lean_lib]]\nname = \"Proj\"\nglobs = [\"Proj.+\"]\n",
+    )
+    .unwrap();
+    fs::write(ws.join("Proj/P.lean"), "module\npublic theorem helper : True := trivial\n").unwrap();
+    fs::write(
+        ws.join("Proj/A.lean"),
+        "module\nimport Proj.P\npublic theorem foo : True := helper\n",
+    )
+    .unwrap();
+    fs::write(
+        ws.join("Proj/B.lean"),
+        "module\npublic import Proj.A\n/-- info: 'foo' does not depend on any axioms -/\n#guard_msgs in\n#print axioms foo\n",
+    )
+    .unwrap();
+    let build = || {
+        let out = run_fixture_command(
+            Command::new(&leap)
+                .current_dir(&ws)
+                .args(["--no-olean", "build", "Proj.B"])
+                .env("HOME", &leap_home)
+                .env("ELAN_HOME", &elan)
+                .env("LAKE_NO_CACHE", "1")
+                .env("LEAP_BUILD_CACHE", &shared_cache)
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_BUILD_LANES", "2")
+                .env("LEAP_NO_INSTR", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH"),
+        );
+        (
+            out.status.success(),
+            format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+        )
+    };
+    let (ok, text) = build();
+    assert!(ok, "initial build:\n{text}");
+
+    // Transitive private import: P's proof gains `sorry`; A hits interface cache, yet B must still rebuild.
+    fs::write(ws.join("Proj/P.lean"), "module\npublic theorem helper : True := sorry\n").unwrap();
+    let (ok, text) = build();
+    assert!(
+        !ok && text.contains("sorryAx"),
+        "editing private dependency P's proof to sorry must rebuild B and report sorryAx:\n{text}"
+    );
+
+    fs::write(ws.join("Proj/P.lean"), "module\npublic theorem helper : True := trivial\n").unwrap();
+    let (ok, text) = build();
+    assert!(ok, "reverting P's proof must succeed again:\n{text}");
+
+    // Direct import: A's own proof gains `sorry`; B must rebuild.
+    fs::write(
+        ws.join("Proj/A.lean"),
+        "module\nimport Proj.P\npublic theorem foo : True := sorry\n",
+    )
+    .unwrap();
+    let (ok, text) = build();
+    assert!(
+        !ok && text.contains("sorryAx"),
+        "editing A's proof to sorry must rebuild B and report sorryAx:\n{text}"
+    );
+
+    fs::write(
+        ws.join("Proj/A.lean"),
+        "module\nimport Proj.P\npublic theorem foo : True := helper\n",
+    )
+    .unwrap();
+    let (ok, text) = build();
+    assert!(ok, "reverting A's proof must succeed again:\n{text}");
+}
+
 /// A module that imports a dependency's module by `Lean.importModules`, without an import of its own, is built again
 /// when that module changes, in its workspace and in another checkout with the same cache; and it is cached otherwise.
 /// One that catches the error of such an import is built again when the dependency has the module.
