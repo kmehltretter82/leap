@@ -1409,6 +1409,7 @@ pub(super) fn run_in_command_scope<C: Core>(
     let command_state = replace_field(command_state.borrow(), 0, retagged_env);
     let kinds = rt.elab().k.clone();
     let mut elab = crate::elab::Elab::with_kinds(core, kinds);
+    elab.in_file = true;
     elab.module = src_ctx.module;
     elab.main_module = main_module;
     elab.module_file = is_module;

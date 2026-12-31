@@ -28,6 +28,7 @@ unloaded_ok: true
 nested_ok: true
 set_main_mod_ok: true
 nested_inc_ok: true
+hygienic_macro_decls_ok: true
 no_root_leak_all: true
 -/
 #guard_msgs in
@@ -175,7 +176,19 @@ run_cmd logInfo m!\"OUTER_INC_MOD={(← getEnv).mainModule}\"
     (mNestedInc.filter (· == "Lean.Name : Type")).length == 2 &&
     mNestedInc.any (fun s => s == "OUTER_INC_MOD=Outer")
 
-  let noLeakAll := [e1, eCustom, e2, e3, e4, e5a, e5b, eBad, eBranchA, eBranchB, eNested, eMod, eNestedInc].all noRootLeak
+  -- 12. Repeated macro invocations declaring hygienic names (as in multi-target `lakefile.lean`)
+  let hygBase := base.setMainModule `LakefileTest
+  let hygSrc := "
+macro \"mk_target \" v:term : command => `(def configDecl : Nat := $v)
+mk_target 10
+mk_target 20
+mk_target 30
+"
+  let (eHyg, mHyg, _) ← runCmds hygBase hygSrc "lakefile.lean"
+  let hygDecls := eHyg.constants.map₂.toList.filter (fun (n, _) => n.toString.startsWith "configDecl.")
+  let hygienicMacroDeclsOk := mHyg.isEmpty && hygDecls.length == 3 && noRootLeak eHyg
+
+  let noLeakAll := [e1, eCustom, e2, e3, e4, e5a, e5b, eBad, eBranchA, eBranchB, eNested, eMod, eNestedInc, eHyg].all noRootLeak
 
   IO.println s!"priv_default: {privDefault}"
   IO.println s!"priv_custom: {privCustom}"
@@ -192,4 +205,5 @@ run_cmd logInfo m!\"OUTER_INC_MOD={(← getEnv).mainModule}\"
   IO.println s!"nested_ok: {nestedOk}"
   IO.println s!"set_main_mod_ok: {setMainModOk}"
   IO.println s!"nested_inc_ok: {nestedIncOk}"
+  IO.println s!"hygienic_macro_decls_ok: {hygienicMacroDeclsOk}"
   IO.println s!"no_root_leak_all: {noLeakAll}"
