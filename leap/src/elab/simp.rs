@@ -300,11 +300,12 @@ struct RewriteCandidate {
 }
 
 /// Lean's `Simp.Cache`, an `SExprMap`: a hash map, and once switched to its second stage (`withPreservedCache`), a
-/// persistent map that takes the new entries and is found first.
+/// persistent map that takes the new entries and is found first. Each value keeps the original un-normalized key
+/// expression so cross-hypothesis caching (`hypCache`) can fold entries by structural equality (`ExprStructEq`).
 #[derive(Clone)]
 struct SimpCache {
-    map1: FxHashMap<Expr, SRes>,
-    map2: im::HashMap<Expr, SRes, std::hash::BuildHasherDefault<rustc_hash::FxHasher>>,
+    map1: FxHashMap<Expr, (Expr, SRes)>,
+    map2: im::HashMap<Expr, (Expr, SRes), std::hash::BuildHasherDefault<rustc_hash::FxHasher>>,
     stage1: bool,
 }
 
@@ -316,13 +317,27 @@ impl Default for SimpCache {
 
 impl SimpCache {
     fn get(&self, e: &Expr) -> Option<&SRes> {
-        if self.stage1 { self.map1.get(e) } else { self.map2.get(e).or_else(|| self.map1.get(e)) }
+        let pair = if self.stage1 { self.map1.get(e) } else { self.map2.get(e).or_else(|| self.map1.get(e)) };
+        pair.map(|(_, r)| r)
     }
-    fn insert(&mut self, e: Expr, r: SRes) {
-        if self.stage1 { self.map1.insert(e, r); } else { self.map2.insert(e, r); }
+    fn insert(&mut self, key: Expr, orig: Expr, r: SRes) {
+        if self.stage1 { self.map1.insert(key, (orig, r)); } else { self.map2.insert(key, (orig, r)); }
     }
     fn clear(&mut self) {
         *self = SimpCache::default();
+    }
+    fn entries(&self) -> Vec<(Expr, SRes)> {
+        if self.stage1 || self.map2.is_empty() {
+            return self.map1.values().copied().collect();
+        }
+        let mut out = Vec::with_capacity(self.map1.len() + self.map2.len());
+        for (k, &v) in &self.map1 {
+            if !self.map2.contains_key(k) {
+                out.push(v);
+            }
+        }
+        out.extend(self.map2.values().copied());
+        out
     }
 }
 
@@ -435,12 +450,16 @@ pub struct SimpCtx {
     /// Simp's cache, keyed as Lean's `SExprMap` is, by `Expr.eqv` (up to binder names and annotations): the terms
     /// with their binders anonymous and default (`alpha_keys`).
     cache: SimpCache,
+    /// Cross-hypothesis simp cache (`Simp.State.hypCache`), keyed by `Expr.equal` (`exact_keys`).
+    hyp_cache: FxHashMap<Expr, SRes>,
     /// `Simp.State.dsimpCache`: structural transformation results shared by this simp run.
     pub(in crate::elab) dsimp_cache: FxHashMap<Expr, Expr>,
     /// Simp's automatically generated congruence theorems, keyed by their function.
     congr_cache: FxHashMap<Expr, Option<std::rc::Rc<SimpCongrTheorem>>>,
     /// Each term's key in `cache`, invariant across mid-declaration persistent promotion.
     alpha_keys: crate::meta::termcache::ShapeKeys<true>,
+    /// Each term's key in `hyp_cache` (`ExprStructEq`), invariant across mid-declaration persistent promotion.
+    exact_keys: crate::meta::termcache::ShapeKeys<false>,
     /// The number of local declarations when the current run started (Lean's `Context.lctxInitIndices`, which
     /// `SimpM.run` sets): without `contextual`, the default discharger uses none introduced since.
     pub(super) lctx_init: usize,
@@ -462,9 +481,17 @@ pub struct SimprocTable {
 #[derive(Default)]
 pub(crate) struct SimpCaches {
     cache: SimpCache,
+    hyp_cache: FxHashMap<Expr, SRes>,
     dsimp_cache: FxHashMap<Expr, Expr>,
     congr_cache: FxHashMap<Expr, Option<std::rc::Rc<SimpCongrTheorem>>>,
     alpha_keys: crate::meta::termcache::ShapeKeys<true>,
+    exact_keys: crate::meta::termcache::ShapeKeys<false>,
+}
+
+impl SimpCaches {
+    pub(crate) fn cache_entries(&self) -> Vec<(Expr, SRes)> {
+        self.cache.entries()
+    }
 }
 
 /// An empty context, which stands in for a run's while the run hands it over (a Lean callback's run).
@@ -478,9 +505,11 @@ impl SimpCtx {
     /// Reset per-run mutable state so a prepared `SimpCtx` (theorem sets + simprocs + cfg) can be reused.
     pub(crate) fn clear_run_state(&mut self) {
         self.cache.clear();
+        self.hyp_cache.clear();
         self.dsimp_cache.clear();
         self.congr_cache.clear();
         self.alpha_keys = Default::default();
+        self.exact_keys = Default::default();
         self.steps = 0;
         self.stats = Default::default();
         self.parent = None;
@@ -506,17 +535,26 @@ impl SimpCtx {
     pub(crate) fn take_caches(&mut self) -> SimpCaches {
         SimpCaches {
             cache: std::mem::take(&mut self.cache),
+            hyp_cache: std::mem::take(&mut self.hyp_cache),
             dsimp_cache: std::mem::take(&mut self.dsimp_cache),
             congr_cache: std::mem::take(&mut self.congr_cache),
             alpha_keys: std::mem::take(&mut self.alpha_keys),
+            exact_keys: std::mem::take(&mut self.exact_keys),
         }
     }
     /// Run with the caches `c` (an earlier run's, of the state it continues).
     pub(crate) fn set_caches(&mut self, c: SimpCaches) {
         self.cache = c.cache;
+        self.hyp_cache = c.hyp_cache;
         self.dsimp_cache = c.dsimp_cache;
         self.congr_cache = c.congr_cache;
         self.alpha_keys = c.alpha_keys;
+        self.exact_keys = c.exact_keys;
+    }
+    /// Insert an entry from Lean's `Simp.State.hypCache` under its structural-equality key.
+    pub(crate) fn insert_hyp_cache(&mut self, st: &crate::env::Store, e: Expr, r: SRes) {
+        let ek = self.exact_keys.key(st, e);
+        self.hyp_cache.insert(ek, r);
     }
     /// Lean's `withPreservedCache`: `f` sees the cache, and what it adds leaves when it returns.
     fn with_preserved_cache<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
@@ -614,9 +652,11 @@ impl SimpCtx {
             discharge_depth: 0,
             in_dsimp: false,
             cache: SimpCache::default(),
+            hyp_cache: FxHashMap::default(),
             dsimp_cache: FxHashMap::default(),
             congr_cache: FxHashMap::default(),
             alpha_keys: Default::default(),
+            exact_keys: Default::default(),
             steps: 0,
             lctx_init: 0,
             stats: Default::default(),
@@ -873,9 +913,30 @@ impl<C: Core> Elab<C> {
     pub fn simp_main(&mut self, ctx: &mut SimpCtx, e: Expr) -> R<SRes> {
         ctx.steps = 0;
         ctx.cache.clear();
+        ctx.hyp_cache.clear();
         ctx.dsimp_cache.clear();
         ctx.congr_cache.clear();
         let r = self.simp_catching_runtime(ctx, e)?;
+        self.record_simp_uses(ctx)?;
+        Ok(r)
+    }
+
+    fn simp_main_with_hyp_cache(&mut self, ctx: &mut SimpCtx, e: Expr, hyp_cache: &mut FxHashMap<Expr, SRes>, export: bool) -> R<SRes> {
+        ctx.steps = 0;
+        ctx.cache.clear();
+        ctx.hyp_cache = std::mem::take(hyp_cache);
+        ctx.dsimp_cache.clear();
+        ctx.congr_cache.clear();
+        let r = self.simp_catching_runtime(ctx, e);
+        *hyp_cache = std::mem::take(&mut ctx.hyp_cache);
+        let r = r?;
+        if export && ctx.cfg.memoize {
+            let st = self.m.st_ref();
+            for (orig, res) in ctx.cache.entries() {
+                let ek = ctx.exact_keys.key(st, orig);
+                hyp_cache.insert(ek, res);
+            }
+        }
         self.record_simp_uses(ctx)?;
         Ok(r)
     }
@@ -969,6 +1030,16 @@ impl<C: Core> Elab<C> {
                 crate::units::unit(crate::units::Path::Traverse);
                 return Ok(r);
             }
+            if !ctx.hyp_cache.is_empty() {
+                let ek = ctx.exact_keys.key(self.m.st_ref(), e);
+                if let Some(&r) = ctx.hyp_cache.get(&ek) {
+                    if r.cache {
+                        ctx.cache.insert(key, e, r);
+                    }
+                    crate::units::unit(crate::units::Path::Traverse);
+                    return Ok(r);
+                }
+            }
         }
         if self.m.is_proof(e)? {
             return Ok(SRes::same(e));
@@ -1005,6 +1076,17 @@ impl<C: Core> Elab<C> {
         if let Some(&r) = key.as_ref().and_then(|key| ctx.cache.get(key)) {
             return Ok(r);
         }
+        if let Some(key) = key
+            && !ctx.hyp_cache.is_empty()
+        {
+            let ek = ctx.exact_keys.key(self.m.st_ref(), e);
+            if let Some(&r) = ctx.hyp_cache.get(&ek) {
+                if r.cache {
+                    ctx.cache.insert(key, e, r);
+                }
+                return Ok(r);
+            }
+        }
         if ctx.steps > ctx.cfg.max_steps {
             return err("`simp` failed: maximum number of steps exceeded");
         }
@@ -1028,7 +1110,7 @@ impl<C: Core> Elab<C> {
             eprintln!("ILL-TYPED proof for {} => {}: smallest {}", self.show(e), self.show(r.expr), self.show(bad));
         }
         if r.cache && let Some(key) = key {
-            ctx.cache.insert(key, r);
+            ctx.cache.insert(key, e, r);
         }
         Ok(r)
     }
@@ -1881,50 +1963,38 @@ impl<C: Core> Elab<C> {
         })
     }
 
-    /// Lean's `reduceProjFn?`: unfold the projection function, then reduce the resulting kernel projection.
-    fn simp_reduce_proj_fn(&mut self, ctx: &mut SimpCtx, e: Expr, c: Name, args: &[Expr], proj: crate::info::ProjInfo) -> R<Option<Expr>> {
-        let unfolded = if proj.from_class {
-            if ctx.unfold.contains(&c) {
-                let r = self.m.with_transparency(T::Instances, |m| m.unfold_definition(e))?;
-                if r.is_some() {
-                    self.record_simp_theorem(ctx, super::simp_stats::Origin::decl(c));
-                }
-                return Ok(r);
-            }
-            let Some(&major) = args.get(proj.nparams as usize) else { return Ok(None) };
-            if self.m.is_constructor_app(major).is_none() || self.m.info().red(c) == crate::info::Red::Irreducible {
+    /// Lean's `reduceProjFn?`: for non-class projections, reduce directly via `project` without unfolding
+    /// when stuck (matching Lean 4.39's `reduceProjFn?`); for class projections, unfold then project.
+    fn simp_reduce_proj_fn(&mut self, ctx: &mut SimpCtx, e: Expr, c: Name, us: crate::level::Levels, args: &[Expr], proj: crate::info::ProjInfo) -> R<Option<Expr>> {
+        if !proj.from_class {
+            let nparams = proj.nparams as usize;
+            let Some(&major) = args.get(nparams) else { return Ok(None) };
+            let Some(ci) = self.m.find(c) else { return Ok(None) };
+            let nlp = ci.lparams.len();
+            if self.m.st_ref().lv.list_get(us).len() != nlp || !self.m.can_unfold_name(c) {
                 return Ok(None);
             }
-            let r = self.m.unfold_definition_any(e)?;
-            // With reducible class fields, unfolding can already consume the projection node.
-            if self.m.opts().reducible_class_field {
-                return Ok(r);
+            let Some(v) = self.m.project(major, proj.i)? else { return Ok(None) };
+            self.m.record_unfold(c);
+            return Ok(Some(self.m.st().apps(v, &args[nparams + 1..])));
+        }
+        if ctx.unfold.contains(&c) {
+            let r = self.m.with_transparency(T::Instances, |m| m.unfold_definition(e))?;
+            if r.is_some() {
+                self.record_simp_theorem(ctx, super::simp_stats::Origin::decl(c));
             }
-            r
-        } else {
-            let nparams = proj.nparams as usize;
-            if let Some(&major) = args.get(nparams)
-                && let Some(ci) = self.m.find(c)
-                && let Some(mut body) = self.m.const_value(ci)
-            {
-                let mut ok = true;
-                for _ in 0..=nparams {
-                    while let E::MData(_, x) = self.m.st_ref().get(body) { body = x; }
-                    let E::Lam(_, _, _, b) = self.m.st_ref().get(body) else { ok = false; break; };
-                    body = b;
-                }
-                if ok
-                    && let E::Proj(_, ProjIndex::Small(i), x) = self.m.st_ref().get(body)
-                    && matches!(self.m.st_ref().get(x), E::BVar(0))
-                {
-                    if self.m.project(major, i)?.is_none() {
-                        return Ok(None);
-                    }
-                }
-            }
-            self.m.unfold_definition(e)?
-        };
-        let Some(unfolded) = unfolded else { return Ok(None) };
+            return Ok(r);
+        }
+        let Some(&major) = args.get(proj.nparams as usize) else { return Ok(None) };
+        if self.m.is_constructor_app(major).is_none() || self.m.info().red(c) == crate::info::Red::Irreducible {
+            return Ok(None);
+        }
+        let r = self.m.unfold_definition_any(e)?;
+        // With reducible class fields, unfolding can already consume the projection node.
+        if self.m.opts().reducible_class_field {
+            return Ok(r);
+        }
+        let Some(unfolded) = r else { return Ok(None) };
         let (f, args) = self.m.st_ref().app_args(unfolded);
         let E::Proj(_, ProjIndex::Small(i), major) = self.m.st_ref().get(f) else { return Ok(None) };
         let v = self.m.project(major, i)?;
@@ -1940,9 +2010,9 @@ impl<C: Core> Elab<C> {
                 return Ok(v);
             }
         }
-        if ctx.cfg.proj && let E::Const(c, _) = self.m.st_ref().get(f)
+        if ctx.cfg.proj && let E::Const(c, us) = self.m.st_ref().get(f)
             && let Some(proj) = self.m.info().projections.get(&c)
-            && let Some(r) = self.simp_reduce_proj_fn(ctx, e, c, &args, proj)?
+            && let Some(r) = self.simp_reduce_proj_fn(ctx, e, c, us, &args, proj)?
         {
             return Ok(r);
         }
@@ -3129,14 +3199,17 @@ impl<C: Core> Elab<C> {
                 return f(self, ctx);
             }
             let cache = std::mem::take(&mut ctx.cache);
+            let hyp_cache = std::mem::take(&mut ctx.hyp_cache);
             let out = f(self, ctx);
             ctx.cache = cache;
+            ctx.hyp_cache = hyp_cache;
             return out;
         }
         let start = ctx.local.len();
         let saved_scope = std::mem::replace(&mut ctx.local_scope_start, start);
         let saved_post = ctx.local_post.clone();
         let cache = std::mem::take(&mut ctx.cache);
+        let hyp_cache = std::mem::take(&mut ctx.hyp_cache);
         let mut r = Ok(());
         for &x in xs {
             if self.m.is_proof(x)? {
@@ -3153,6 +3226,7 @@ impl<C: Core> Elab<C> {
         ctx.local_scope_start = saved_scope;
         ctx.overlay_version += 1;
         ctx.cache = cache;
+        ctx.hyp_cache = hyp_cache;
         out
     }
 
@@ -6125,20 +6199,28 @@ impl<C: Core> Elab<C> {
         let mut sub = super::goal::FVarSubst::default();
         let mut to_assert: Vec<(Name, Expr, Expr)> = Vec::new();
         let mut replaced = Vec::new();
-        for &x in hyps {
+        let mut hyp_cache: FxHashMap<Expr, SRes> = FxHashMap::default();
+        for (i, &x) in hyps.iter().enumerate() {
             self.m.set_lctx(lctx);
             let name = self.m.local_name(lctx, x);
             let ty = self.m.fdecl(x).ty;
             let ty = self.m.instantiate_mvars(ty);
-            // A hypothesis is simplified without itself as a theorem (`eraseTheorem (.fvar fvarId)`).
-            let fresh = ctx.erased.insert(super::simp_stats::OriginId::Fvar(x));
-            ctx.overlay_version += 1;
-            let r = self.simp_main(ctx, ty);
-            if fresh {
-                ctx.erased.remove(&super::simp_stats::OriginId::Fvar(x));
-            }
-            ctx.overlay_version += 1;
-            let r = r?;
+            let origin_id = super::simp_stats::OriginId::Fvar(x);
+            let is_lemma = !ctx.erased.contains(&origin_id)
+                && ctx.local.iter().any(|t| matches!(t.origin, super::simp_stats::Origin::Fvar(id) if id == x));
+            let r = if is_lemma {
+                // A hypothesis is simplified without itself as a theorem (`eraseTheorem (.fvar fvarId)`).
+                let fresh = ctx.erased.insert(origin_id);
+                ctx.overlay_version += 1;
+                let r = self.simp_main(ctx, ty);
+                if fresh {
+                    ctx.erased.remove(&origin_id);
+                }
+                ctx.overlay_version += 1;
+                r?
+            } else {
+                self.simp_main_with_hyp_cache(ctx, ty, &mut hyp_cache, i + 1 < hyps.len())?
+            };
             let xe = self.m.st().fvar(x);
             match r.proof {
                 Some(p) => {

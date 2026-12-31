@@ -5451,16 +5451,29 @@ fn share_equal(a: Ref<'_>, b: Ref<'_>) -> bool {
     if ha.tag != hb.tag {
         return false;
     }
-    if ha.tag == CLOSURE {
-        let (ca, args_a) = a.closure_parts().expect("closure");
-        let (cb, args_b) = b.closure_parts().expect("closure");
-        return ha.other == hb.other
-            && ca.fun == cb.fun
-            && ca.arity == cb.arity
-            && args_a.len() == args_b.len()
-            && args_a.iter().zip(args_b).all(|(x, y)| x.same(*y));
+    match ha.tag {
+        ARRAY => {
+            let n = a.array_size();
+            n == b.array_size() && (0..n).all(|i| a.array_get(i).same(b.array_get(i)))
+        }
+        SCALAR_ARRAY => {
+            let (Some((ha_arr, ea, ba)), Some((hb_arr, eb, bb))) = (a.sarray_parts(), b.sarray_parts()) else {
+                return false;
+            };
+            ea == eb && ha_arr.size == hb_arr.size && ba == bb
+        }
+        STRING => a.bytes() == b.bytes(),
+        CLOSURE => {
+            let (ca, args_a) = a.closure_parts().expect("closure");
+            let (cb, args_b) = b.closure_parts().expect("closure");
+            ha.other == hb.other
+                && ca.fun == cb.fun
+                && ca.arity == cb.arity
+                && args_a.len() == args_b.len()
+                && args_a.iter().zip(args_b).all(|(x, y)| x.same(*y))
+        }
+        _ => ha.other == hb.other && salient_body(a) == salient_body(b),
     }
-    ha.other == hb.other && salient_body(a) == salient_body(b)
 }
 
 fn combine_hash(mut h: u64, mut k: u64) -> u64 {
@@ -5496,26 +5509,42 @@ fn hash_bytes(bytes: &[u8], seed: u64) -> u64 {
     h ^ (h >> 47)
 }
 
-/// Lean's object hash over the salient body; big integers use their numeric low word.
+/// Lean's object hash over the salient body; excludes unused capacity on arrays and strings.
 fn share_hash(r: Ref<'_>) -> u64 {
     let Some(h) = r.header() else {
         return r.0 as u64;
     };
     let t = h.tag;
-    let seed = combine_hash(t as u64, h.other as u64) as u32 as u64;
-    if t == CLOSURE {
-        let (c, args) = r.closure_parts().expect("closure");
-        let mut bytes = Vec::with_capacity(16 + 8 * args.len());
-        bytes.extend_from_slice(&c.fun.to_le_bytes());
-        bytes.extend_from_slice(&c.arity.to_le_bytes());
-        bytes.extend_from_slice(&c.fixed.to_le_bytes());
-        bytes.extend_from_slice(&[0; 4]);
-        for &arg in args {
-            bytes.extend_from_slice(&arg.addr().to_le_bytes());
+    let other = if t == SCALAR_ARRAY { h.other & !LINEAR_MARK } else { h.other };
+    let seed = combine_hash(t as u64, other as u64) as u32 as u64;
+    match t {
+        ARRAY => {
+            let n = r.array_size();
+            let mut h = combine_hash(seed, n as u64);
+            for i in 0..n {
+                h = combine_hash(h, r.array_get(i).addr() as u64);
+            }
+            h
         }
-        return hash_bytes(&bytes, seed);
+        SCALAR_ARRAY => {
+            let (ah, _, bytes) = r.sarray_parts().expect("scalar array");
+            hash_bytes(bytes, combine_hash(seed, ah.size as u64))
+        }
+        STRING => hash_bytes(r.bytes(), seed),
+        CLOSURE => {
+            let (c, args) = r.closure_parts().expect("closure");
+            let mut bytes = Vec::with_capacity(16 + 8 * args.len());
+            bytes.extend_from_slice(&c.fun.to_le_bytes());
+            bytes.extend_from_slice(&c.arity.to_le_bytes());
+            bytes.extend_from_slice(&c.fixed.to_le_bytes());
+            bytes.extend_from_slice(&[0; 4]);
+            for &arg in args {
+                bytes.extend_from_slice(&arg.addr().to_le_bytes());
+            }
+            hash_bytes(&bytes, seed)
+        }
+        _ => hash_bytes(salient_body(r), seed),
     }
-    hash_bytes(salient_body(r), seed)
 }
 
 impl<'a> Ref<'a> {

@@ -103,6 +103,7 @@ Lean.Meta.Simp.mainCore as SimpMainCore
 Lean.Meta.Simp.simpImpl as SimpImpl
 _private.Lean.Meta.Tactic.Simp.Main.0.Lean.Meta.Simp.dsimpImpl as DsimpImpl
 _private.Lean.Meta.Tactic.Simp.Main.0.Lean.Meta.Simp.recordSimpUses as SimpRecordSimpUses
+Lean.Meta.simpGoal as MetaSimpGoal
 Leap.nativeSimpStep as NativeSimpStep
 Leap.nativeDischarge as NativeDischarge
 Lean.isReservedName as IsReservedName

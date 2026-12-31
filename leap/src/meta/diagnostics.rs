@@ -27,7 +27,7 @@ impl Reduction {
 
 impl Meta {
     #[inline]
-    pub(super) fn record_unfold(&mut self, name: Name) {
+    pub(crate) fn record_unfold(&mut self, name: Name) {
         if self.opts.diagnostics {
             *self.reduction_diagnostics.unfolded.entry(name).or_default() += 1;
         }

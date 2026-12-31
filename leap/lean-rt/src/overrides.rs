@@ -1692,6 +1692,28 @@ impl Signature for SimpRecordSimpUses {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), ) }
 }
 
+/// `Lean.Meta.simpGoal : Lean.MVarId → Lean.Meta.Simp.Context → (simprocs : Lean.Meta.Simp.SimprocsArray := List.nil.toArray) → (discharge? : Option Lean.Meta.Simp.Discharge := Option.none) → (simplifyTarget : Bool := Bool.true) → (fvarIdsToSimp : Array Lean.FVarId := List.nil.toArray) → (stats : Lean.Meta.Simp.Stats := { }) → Lean.Meta.MetaM (Prod (Option (Prod (Array Lean.FVarId) Lean.MVarId)) Lean.Meta.Simp.Stats)`
+pub enum MetaSimpGoal {}
+
+impl ParamAt<0> for MetaSimpGoal { type T = Name; }
+impl ParamAt<1> for MetaSimpGoal { type T = MetaSimpContext; }
+impl ParamAt<2> for MetaSimpGoal { type T = Array<MetaSimpSimprocs>; }
+impl ParamAt<3> for MetaSimpGoal { type T = Opt<Any>; }
+impl ParamAt<5> for MetaSimpGoal { type T = Array<Name>; }
+impl ParamAt<6> for MetaSimpGoal { type T = MetaSimpStats; }
+impl ParamAt<7> for MetaSimpGoal { type T = MetaContext; }
+impl ParamAt<8> for MetaSimpGoal { type T = StRef<MetaState>; }
+impl ParamAt<9> for MetaSimpGoal { type T = CoreContext; }
+impl ParamAt<10> for MetaSimpGoal { type T = StRef<CoreState>; }
+impl Signature for MetaSimpGoal {
+    const NAME: &'static str = "Lean.Meta.simpGoal";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Name> as Param>::PASS, <Obj<MetaSimpContext> as Param>::PASS, <Obj<Array<MetaSimpSimprocs>> as Param>::PASS, <Obj<Opt<Any>> as Param>::PASS, <bool as Param>::PASS, <Obj<Array<Name>> as Param>::PASS, <Obj<MetaSimpStats> as Param>::PASS, <Ref<'static, MetaContext> as Param>::PASS, <Ref<'static, StRef<MetaState>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Prod<Opt<Prod<Array<Name>, Name>>, MetaSimpStats>>> as Give>::PASS };
+    type Params<'a> = (Obj<Name>, Obj<MetaSimpContext>, Obj<Array<MetaSimpSimprocs>>, Obj<Opt<Any>>, bool, Obj<Array<Name>>, Obj<MetaSimpStats>, Ref<'a, MetaContext>, Ref<'a, StRef<MetaState>>, Ref<'a, CoreContext>, Ref<'a, StRef<CoreState>>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Prod<Opt<Prod<Array<Name>, Name>>, MetaSimpStats>>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), args.get(6), args.get(7), args.get(8), args.get(9), args.get(10), args.get(11), ) }
+}
+
 /// `Leap.nativeSimpStep : Nat → Lean.Expr → Lean.Meta.Simp.SimpM Lean.Meta.Simp.Step`
 pub enum NativeSimpStep {}
 

@@ -2098,8 +2098,13 @@ impl Meta {
         let diagnostics = self.opts.diagnostics;
         let bits = self.whnf_cache_bits();
         let variant = bits != 0 || self.can_unfold_custom.is_some() || diagnostics;
+        let open_diag = diagnostics && self.st.ex.has_fvar(e);
         let use_cache = (self.can_unfold_custom.is_none() || self.at_matcher) && if diagnostics {
-            !self.st.ex.has_mvar(e) && !self.st.ex.has_fvar(e)
+            !self.st.ex.has_mvar(e)
+                && (!open_diag
+                    || (!self.st.ex.has_lmvar(e)
+                        && self.zeta_tracked.is_none()
+                        && self.open_whnf_depth_ok(e, 8)))
         } else {
             !self.st.has_mvar(e)
         };
@@ -2141,7 +2146,9 @@ impl Meta {
         }
         if use_cache && !let_mvar {
             if let Some(key) = diagnostic {
-                self.caches.diagnostic_whnf.insert(key, r);
+                if !open_diag || self.can_cache_open_whnf(e, r) {
+                    self.caches.diagnostic_whnf.insert(key, r);
+                }
             } else {
                 self.caches.whnf.insert((e, self.transparency, bits), r);
             }
@@ -2149,6 +2156,38 @@ impl Meta {
             self.whnf_memo.put(memo_key, self.memo_result(r));
         }
         Ok(r)
+    }
+
+    fn open_whnf_depth_ok(&self, e: Expr, budget: u8) -> bool {
+        match self.st.get(e) {
+            E::App(f, a) => budget > 0 && self.open_whnf_depth_ok(f, budget - 1) && self.open_whnf_depth_ok(a, budget - 1),
+            E::Proj(_, _, c) | E::MData(_, c) => budget > 0 && self.open_whnf_depth_ok(c, budget - 1),
+            E::Lam(_, _, t, b) | E::Pi(_, _, t, b) => budget > 0 && self.open_whnf_depth_ok(t, budget - 1) && self.open_whnf_depth_ok(b, budget - 1),
+            E::Let(_, t, v, b, _) => budget > 0 && self.open_whnf_depth_ok(t, budget - 1) && self.open_whnf_depth_ok(v, budget - 1) && self.open_whnf_depth_ok(b, budget - 1),
+            _ => true,
+        }
+    }
+
+    fn can_cache_open_whnf(&self, e: Expr, r: Expr) -> bool {
+        !self.st.ex.has_any_mvar(e)
+            && !self.st.ex.has_any_mvar(r)
+            && e != r
+            && self.can_cache_open_whnf_go(e)
+    }
+
+    fn can_cache_open_whnf_go(&self, e: Expr) -> bool {
+        if !self.st.ex.has_fvar(e) {
+            return true;
+        }
+        match self.st.get(e) {
+            E::FVar(id) => self.local_fvar(self.lctx, id).is_some_and(|did| {
+                let d = &self.fvars[did as usize];
+                d.val.is_none() && !self.st.ex.has_any_mvar(d.ty)
+            }),
+            E::App(f, a) => self.can_cache_open_whnf_go(f) && self.can_cache_open_whnf_go(a),
+            E::Proj(_, _, c) => self.can_cache_open_whnf_go(c),
+            _ => false,
+        }
     }
     /// `whnfImp`'s step: explicit-substitution WHNF closure evaluation (or step-by-step under diagnostics
     /// so intermediate unfolded terms populate and hit `diagnostic_whnf`).

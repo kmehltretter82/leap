@@ -333,6 +333,8 @@ pub struct MetaHost<C: Core> {
     /// The native caches of the `Simp.State` the last native `mainCore` returned, for the call that is handed that
     /// state back (grind's simp calls): the engine terms they hold live until the declaration ends.
     simp_state_caches: Option<(Obj<lean_rt::views::MetaSimpState>, crate::elab::simp::SimpCaches)>,
+    /// Nesting depth of multi-hypothesis `Lean.Meta.simpGoal` calls that fold `Simp.State.cache` into `hypCache`.
+    populate_simp_cache_depth: u32,
     grind_simprocs: grind::Simprocs,
     grind_symbol_prios: Option<grind::SymbolPrioCache>,
     grind_attr_simprocs: Option<grind::GrindAttrSimprocsCache>,
@@ -3139,6 +3141,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         builtin_grind_simprocs: None,
         simp_congr_cache: None,
         simp_state_caches: None,
+        populate_simp_cache_depth: 0,
         grind_simprocs: grind::Simprocs::default(),
         grind_symbol_prios: None,
         grind_attr_simprocs: None,

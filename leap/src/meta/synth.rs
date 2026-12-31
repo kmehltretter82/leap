@@ -431,6 +431,9 @@ impl Meta {
         // serves its entries while tracing. A scope on fresh caches (zeta tracking, a `zetaDeltaSet`) answers for itself
         // alone.
         let alpha_ok = !self.st.ex.has_any_mvar(ty);
+        // Output parameters are wildcards in `key_ty`, and the search runs on fresh metavariables for them
+        // (`preprocess_out_param`), so a key without other metavariables determines the search.
+        let relevant_ok = !self.st.ex.has_any_mvar(key_ty);
         let xcache_allowed = !self.opts.trace_profiler
             && self.zeta_tracked.is_none()
             && self.zeta_delta_set.is_empty()
@@ -448,7 +451,7 @@ impl Meta {
         };
         let xhit = match xhit {
             Some(c) => Ok(Some(c)),
-            None if xcache_allowed && alpha_ok => {
+            None if xcache_allowed && relevant_ok => {
                 self.xcache_get_relevant(key_ty, own_insts.as_deref().unwrap_or(&key.1))
             }
             None => Ok(None),
@@ -567,7 +570,7 @@ impl Meta {
                 {
                     self.xcache_put_sized(k, &v, summary.size, sc_classes, &deps, search);
                 }
-                if xcache_allowed && alpha_ok {
+                if xcache_allowed && relevant_ok {
                     self.xcache_put_relevant(key_ty, own_insts.as_deref().unwrap_or(&key.1), &v, summary.size, sc_classes, &deps, search)?;
                 }
             }
@@ -1937,6 +1940,64 @@ impl Meta {
         r.map(drop)
     }
 
+    /// Lean 4.39's `tryForwardInstance?`: fast path for a metavariable-free goal `D α` and a
+    /// forwarding instance `{α : Type u} → [C α] → D α`.
+    fn try_forward_instance(&mut self, m: u32, target: Expr, inst: &Cand) -> R<Option<Vec<Expr>>> {
+        use crate::level::LNode;
+        let E::App(_, alpha) = self.st.get(target) else { return Ok(None) };
+        let (head, target_args) = self.st.app_args(target);
+        let E::Const(cls, cls_ls) = self.st.get(head) else { return Ok(None) };
+        let cls_ls = self.st.lv.list_get(cls_ls);
+        let Some(&u) = cls_ls.first() else { return Ok(None) };
+        if !cls_ls.iter().all(|&l| l == u) || !target_args.iter().all(|&a| a == alpha) {
+            return Ok(None);
+        }
+        let target_nargs = target_args.len();
+        let CandVal::Const(decl_name, 1) = inst.val else { return Ok(None) };
+        if self.const_kind_tag(cls) != Some(crate::env::Kind::INDUCT) {
+            return Ok(None);
+        }
+        let Some(info) = self.find(decl_name) else { return Ok(None) };
+        if info.lparams.len() != 1 {
+            return Ok(None);
+        }
+        let p = info.lparams[0];
+        let E::Pi(_, _, dom0, body0) = self.st.get(info.ty) else { return Ok(None) };
+        let E::Sort(l0) = self.st.get(dom0) else { return Ok(None) };
+        let LNode::Succ(lp0) = self.st.lv.get(l0) else { return Ok(None) };
+        if !matches!(self.st.lv.get(lp0), LNode::Param(q) if q == p) {
+            return Ok(None);
+        }
+        let E::Pi(_, BI::Inst, premise, result) = self.st.get(body0) else { return Ok(None) };
+        let (rhead, rargs) = self.st.app_args(result);
+        let E::Const(rcls, rls) = self.st.get(rhead) else { return Ok(None) };
+        if rcls != cls || rargs.len() != target_nargs {
+            return Ok(None);
+        }
+        if !rargs.iter().all(|&a| matches!(self.st.get(a), E::BVar(1))) {
+            return Ok(None);
+        }
+        let rls = self.st.lv.list_get(rls);
+        if !rls.iter().all(|&l| matches!(self.st.lv.get(l), LNode::Param(q) if q == p)) {
+            return Ok(None);
+        }
+        let alpha_ty = self.infer(alpha)?;
+        let su = self.st.lv.succ(u);
+        let expected_sort = self.st.sort(su);
+        if alpha_ty != expected_sort {
+            return Ok(None);
+        }
+        let sub_ty = self.st.instantiate_lparams(premise, &[p], &[u]);
+        let sub_ty = self.st.instantiate1(sub_ty, alpha);
+        let subgoal = self.new_mvar_in(sub_ty, self.lctx, MKind::Natural, Name::ANON);
+        let E::MVar(gm) = self.st.get(subgoal) else { unreachable!() };
+        self.mvars[gm as usize].instance_typed = true;
+        let head_c = self.st.cnst(decl_name, &[u]);
+        let val = self.st.apps(head_c, &[alpha, subgoal]);
+        self.assign(m, val);
+        Ok(Some(vec![subgoal]))
+    }
+
     fn try_resolve(&mut self, mvar: Expr, inst: &Cand, us: &[Level]) -> R<Option<Vec<Expr>>> {
         if let CandVal::Const(name, _) = inst.val {
             self.record_instance(name);
@@ -1948,6 +2009,11 @@ impl Meta {
         self.lctx = self.mvars[m as usize].lctx;
         let r = (|| {
             let lctx = self.lctx;
+            if !self.opts.diagnostics && !self.st.ex.has_any_mvar(mt)
+                && let Some(subgoals) = self.try_forward_instance(m, mt, inst)?
+            {
+                return Ok(Some(subgoals));
+            }
             let (xs, body) = if matches!(self.st.get(mt), E::App(..) | E::Const(..))
                 && let Some(n) = self.st.const_name(self.st.app_fn(mt))
                 && self.const_kind_tag(n) == Some(crate::env::Kind::INDUCT)

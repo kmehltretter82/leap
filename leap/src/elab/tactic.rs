@@ -1864,15 +1864,59 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
+    /// Number of immediately visible `Pi`/`Let` binders (`getIntrosSize`).
+    fn get_intros_size(&self, mut e: Expr) -> usize {
+        let mut n = 0;
+        loop {
+            match self.m.st_ref().get(e) {
+                E::Pi(_, _, _, b) | E::Let(_, _, _, b, _) => {
+                    n += 1;
+                    e = b;
+                }
+                E::MData(_, b) => e = b,
+                _ => return n,
+            }
+        }
+    }
+
     /// `intro x y …`: one binder per name (none or `_` makes an inaccessible name).
-    /// Lean's `evalIntro`: `intro` alone introduces one anonymous binder, else each argument in turn.
+    /// Lean's `evalIntro`: `intro` alone introduces one anonymous binder, else batches simple
+    /// identifiers/`_` into one `introN` when intermediate infoview goals are not needed, or
+    /// elaborates each argument in turn.
     pub(super) fn tac_intro(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
         let args = stx.arg(1);
-        if args.args().is_empty() {
+        let ts = args.args();
+        if ts.is_empty() {
             let underscore = self.m.n("_");
             return self.intro_step(stx, underscore, None, goals);
         }
-        for (index, arg) in args.args().iter().enumerate() {
+        let rfl_name = self.m.n("rfl");
+        let hole_kind = self.k.hole;
+        let save_steps = self.info.enabled && !self.command.scope.options.iter()
+            .rev()
+            .find(|(k, _)| k == "internal.cmdlineSnapshots")
+            .is_some_and(|(_, v)| v == "true");
+        let can_batch = ts.len() > 1 && ts.iter().all(|t| {
+            (!save_steps || t.head_pos_canonical().is_none())
+                && (t.ident_name().is_some_and(|n| n != rfl_name) || t.kind() == hole_kind)
+        });
+        if can_batch {
+            let g = self.with_ref(&ts[0], |me| me.main_goal(goals))?;
+            let ty = self.m.mdecl(g).ty;
+            if ts.len() <= self.get_intros_size(ty) {
+                let underscore = self.m.n("_");
+                let names: Vec<Name> = ts.iter().map(|t| t.ident_name().unwrap_or(underscore)).collect();
+                let (xs, ng) = self.intro_n(g, ts.len(), &names, false, false)?;
+                goals[0] = ng;
+                self.enter_goal(ng);
+                for (arg, x) in ts.iter().zip(xs) {
+                    let fvar = self.m.st().fvar(x);
+                    self.add_local_var_info(arg, fvar);
+                }
+                return Ok(());
+            }
+        }
+        for (index, arg) in ts.iter().enumerate() {
             let span = if index == 0 { Syntax::node(self.k.null, vec![stx.arg(0), arg.clone()]) } else { arg.clone() };
             self.with_tactic_info(&span, self.k.tactic_intro, goals, |me, gs| me.with_ref(arg, |me| me.intro_arg(arg, gs)))?;
         }

@@ -768,6 +768,8 @@ pub trait Core: 'static {
     fn whnf_core(&mut self, e: Expr) -> R<Expr>;
     fn whnf_forall(&mut self, e: Expr) -> R<Expr>;
     fn unfold_definition(&mut self, e: Expr) -> R<Option<Expr>>;
+    fn can_unfold_name(&mut self, n: Name) -> bool;
+    fn record_unfold(&mut self, n: Name);
     /// Lean's `unfoldDefinition? (ignoreTransparency := true)`.
     fn unfold_definition_any(&mut self, e: Expr) -> R<Option<Expr>>;
     /// Lean's `reduceMatcher?`.
@@ -2493,6 +2495,12 @@ impl Core for Meta {
     }
     fn unfold_definition(&mut self, e: Expr) -> R<Option<Expr>> {
         Meta::unfold_definition(self, e)
+    }
+    fn can_unfold_name(&mut self, n: Name) -> bool {
+        Meta::can_unfold_name(self, n)
+    }
+    fn record_unfold(&mut self, n: Name) {
+        Meta::record_unfold(self, n)
     }
     fn unfold_definition_any(&mut self, e: Expr) -> R<Option<Expr>> {
         Meta::unfold_definition_any(self, e)

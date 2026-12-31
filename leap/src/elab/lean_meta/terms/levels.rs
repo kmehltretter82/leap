@@ -208,6 +208,7 @@ type Params<'a> = smallvec::SmallVec<[(Ref<'a, lean::Name>, Ref<'a, lean::Level>
 struct Subst<'a, const CACHE: bool> {
     params: Params<'a>,
     exprs: FxHashMap<usize, Obj<lean::Expr>>,
+    level_lists: FxHashMap<usize, Obj<List<lean::Level>>>,
 }
 
 impl<const CACHE: bool> Subst<'_, CACHE> {
@@ -252,6 +253,36 @@ impl<const CACHE: bool> Subst<'_, CACHE> {
         }
     }
 
+    fn level_list<C: Core>(&mut self, rt: &mut Rt<H<C>>, ls: Ref<List<lean::Level>>) -> R<Obj<List<lean::Level>>> {
+        if ls.is_scalar() {
+            return Ok(ls.to_owned());
+        }
+        if CACHE && let Some(found) = self.level_lists.get(&ls.addr()) {
+            return Ok(found.clone());
+        }
+        let mut nodes: smallvec::SmallVec<[(Ref<List<lean::Level>>, Ref<lean::Level>); 8]> = smallvec::SmallVec::new();
+        let mut cur = ls;
+        while let Some((head, tail)) = cur.uncons() {
+            nodes.push((cur, head));
+            cur = tail;
+        }
+        let mut tail_out = cur.to_owned();
+        let mut tail_changed = false;
+        for &(node, head) in nodes.iter().rev() {
+            let new_head = self.level(rt, head)?;
+            if !tail_changed && new_head.borrow().same(head) {
+                tail_out = node.to_owned();
+            } else {
+                tail_out = Obj::<List<lean::Level>>::cons(new_head, tail_out);
+                tail_changed = true;
+            }
+        }
+        if CACHE {
+            self.level_lists.insert(ls.addr(), tail_out.clone());
+        }
+        Ok(tail_out)
+    }
+
     fn expr<C: Core>(&mut self, rt: &mut Rt<H<C>>, e: E) -> R<Obj<lean::Expr>> {
         if (expr_flags(rt, e)? >> 43) & 1 == 0 { return Ok(e.to_owned()); }
         if CACHE && let Some(r) = self.exprs.get(&e.addr()) { return Ok(r.clone()); }
@@ -267,20 +298,14 @@ impl<const CACHE: bool> Subst<'_, CACHE> {
                 else { constructors::mk_sort(rt, new)? }
             }
             ExprView::Const(v) => {
-                let mut changed = false;
-                let mut levels = smallvec::SmallVec::<[Obj<lean::Level>; 4]>::new();
-                for u in v.us(rt)?.iter() {
-                    let w = self.level(rt, u)?;
-                    changed |= !u.same(w.borrow());
-                    levels.push(w);
-                }
-                if !changed {
-                    drop(levels);
+                let old_ls = v.us(rt)?;
+                let new_ls = self.level_list(rt, old_ls)?;
+                if new_ls.borrow().same(old_ls) {
+                    drop(new_ls);
                     e.to_owned()
                 } else {
-                    let ls = Obj::<List<lean::Level>>::list_of(levels.into_iter());
                     let name = v.decl_name(rt)?.to_owned();
-                    constructors::mk_const(rt, name, ls)?
+                    constructors::mk_const(rt, name, new_ls)?
                 }
             }
             ExprView::App(v) => {
@@ -345,7 +370,9 @@ fn substitute<C: Core, const CACHE: bool>(rt: &mut Rt<H<C>>, e: E, params: Param
 }
 
 impl<'a, const CACHE: bool> Subst<'a, CACHE> {
-    fn new(params: Params<'a>) -> Self { Subst { params, exprs: FxHashMap::default() } }
+    fn new(params: Params<'a>) -> Self {
+        Subst { params, exprs: FxHashMap::default(), level_lists: FxHashMap::default() }
+    }
 }
 
 /// `instantiateLevelParams e ps us` on the lists `ps` and `us`.
@@ -356,7 +383,7 @@ pub(in crate::elab::lean_meta) fn instantiate_list<C: Core, const CACHE: bool>(r
     substitute::<C, CACHE>(rt, e, ps.iter().zip(us.iter()).collect())
 }
 
-/// `ls.mapMono (·.instantiateParams ps us)` on Lean level lists, zero-copy when unchanged.
+/// `ls.mapMono (·.instantiateParams ps us)` on Lean level lists, sharing unchanged suffixes.
 pub(in crate::elab::lean_meta) fn instantiate_level_list<C: Core>(
     rt: &mut Rt<H<C>>,
     ls: Ref<List<lean::Level>>,
@@ -366,20 +393,7 @@ pub(in crate::elab::lean_meta) fn instantiate_level_list<C: Core>(
     if ls.is_scalar() || ps.is_scalar() || us.is_scalar() {
         return Ok(ls.to_owned());
     }
-    let mut subst = Subst::<false>::new(ps.iter().zip(us.iter()).collect());
-    let mut out: smallvec::SmallVec<[Obj<lean::Level>; 4]> = smallvec::SmallVec::new();
-    let mut changed = false;
-    for l in ls.iter() {
-        let nl = subst.level(rt, l)?;
-        if !nl.borrow().same(l) {
-            changed = true;
-        }
-        out.push(nl);
-    }
-    if !changed {
-        return Ok(ls.to_owned());
-    }
-    Ok(Obj::list_of(out.into_iter()))
+    Subst::<false>::new(ps.iter().zip(us.iter()).collect()).level_list(rt, ls)
 }
 
 /// `instantiateLevelParamsArray e ps us` on the arrays `ps` and `us`.

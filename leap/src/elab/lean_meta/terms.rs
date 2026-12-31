@@ -547,20 +547,38 @@ fn abstract_go<C: Core>(
             return Ok(acc);
         }
         if tag == 1 {
+            let shared = !root && e.is_shared();
+            let key = (e.addr(), off);
+            if shared && !ctx.cache.is_empty() && let Some(r) = ctx.cache.get(&key) {
+                return Ok(r.clone());
+            }
             let ExprView::Fvar(v) = e.view(rt)? else { unreachable!() };
             let id = v.fvar_id(rt)?;
-            if let Some(rel) = ctx.keys.find(FVAR, id) {
-                return Ok(Some(mk_bvar(rt, off as usize + rel)?));
+            let r = match ctx.keys.find(FVAR, id) {
+                Some(rel) => Some(mk_bvar(rt, off as usize + rel)?),
+                None => return Ok(None),
+            };
+            if shared {
+                ctx.cache.insert(key, r.clone());
             }
-            return Ok(None);
+            return Ok(r);
         }
         if tag == 2 {
+            let shared = !root && e.is_shared();
+            let key = (e.addr(), off);
+            if shared && !ctx.cache.is_empty() && let Some(r) = ctx.cache.get(&key) {
+                return Ok(r.clone());
+            }
             let ExprView::Mvar(v) = e.view(rt)? else { unreachable!() };
             let id = v.mvar_id(rt)?;
-            if let Some(rel) = ctx.keys.find(MVAR, id) {
-                return Ok(Some(mk_bvar(rt, off as usize + rel)?));
+            let r = match ctx.keys.find(MVAR, id) {
+                Some(rel) => Some(mk_bvar(rt, off as usize + rel)?),
+                None => return Ok(None),
+            };
+            if shared {
+                ctx.cache.insert(key, r.clone());
             }
-            return Ok(None);
+            return Ok(r);
         }
         return abstract_go_plain_other(rt, ctx, e, off, root);
     }
@@ -4722,98 +4740,95 @@ fn instantiate_go<C: Core>(
         if s1 >= lbr {
             return Ok(None);
         }
-        match e.view(rt)? {
+        let shared = !root && e.is_shared();
+        let key = (e.addr(), off);
+        if shared && !cache.is_empty() && let Some(r) = cache.get(&key) {
+            return Ok(r.clone());
+        }
+        let r = match e.view(rt)? {
             ExprView::Bvar(v) => {
                 if let Some(i) = v.de_bruijn_index(rt)?.to_machine::<u32>() && i >= s1 {
-                    return Ok(Some(instantiate_bvar(rt, i, s1, off, subst, rev)?));
+                    Some(instantiate_bvar(rt, i, s1, off, subst, rev)?)
+                } else {
+                    return Ok(None);
                 }
-                return Ok(None);
             }
-            view => {
-                let shared = !root && e.is_shared();
-                let key = (e.addr(), off);
-                if shared && !cache.is_empty() && let Some(r) = cache.get(&key) {
-                    return Ok(r.clone());
+            ExprView::App(v) => {
+                let (x, y) = (v.fn_(rt)?, v.arg(rt)?);
+                let a = instantiate_go(rt, x, s, off, subst, rev, cache, false)?;
+                let b = instantiate_go(rt, y, s, off, subst, rev, cache, false)?;
+                match (a, b) {
+                    (None, None) => None,
+                    (a, b) => Some(mk_app(rt, a.unwrap_or_else(|| x.to_owned()), b.unwrap_or_else(|| y.to_owned()))?),
                 }
-                let r = match view {
-                    ExprView::App(v) => {
-                        let (x, y) = (v.fn_(rt)?, v.arg(rt)?);
-                        let a = instantiate_go(rt, x, s, off, subst, rev, cache, false)?;
-                        let b = instantiate_go(rt, y, s, off, subst, rev, cache, false)?;
-                        match (a, b) {
-                            (None, None) => None,
-                            (a, b) => Some(mk_app(rt, a.unwrap_or_else(|| x.to_owned()), b.unwrap_or_else(|| y.to_owned()))?),
-                        }
-                    }
-                    ExprView::Lam(v) => {
-                        let (x, y) = (v.binder_type(rt)?, v.body(rt)?);
-                        let ty = instantiate_go(rt, x, s, off, subst, rev, cache, false)?;
-                        let b = instantiate_go(rt, y, s, off + 1, subst, rev, cache, false)?;
-                        match (ty, b) {
-                            (None, None) => None,
-                            (ty, b) => {
-                                let n = v.binder_name(rt)?.to_owned();
-                                let bi = v.binder_info(rt)?;
-                                Some(mk_binding(rt, LAM, n, ty.unwrap_or_else(|| x.to_owned()), b.unwrap_or_else(|| y.to_owned()), bi)?)
-                            }
-                        }
-                    }
-                    ExprView::ForallE(v) => {
-                        let (x, y) = (v.binder_type(rt)?, v.body(rt)?);
-                        let ty = instantiate_go(rt, x, s, off, subst, rev, cache, false)?;
-                        let b = instantiate_go(rt, y, s, off + 1, subst, rev, cache, false)?;
-                        match (ty, b) {
-                            (None, None) => None,
-                            (ty, b) => {
-                                let n = v.binder_name(rt)?.to_owned();
-                                let bi = v.binder_info(rt)?;
-                                Some(mk_binding(rt, FORALL, n, ty.unwrap_or_else(|| x.to_owned()), b.unwrap_or_else(|| y.to_owned()), bi)?)
-                            }
-                        }
-                    }
-                    ExprView::LetE(v) => {
-                        let (x, y, z) = (v.type_(rt)?, v.value(rt)?, v.body(rt)?);
-                        let ty = instantiate_go(rt, x, s, off, subst, rev, cache, false)?;
-                        let val = instantiate_go(rt, y, s, off, subst, rev, cache, false)?;
-                        let b = instantiate_go(rt, z, s, off + 1, subst, rev, cache, false)?;
-                        match (ty, val, b) {
-                            (None, None, None) => None,
-                            (ty, val, b) => {
-                                let n = v.decl_name(rt)?.to_owned();
-                                let nd = v.nondep(rt)?;
-                                Some(mk_let(rt, n, ty.unwrap_or_else(|| x.to_owned()), val.unwrap_or_else(|| y.to_owned()), b.unwrap_or_else(|| z.to_owned()), nd)?)
-                            }
-                        }
-                    }
-                    ExprView::Mdata(v) => {
-                        let old = v.expr(rt)?;
-                        match instantiate_go(rt, old, s, off, subst, rev, cache, false)? {
-                            None => None,
-                            Some(x) => {
-                                let d = v.data(rt)?.to_owned();
-                                Some(mk_mdata(rt, d, x)?)
-                            }
-                        }
-                    }
-                    ExprView::Proj(v) => {
-                        let old = v.struct_(rt)?;
-                        match instantiate_go(rt, old, s, off, subst, rev, cache, false)? {
-                            None => None,
-                            Some(x) => {
-                                let sn = v.type_name(rt)?.to_owned();
-                                let i = v.idx(rt)?.to_owned();
-                                Some(mk_proj(rt, sn, i, x)?)
-                            }
-                        }
-                    }
-                    _ => return Ok(None),
-                };
-                if shared {
-                    cache.insert(key, r.clone());
-                }
-                return Ok(r);
             }
+            ExprView::Lam(v) => {
+                let (x, y) = (v.binder_type(rt)?, v.body(rt)?);
+                let ty = instantiate_go(rt, x, s, off, subst, rev, cache, false)?;
+                let b = instantiate_go(rt, y, s, off + 1, subst, rev, cache, false)?;
+                match (ty, b) {
+                    (None, None) => None,
+                    (ty, b) => {
+                        let n = v.binder_name(rt)?.to_owned();
+                        let bi = v.binder_info(rt)?;
+                        Some(mk_binding(rt, LAM, n, ty.unwrap_or_else(|| x.to_owned()), b.unwrap_or_else(|| y.to_owned()), bi)?)
+                    }
+                }
+            }
+            ExprView::ForallE(v) => {
+                let (x, y) = (v.binder_type(rt)?, v.body(rt)?);
+                let ty = instantiate_go(rt, x, s, off, subst, rev, cache, false)?;
+                let b = instantiate_go(rt, y, s, off + 1, subst, rev, cache, false)?;
+                match (ty, b) {
+                    (None, None) => None,
+                    (ty, b) => {
+                        let n = v.binder_name(rt)?.to_owned();
+                        let bi = v.binder_info(rt)?;
+                        Some(mk_binding(rt, FORALL, n, ty.unwrap_or_else(|| x.to_owned()), b.unwrap_or_else(|| y.to_owned()), bi)?)
+                    }
+                }
+            }
+            ExprView::LetE(v) => {
+                let (x, y, z) = (v.type_(rt)?, v.value(rt)?, v.body(rt)?);
+                let ty = instantiate_go(rt, x, s, off, subst, rev, cache, false)?;
+                let val = instantiate_go(rt, y, s, off, subst, rev, cache, false)?;
+                let b = instantiate_go(rt, z, s, off + 1, subst, rev, cache, false)?;
+                match (ty, val, b) {
+                    (None, None, None) => None,
+                    (ty, val, b) => {
+                        let n = v.decl_name(rt)?.to_owned();
+                        let nd = v.nondep(rt)?;
+                        Some(mk_let(rt, n, ty.unwrap_or_else(|| x.to_owned()), val.unwrap_or_else(|| y.to_owned()), b.unwrap_or_else(|| z.to_owned()), nd)?)
+                    }
+                }
+            }
+            ExprView::Mdata(v) => {
+                let old = v.expr(rt)?;
+                match instantiate_go(rt, old, s, off, subst, rev, cache, false)? {
+                    None => None,
+                    Some(x) => {
+                        let d = v.data(rt)?.to_owned();
+                        Some(mk_mdata(rt, d, x)?)
+                    }
+                }
+            }
+            ExprView::Proj(v) => {
+                let old = v.struct_(rt)?;
+                match instantiate_go(rt, old, s, off, subst, rev, cache, false)? {
+                    None => None,
+                    Some(x) => {
+                        let sn = v.type_name(rt)?.to_owned();
+                        let i = v.idx(rt)?.to_owned();
+                        Some(mk_proj(rt, sn, i, x)?)
+                    }
+                }
+            }
+            _ => return Ok(None),
+        };
+        if shared {
+            cache.insert(key, r.clone());
         }
+        return Ok(r);
     }
     if s1 >= range(rt, e)? {
         return Ok(None);
@@ -4935,7 +4950,7 @@ pub fn has_loose_bvar<C: Core>(rt: &mut Rt<H<C>>, e: E, i: u32) -> R<bool> {
 
 /// `replaceImpl f? e` on Lean objects: `f?` (a Lean closure) gives replacements, top-down.
 pub fn replace_with<C: Core>(rt: &mut Rt<H<C>>, e: E, f: Ref) -> R<Obj<lean::Expr>> {
-    replace(rt, e, &mut |rt, m, _| {
+    replace_at_any_depth(rt, e, &mut |rt, m, _| {
         let r = rt.apply_obj::<Obj<Opt<lean::Expr>>>(f.to_owned(), [m.to_owned().erase()])?;
         Ok(match r.borrow().get() {
             Some(v) => Step::Replace(v.to_owned()),

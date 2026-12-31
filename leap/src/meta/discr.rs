@@ -2106,6 +2106,25 @@ pub(crate) fn flatten_merged_stream<W: std::io::Write>(
 impl Meta {
     /// Lean's `DiscrTree.reduceDT`.
     pub(crate) fn dt_reduce(&mut self, e: Expr, root: bool) -> R<Expr> {
+        if root && self.cfg.proj_none {
+            let f = self.st.app_fn(e);
+            if let E::Const(n, _) = self.st.get(f)
+                && let Some(info) = self.info.projections.get(&n)
+                && !info.from_class
+            {
+                let nparams = info.nparams as usize;
+                let mut nargs = 0usize;
+                let mut cur = e;
+                while let E::App(fun, _) = self.st.get(cur) {
+                    nargs += 1;
+                    cur = fun;
+                }
+                if nargs <= nparams {
+                    return Ok(e);
+                }
+                return self.whnf(e);
+            }
+        }
         let mut e = e;
         loop {
             let e1 = self.whnf_core(e)?;

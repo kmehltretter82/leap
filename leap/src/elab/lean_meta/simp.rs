@@ -1592,6 +1592,26 @@ fn main_core_in<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>) -> R<MainOut> {
             let (_, caches) = rt.host.simp_state_caches.take().expect("the state's caches");
             m.ctx.set_caches(caches);
         }
+        let hc = args.s.borrow().hyp_cache();
+        if hc.size().small() != Some(0) {
+            let buckets = hc.buckets();
+            for i in 0..buckets.len() {
+                let mut node = buckets.get(i).expect("hypCache bucket");
+                while let lean::AssocListView::Cons(c) = node.view() {
+                    let k = to_expr_here(rt, c.key())?;
+                    let v = c.value();
+                    let ex = to_expr_here(rt, v.expr())?;
+                    let proof = match v.proof().get() {
+                        Some(p) => Some(to_expr_here(rt, p)?),
+                        None => None,
+                    };
+                    let mut sr = SRes::new(ex, proof);
+                    sr.cache = v.cache();
+                    m.ctx.insert_hyp_cache(rt.elab().m.st_ref(), k, sr);
+                    node = c.tail();
+                }
+            }
+        }
         // What the native simp adds for Lean code (`mkAuxLemma`, realizations) uses the caller's environment and generator.
         let outer_core = rt.host.replace_core_state(Some(refs.csref.to_owned()));
         let reader = boundary::enter_core(rt, refs.cctx, refs.csref);
@@ -1633,10 +1653,22 @@ fn main_core_in<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>) -> R<MainOut> {
             return boundary::abort(rt, old, err);
         }
     };
-    let roots: Vec<Expr> = match &r {
+    let exported_cache: Vec<(Expr, SRes)> = if rt.host.populate_simp_cache_depth > 0 {
+        caches.as_ref().map(|c| c.cache_entries()).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut roots: Vec<Expr> = match &r {
         Ok(res) => std::iter::once(res.expr).chain(res.proof).collect(),
         Err(_) => Vec::new(),
     };
+    for &(k, v) in &exported_cache {
+        roots.push(k);
+        roots.push(v.expr);
+        if let Some(p) = v.proof {
+            roots.push(p);
+        }
+    }
     let caller = boundary::leave_from(rt, old, &roots, v0)?;
     rt.host.simp_counts.native.0 += 1;
     let d = if prof { crate::instr::count() - t } else { 0 };
@@ -1648,7 +1680,7 @@ fn main_core_in<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>) -> R<MainOut> {
         Ok(res) => {
             let ro = lean_result(rt, res);
             // The state with what the run recorded (`recordSimpTheorem` and the diagnostic counters).
-            let state = match rec.expect("a successful run's records") {
+            let mut state = match rec.expect("a successful run's records") {
                 RecordedKind::StepsOnly(steps) => {
                     if steps == orig_steps {
                         args.s.clone()
@@ -1661,6 +1693,24 @@ fn main_core_in<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>) -> R<MainOut> {
                 RecordedKind::Full(rec) => lean_rt::calls::simp_state_with(rt, args.s.clone(), rec.used.borrow(), rec.used_counts.borrow(), rec.tried_counts.borrow(),
                     rec.congr_counts.borrow(), rec.bad_keys.borrow(), rec.steps)?,
             };
+            if !exported_cache.is_empty() {
+                let mut bucket = Obj::<lean::AssocList<lean::Expr, lean::MetaSimpResult>>::nil();
+                for &(k, v) in &exported_cache {
+                    let lk = boundary::lean_expr(&mut rt.host, k);
+                    let lv = lean_result(rt, v);
+                    bucket = Obj::<lean::AssocList<lean::Expr, lean::MetaSimpResult>>::cons(lk, lv, bucket);
+                }
+                let buckets = Obj::array_of(std::iter::once(bucket));
+                let map1 = Obj::<lean::HashMapRaw<lean::Expr, lean::MetaSimpResult>>::new(
+                    Obj::<Nat>::small(exported_cache.len()),
+                    buckets,
+                );
+                let mut st = state.into_mut();
+                let mut smap = st.get().cache().to_owned().into_mut();
+                smap.set_field1(map1);
+                st.set_cache(smap.into_obj());
+                state = st.into_obj();
+            }
             // `mainCore` records the accumulated state in the caller's environment. Its local and
             // checked updates must follow earlier writes even when the checked task is pending.
             // Inside a native `Elab::realize_const` (outside Lean's `realize_const_body`, which
@@ -2876,6 +2926,24 @@ lean_rt::prim! {
     }
 }
 
+lean_rt::prim! {
+    /// `Lean.Meta.simpGoal`: mark multi-hypothesis runs so `main_core` populates `Simp.State.cache` for
+    /// `simpGoal`'s cross-hypothesis `hypCache` fold without materializing caches on single-term `simp` calls.
+    fn simp_goal_override[C: Core](rt: H<C>) for lean_rt::overrides::MetaSimpGoal =>
+        (mvar_id, ctx, simprocs, discharge, simplify_target, fvar_ids_to_simp, stats, mctx, msref, cctx, csref, w)
+        -> Obj<lean_rt::views::EstOut<Any, Any, Prod<Opt<Prod<Array<lean::Name>, lean::Name>>, lean::MetaSimpStats>>> {
+        let multi = fvar_ids_to_simp.borrow().len() >= 2;
+        if multi {
+            rt.host.populate_simp_cache_depth += 1;
+        }
+        let out = rt.fallback_fn((mvar_id, ctx, simprocs, discharge, simplify_target, fvar_ids_to_simp, stats, mctx, msref, cctx, csref, w));
+        if multi {
+            rt.host.populate_simp_cache_depth -= 1;
+        }
+        out
+    }
+}
+
 /// Native mirror of `Lean.Meta.Symm.symmExt`'s active `DiscrTree Name`, cached by root identity.
 pub(in crate::elab) struct SymmTrie {
     pub trie: crate::meta::discr::Trie,
@@ -3054,6 +3122,7 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(simp_impl::<C>());
     rt.over_sig(dsimp_impl::<C>());
     rt.over_sig(record_simp_uses_override::<C>());
+    rt.over_sig(simp_goal_override::<C>());
     rt.over_sig(native_simp_step::<C>());
     rt.over_sig(native_discharge::<C>());
 }
