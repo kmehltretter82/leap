@@ -3,7 +3,8 @@
 # any subsequent `fork()` traps with SIGTRAP in the child on its next park. Pre-fork code must use
 # `leap_sys::process::scope` instead (see #1436, #1438, #1447, #1455).
 # Columns (tab-separated): FILE, FUNCTION, COUNT, REASON.
-kernel/src/ingest.rs	blocks	1	standalone kernel ingest stream (and joins reader thread explicitly before scope exit); never forks
+kernel/src/main.rs	main	1	standalone kernel CLI binary; never forks
+kernel/verification/refinement/scripts/external_values/capacity.rs	main	1	standalone verification capacity probe; never forks
 leap/lean-native/src/exe_build.rs	compile_exe_modules	1	post-build executable C compilation after Lean module builds finish; never precedes fork()
 leap/lean-native/src/lib.rs	build_env	1	native-env subcommand compiling the native library; never forks
 leap/leap-sys/src/process.rs	scope	1	implementation of leap_sys::process::scope; explicitly joins every ScopedHandle before the inner scope returns
