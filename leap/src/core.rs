@@ -1183,13 +1183,13 @@ impl Core for Meta {
                 copies.dedup_by(|later, earlier| {
                     if later.1 == earlier.1 { std::mem::swap(later, earlier); true } else { false }
                 });
-                let Some(&(_, first, first_c, first_lossy, first_ty, _)) = copies.first() else {
+                let Some(&(_, first, mut kept, mut kept_lossy, mut kept_ty, mut kept_slot)) = copies.first() else {
                     return Ok(None);
                 };
                 if copies.len() == 1 {
-                    return Ok(Some(first_c));
+                    return Ok(Some(kept));
                 }
-                let mut exact_ty = (!first_lossy).then_some(first_ty);
+                let mut exact_ty = (!kept_lossy).then_some(kept_ty);
                 for &(_, owner, _, lossy, ty, _) in &copies[1..] {
                     if !lossy {
                         if let Some(ety) = exact_ty {
@@ -1207,29 +1207,23 @@ impl Core for Meta {
                         }
                     }
                 }
-                // Holders of the same slot share one declaration (e.g. adopted realizations); collapse to one entry
-                // per slot (preferring a lossless type if any holder of that slot has one) before running subsumption.
-                let mut per_slot: Vec<(u32, &'a crate::env::Const, bool, Expr, u32)> = Vec::new();
-                for &(_, owner, c, lossy, ty, slot) in &copies {
-                    if let Some(existing) = per_slot.iter_mut().find(|e| e.4 == slot) {
-                        if !lossy {
-                            existing.2 = false;
-                            existing.3 = ty;
-                        }
-                    } else {
-                        per_slot.push((owner, c, lossy, ty, slot));
-                    }
-                }
-                let &(_, mut kept, mut kept_lossy, mut kept_ty, _) = &per_slot[0];
-                if per_slot.len() == 1 {
-                    return Ok(Some(kept));
-                }
                 let is_prop = |ty: Expr| self.meta.is_prop_cheap_private(modules, rank, &in_mod, ty);
-                for &(owner, c, lossy, ty, _) in &per_slot[1..] {
+                for &(_, owner, c, lossy, ty, slot) in &copies[1..] {
+                    // Holders of the same slot share one declaration (e.g. adopted realizations); only distinct slots
+                    // need pairwise subsumption. Keeping per-holder order preserves the chosen copy when theorem slots
+                    // interleave.
+                    if slot == kept_slot {
+                        if !lossy {
+                            kept_lossy = false;
+                            kept_ty = ty;
+                        }
+                        continue;
+                    }
                     if self.meta.subsumes_typed(c, lossy, ty, kept, kept_lossy, kept_ty, is_prop) {
                         kept = c;
                         kept_lossy = lossy;
                         kept_ty = ty;
+                        kept_slot = slot;
                     } else if !self.meta.subsumes_typed(kept, kept_lossy, kept_ty, c, lossy, ty, is_prop) {
                         let names = &self.meta.st.names;
                         return Err(ImportRootError::Conflict(format!(
@@ -3304,49 +3298,53 @@ mod extra_mod_uses_tests {
         let mod_a = st.names.of("ModA");
         let mod_b = st.names.of("ModB");
         let mod_c = st.names.of("ModC");
+        let mod_d = st.names.of("ModD");
         let ax_name = st.names.of("secretAx");
         let def_name = st.names.of("sharedRealizedDef");
         let thm_name = st.names.of("usesRealizedDef");
         let missing_name = st.names.of("noSuchConst");
 
-        let prop = st.sort(crate::level::LevelStore::ZERO);
+        let prop = st.prop();
         let ax_expr = st.cnst(ax_name, &[]);
         let def_expr = st.cnst(def_name, &[]);
 
-        let mut env = Env::new(Vec::new());
         let mut mods = Modules::empty();
         let a_i = mods.add_module(mod_a, &[], true);
         let b_i = mods.add_module(mod_b, &[(a_i, true, false, false)], true);
-        let c_i = mods.add_module(mod_c, &[(b_i, true, false, false)], true);
+        let _c_i = mods.add_module(mod_c, &[(b_i, true, false, false)], true);
+        let _d_i = mods.add_module(mod_d, &[], true);
 
         let ax = Const { name: ax_name, lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
         let def = Const {
-            name: def_name, lparams: vec![], ty: prop,
-            kind: Kind::Def { value: ax_expr, hints: Hints::Opaque, all: Block::Alone },
+            name: def_name,
+            lparams: vec![],
+            ty: prop,
+            kind: Kind::Def { value: ax_expr, hints: Hints::Opaque, partial: false, all: Block::Alone },
             unsafe_: false,
         };
         let thm = Const {
-            name: thm_name, lparams: vec![], ty: prop,
+            name: thm_name,
+            lparams: vec![],
+            ty: prop,
             kind: Kind::Thm { value: LazyExpr::ready(def_expr), all: Block::Alone },
             unsafe_: false,
         };
 
-        let ax_slot = env.push(ax);
-        mods.record_const(ax_slot, a_i, Exported::Absent);
-        let def_slot = env.push(def.clone());
-        mods.record_const(def_slot, a_i, Exported::Absent);
-        let thm_slot = env.push(thm);
-        mods.record_const(thm_slot, b_i, Exported::Axiom);
-
-        let mut m = Meta::new(st, env, Info::default());
+        let mut m = Meta::new(st, Env::new(Vec::new()), Info::default());
         m.modules = Some(mods);
-        // Module B adopts the exact same `Def` slot from module A (realized in both modules).
-        m.modules.as_mut().unwrap().current = Some(b_i);
-        assert!(m.adopt_const(&def, Exported::Absent));
-        m.modules.as_mut().unwrap().current = Some(c_i);
 
+        m.enter_module(mod_a);
+        m.add_const(ax, Exported::Absent);
+        m.add_const(def.clone(), Exported::Absent);
+
+        m.enter_module(mod_b);
+        // Module B adopts the exact same `Def` slot from module A (realized in both modules).
+        assert!(m.adopt_const(&def, Exported::Absent));
+        m.add_const(thm, Exported::Axiom);
+
+        m.enter_module(mod_c);
         let mut seen = rustc_hash::FxHashMap::default();
-        m.resolve_imported_axioms(&[b_i].map(|_| mod_b), &[thm_name], &mut seen).unwrap();
+        m.resolve_imported_axioms(&[mod_b], &[thm_name], &mut seen).unwrap();
         assert_eq!(seen.get(&thm_name), Some(&vec![ax_name]));
 
         // Requesting an unknown constant is an error, not an empty list.
@@ -3357,15 +3355,16 @@ mod extra_mod_uses_tests {
         ));
 
         // A second distinct `Def` slot in another imported module conflicts instead of silently choosing one.
-        let mod_d = m.st.names.of("ModD");
-        let d_i = m.modules.as_mut().unwrap().add_module(mod_d, &[], true);
         let def_d = Const {
-            name: def_name, lparams: vec![], ty: prop,
-            kind: Kind::Def { value: prop, hints: Hints::Opaque, all: Block::Alone },
+            name: def_name,
+            lparams: vec![],
+            ty: prop,
+            kind: Kind::Def { value: prop, hints: Hints::Opaque, partial: false, all: Block::Alone },
             unsafe_: false,
         };
-        let d_slot = m.env.push(def_d);
-        m.modules.as_mut().unwrap().record_const(d_slot, d_i, Exported::Axiom);
+        m.enter_module(mod_d);
+        m.add_const(def_d, Exported::Axiom);
+        m.enter_module(mod_c);
         let mut seen3 = rustc_hash::FxHashMap::default();
         assert!(matches!(
             m.resolve_imported_axioms(&[mod_b, mod_d], &[thm_name], &mut seen3),

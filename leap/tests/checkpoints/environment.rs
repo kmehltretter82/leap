@@ -443,7 +443,12 @@ fn print_axioms_rebuilds_when_import_proof_gains_sorry() {
         "name = \"proj\"\ndefaultTargets = [\"Proj\"]\n[[lean_lib]]\nname = \"Proj\"\nglobs = [\"Proj.+\"]\n",
     )
     .unwrap();
-    fs::write(ws.join("Proj/A.lean"), "module\npublic theorem foo : True := trivial\n").unwrap();
+    fs::write(ws.join("Proj/P.lean"), "module\npublic theorem helper : True := trivial\n").unwrap();
+    fs::write(
+        ws.join("Proj/A.lean"),
+        "module\nimport Proj.P\npublic theorem foo : True := helper\n",
+    )
+    .unwrap();
     fs::write(
         ws.join("Proj/B.lean"),
         "module\npublic import Proj.A\n/-- info: 'foo' does not depend on any axioms -/\n#guard_msgs in\n#print axioms foo\n",
@@ -472,14 +477,35 @@ fn print_axioms_rebuilds_when_import_proof_gains_sorry() {
     let (ok, text) = build();
     assert!(ok, "initial build:\n{text}");
 
-    fs::write(ws.join("Proj/A.lean"), "module\npublic theorem foo : True := sorry\n").unwrap();
+    // Transitive private import: P's proof gains `sorry`; A hits interface cache, yet B must still rebuild.
+    fs::write(ws.join("Proj/P.lean"), "module\npublic theorem helper : True := sorry\n").unwrap();
+    let (ok, text) = build();
+    assert!(
+        !ok && text.contains("sorryAx"),
+        "editing private dependency P's proof to sorry must rebuild B and report sorryAx:\n{text}"
+    );
+
+    fs::write(ws.join("Proj/P.lean"), "module\npublic theorem helper : True := trivial\n").unwrap();
+    let (ok, text) = build();
+    assert!(ok, "reverting P's proof must succeed again:\n{text}");
+
+    // Direct import: A's own proof gains `sorry`; B must rebuild.
+    fs::write(
+        ws.join("Proj/A.lean"),
+        "module\nimport Proj.P\npublic theorem foo : True := sorry\n",
+    )
+    .unwrap();
     let (ok, text) = build();
     assert!(
         !ok && text.contains("sorryAx"),
         "editing A's proof to sorry must rebuild B and report sorryAx:\n{text}"
     );
 
-    fs::write(ws.join("Proj/A.lean"), "module\npublic theorem foo : True := trivial\n").unwrap();
+    fs::write(
+        ws.join("Proj/A.lean"),
+        "module\nimport Proj.P\npublic theorem foo : True := helper\n",
+    )
+    .unwrap();
     let (ok, text) = build();
     assert!(ok, "reverting A's proof must succeed again:\n{text}");
 }
