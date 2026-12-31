@@ -1792,6 +1792,8 @@ pub struct Exts {
     /// Un-displaced, immutable mapped regions of build modules (`Section::Entries`, `Section::ColdEntries`, `Section::Ir`)
     /// whose clean file-backed pages can be released with `MADV_DONTNEED` from the zygote's page tables.
     mapped_build_regions: Vec<lean_rt::region::Region>,
+    /// Where compiled code of build modules lies that this process mapped before it forks, by address: `(begin, end, module)`.
+    code_regions: Vec<(usize, usize, ModuleId)>,
     /// The extensions whose module states take the current module's records (`LeapMeta.decodedExtensions`), on first
     /// use.
     decoded: Option<rustc_hash::FxHashSet<String>>,
@@ -1884,6 +1886,24 @@ impl Exts {
     pub(super) fn in_lane_mode(&self) -> bool { self.lane_mode }
 
     pub(super) fn set_single_module_mode(&mut self) { self.single_module_mode = true; }
+
+    fn note_code_region(&mut self, region: &lean_rt::region::Region, id: ModuleId) {
+        if self.lane_mode { return; }
+        let at = self.code_regions.partition_point(|r| r.0 < region.begin);
+        self.code_regions.insert(at, (region.begin, region.begin + region.size, id));
+    }
+
+    /// Module `id` is installed again: what was mapped of it is no module's now.
+    fn retire_code_regions(&mut self, id: ModuleId) {
+        for region in self.code_regions.iter_mut().filter(|r| r.2 == id) { region.2 = ModuleId(u32::MAX); }
+    }
+
+    /// The build module whose compiled code the declaration at `address` is part of, when the zygote mapped it.
+    fn code_module(&self, address: usize) -> Option<ModuleId> {
+        let at = self.code_regions.partition_point(|r| r.0 <= address).checked_sub(1)?;
+        let (_, end, id) = self.code_regions[at];
+        (address < end).then_some(id)
+    }
 
     pub(super) fn mapped_build_regions(&self) -> &[lean_rt::region::Region] {
         &self.mapped_build_regions
@@ -12717,6 +12737,7 @@ fn enter_module_resolved<C: Core>(
     let same_order = *rt.host.exts.states.order == compact_order;
     // A module's own states start afresh, also after a module with the same view (a sibling with the same imports). A
     // file build's imported realization contexts are the module's, which a sibling does not use.
+    forget_unimported_code(rt, &compact_order);
     if rt.host.exts.states.visible.as_deref() == Some(&visible) && *rt.host.exts.states.project == project && same_order {
         rebind_multi_owner_fns(rt);
         forget_states(rt);
@@ -14131,6 +14152,26 @@ fn forget_resolved_externs<C: Core>(rt: &mut Rt<H<C>>) {
     }
 }
 
+/// The zygote took the declaration at `address` for function `f` from a lane: its later lanes know where it is from, as if they had resolved
+/// it themselves.
+pub(super) fn note_code_taken<C: Core>(rt: &mut Rt<H<C>>, f: u32, address: usize) {
+    if rt.host.exts.code_module(address).is_some() && rt.fns.quick_decl_addr(f as usize) == Some(address) { rt.host.exts.resolved_ir.insert(f, address); }
+}
+
+/// A lane begins a module that imports `imports`: a function it inherited with the code of another module resolves again. The module, or one
+/// it imports, can declare the same name, which the zygote can't know before the module is there.
+fn forget_unimported_code<C: Core>(rt: &mut Rt<H<C>>, imports: &[(ModuleId, bool)]) {
+    if !rt.host.exts.lane_mode || rt.host.exts.code_regions.is_empty() { return; }
+    let imported: FxHashSet<ModuleId> = imports.iter().map(|&(id, _)| id).collect();
+    let foreign: Vec<u32> = rt.host.exts.resolved_ir.iter()
+        .filter(|&(_, &address)| rt.host.exts.code_module(address).is_some_and(|id| !imported.contains(&id)))
+        .map(|(&f, _)| f).collect();
+    for f in foreign {
+        rt.reset_fun_for_rebind(f);
+        rt.host.exts.resolved_ir.remove(&f);
+    }
+}
+
 /// Reset any resolved multi-owner or shadowed runtime functions, and those that resolved to an `extern`, when entering a new
 /// module so the next call resolves the new module's visible owner. Zero cost when there are none.
 fn rebind_multi_owner_fns<C: Core>(rt: &mut Rt<H<C>>) {
@@ -14690,6 +14731,7 @@ fn map_pending_section<C: Core>(
             rt.host.exts.mapped_build_regions.push(region);
         }
     }
+    rt.host.exts.note_code_region(&region, id);
     region
 }
 
@@ -14818,7 +14860,10 @@ pub fn install_module_entries<C: Core>(
             rt.host.exts.mapped_build_regions.push(region);
         }
     }
+    let id = rt.host.exts.intern_module(module);
+    if rt.host.exts.artifacts.module_entries.get(&id).is_some() { rt.host.exts.retire_code_regions(id); }
     add_module_entries(rt, module, region.root(), content, pending_cold, has_cold_split, pending_ir);
+    rt.host.exts.note_code_region(&region, id);
     if immutable && !rt.host.exts.lane_mode && region.begin == region.base {
         region.release_pages();
     }

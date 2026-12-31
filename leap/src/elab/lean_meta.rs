@@ -4765,6 +4765,9 @@ pub fn absorb_learned<C: Core>(
         .map(|(n, a, c)| (n.clone(), inherited_address(&ranges, *a), *c))
         .collect();
     let (added, prepared) = meta.rt.absorb(&learned);
+    for (name, address, _) in &learned {
+        if *address != 0 && let Some(f) = meta.rt.find_name_encoded(name) { env::note_code_taken(&mut meta.rt, f, *address); }
+    }
     let resolved = if meta.rt.host.exts.has_multi_owner_ir() {
         let filtered: Vec<_> = slots.iter().copied()
             .filter(|&(_, _, w)| w == 0 || !env::is_multi_owner_fid(&meta.rt, w - 1))
