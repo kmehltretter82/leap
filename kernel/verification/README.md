@@ -1,6 +1,6 @@
 # Kernel correctness proof
 
-The typed checking engine in `leap-kernel` targets Lean 4.39. Lean 4.36.0 checks the proof of its soundness and consistency, with zero admitted proof steps (`sorryAx`) in either end theorem or anywhere in the proof library.
+The typed checking engine in `leap-kernel` targets Lean 4.39. Lean 4.36.0 checks the proof of its soundness and consistency, with zero admitted proof steps (`sorryAx`) in any end theorem or anywhere in the proof library.
 
 The proof establishes a three-step chain:
 
@@ -33,7 +33,7 @@ theorem kernel_consistent (b : BuildIdentity) :
     ∀ (tr : Transcript), Runs b tr → ConsistentTranscript tr
 ```
 
-The single-session [`Runs b`](refinement/src/LeapRefinement/Statement/Runs.lean) requires the extracted kernel image and the host and caller rules. Of the four theorems on this page, only the single-session `kernel_consistent` has no separate `StdLibAndImagePremises b` argument. That argument covers the extracted image and the modeled standard-library laws.
+The single-session [`Runs b`](refinement/src/LeapRefinement/Statement/Runs.lean) requires the extracted kernel image and the host and caller rules. The single-session consistency and predecessor typing theorems need no separate `StdLibAndImagePremises b` argument. That argument covers the extracted image and the modeled standard-library laws.
 
 - **Non-vacuity:** the engine admits both an accepting run and a rejecting run.
 - **Sound transcripts (`SoundTranscript`).** At every prefix of the call history, each input has a well-formed metalean environment that realizes its [settled safe declarations](ASSUMPTIONS.md#what-a-successful-check-means) in order. The theorem covers [inspections](ASSUMPTIONS.md#inspections) that read kernel state (`nameKey`, `getLevel`, `getNode` and successful `getDecl`) and [positive query answers](ASSUMPTIONS.md#query-contexts-and-have) under their stated conditions. Each qualifying dependency-closed part has a well-formed, consistent environment.
@@ -48,7 +48,7 @@ def HasSetModel {ζ : Sigs} (E : Env ζ) : Prop :=
         m.atoms[![]]⟦e₁{ls}⟧ ∈ m.atoms[![]]⟦T{ls}⟧
 ```
 
-The multi-process companions in [MultiProcessTheorem.lean](refinement/layered/Layered/MultiProcessTheorem.lean) lift both results to a family of processes sharing committed module sections and bootstrap snapshots:
+The multi-process companions in [MultiProcessTheorem.lean](refinement/layered/Layered/MultiProcessTheorem.lean) lift these results to a family of processes sharing committed module sections and bootstrap snapshots:
 
 ```lean
 theorem kernel_sound (b : BuildIdentity) (host : StdLibAndImagePremises b) :
@@ -61,6 +61,8 @@ theorem kernel_consistent (b : BuildIdentity) (host : StdLibAndImagePremises b) 
 ```
 
 Whenever every imported module section and loaded snapshot matches the bytes of an earlier commit or write by the same build, every process transcript is sound and consistent under the same rules, with the sole explicit alternative of a BLAKE3 collision between two distinct committed kernel sections anywhere in the family.
+
+Both interfaces also export `kernel_constant_prefix_typing`. For some valid handle interpretation, each fresh safe axiom, definition, theorem or opaque constant in the [settled list](ASSUMPTIONS.md#what-a-successful-check-means) has typed readings of its type and any body over the declarations before it. This includes declarations settled together. The multi-process version takes `StdLibAndImagePremises b` and has the same collision alternative. The interpretation and family import renamings need not match another theorem's witnesses.
 
 ## Layers
 
