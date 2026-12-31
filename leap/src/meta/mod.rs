@@ -35,7 +35,6 @@ pub mod msg_data;
 mod ctx;
 pub(crate) mod termcache;
 mod visible;
-pub(crate) use visible::cmp_copy_rank;
 pub mod layers;
 pub(crate) use visible::alpha_eq;
 pub use visible::ParserVisibilitySaved;

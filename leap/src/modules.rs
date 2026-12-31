@@ -2916,6 +2916,39 @@ impl Modules {
         out
     }
 
+    /// Like [`Modules::seen_holders`] at the private import level: every holder in `in_loaded` sees `c` whole.
+    pub(crate) fn private_holders<'a>(
+        &'a self,
+        in_loaded: impl Fn(u32) -> bool,
+        i: usize,
+        c: &'a Const,
+    ) -> Vec<(u32, &'a Const, bool, crate::expr::Expr)> {
+        let mut out = Vec::new();
+        let owner = self.of_const[i];
+        let owner_lossy = self.is_lossy(owner);
+        if in_loaded(owner) {
+            out.push((owner, c, owner_lossy, c.ty));
+        }
+        if self.has_adopted(i) {
+            for &(adopter, _) in self.adopted.get(&(i as u32)).into_iter().flatten() {
+                if in_loaded(adopter) {
+                    let adopter_lossy = self.is_lossy(adopter);
+                    let (lossy, ty) = if !owner_lossy {
+                        (adopter_lossy, c.ty)
+                    } else if !adopter_lossy
+                        && let Some(&exact) = self.adopted_exact_ty.get(&(i as u32, adopter))
+                    {
+                        (false, exact)
+                    } else {
+                        (true, c.ty)
+                    };
+                    out.push((adopter, c, lossy, ty));
+                }
+            }
+        }
+        out
+    }
+
     /// The `i`-th constant `c` as a declaration seeing `v` sees it: itself, its axiom form, or nothing.
     #[inline]
     pub fn as_seen<'a>(&'a self, v: &ModuleSet, i: usize, c: &'a Const) -> Option<&'a Const> {

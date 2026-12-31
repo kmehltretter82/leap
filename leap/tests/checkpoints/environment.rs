@@ -309,6 +309,86 @@ fn elaborators_of_the_end_of_the_file_run() {
     assert!(said("Later", "hook ran in Uses") && said("Later", "hook ran in Later") && said("Fails", "Fails.required is missing"));
 }
 
+/// `#print axioms` in a `module` file resolves axioms through non-exposed definition bodies, private helper theorems
+/// in modules that are not publicly imported, and `sorryAx` proofs directly from the loaded private module data.
+#[test]
+fn print_axioms_resolves_private_module_dependencies() {
+    let priv_mod = (
+        "Aeneas.Tactic.Step.Tests",
+        "module\n\
+         axiom privModAx : True\n\
+         public theorem privHelper : True := privModAx\n",
+    );
+    let mid = (
+        "Aeneas.Tactic.Tests",
+        "module\n\
+         import Aeneas.Tactic.Step.Tests\n\
+         axiom defBodyAx : Nat\n\
+         public def nonExposedDef : Nat := defBodyAx\n\
+         public theorem viaNonExposed : nonExposedDef = nonExposedDef := rfl\n\
+         public theorem viaPrivHelper : True := privHelper\n\
+         public theorem viaSorry : True := sorry\n",
+    );
+    let top = (
+        "Aeneas",
+        "module\n\
+         public import Aeneas.Tactic.Tests\n\
+         /-- info: 'viaNonExposed' depends on axioms: [defBodyAx] -/\n\
+         #guard_msgs in\n\
+         #print axioms viaNonExposed\n\
+         /-- info: 'viaPrivHelper' depends on axioms: [privModAx] -/\n\
+         #guard_msgs in\n\
+         #print axioms viaPrivHelper\n\
+         /-- info: 'viaSorry' depends on axioms: [sorryAx] -/\n\
+         #guard_msgs in\n\
+         #print axioms viaSorry\n",
+    );
+    check_project(&[priv_mod, mid, top]);
+}
+
+/// When two imported `module`s declare non-exposed definitions of the same `Prop` type with different bodies, their
+/// exported axiom forms subsume each other so the importer builds, but `#print axioms` must refuse the private-level
+/// conflict in both import orders instead of resolving to the other copy and reporting fewer axioms.
+#[test]
+fn print_axioms_refuses_conflicting_private_copies() {
+    let a = (
+        "Aeneas.Tactic.Step.Tests",
+        "module\n\
+         axiom secretAx : True\n\
+         public def sharedDef : True := secretAx\n\
+         public theorem usesA : sharedDef = sharedDef := rfl\n",
+    );
+    let b = (
+        "Aeneas.Tactic.Tests",
+        "module\n\
+         public def sharedDef : True := trivial\n",
+    );
+    let a_then_b = (
+        "Aeneas",
+        "module\n\
+         public import Aeneas.Tactic.Step.Tests\n\
+         public import Aeneas.Tactic.Tests\n\
+         /--\n\
+         error: failed to collect the axioms of imported declarations: import Aeneas.Tactic.Tests failed, environment already contains 'sharedDef' from Aeneas.Tactic.Step.Tests\n\
+         -/\n\
+         #guard_msgs in\n\
+         #print axioms usesA\n",
+    );
+    let b_then_a = (
+        "Aeneas",
+        "module\n\
+         public import Aeneas.Tactic.Tests\n\
+         public import Aeneas.Tactic.Step.Tests\n\
+         /--\n\
+         error: failed to collect the axioms of imported declarations: import Aeneas.Tactic.Step.Tests failed, environment already contains 'sharedDef' from Aeneas.Tactic.Tests\n\
+         -/\n\
+         #guard_msgs in\n\
+         #print axioms usesA\n",
+    );
+    check_project(&[a, b, a_then_b]);
+    check_project(&[a, b, b_then_a]);
+}
+
 /// A module that imports a dependency's module by `Lean.importModules`, without an import of its own, is built again
 /// when that module changes, in its workspace and in another checkout with the same cache; and it is cached otherwise.
 /// One that catches the error of such an import is built again when the dependency has the module.

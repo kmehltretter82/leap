@@ -1504,7 +1504,7 @@ impl Meta {
 
     /// With `is_prop`, `isPropCheap` in the environment of the import.
     #[allow(clippy::too_many_arguments)]
-    fn subsumes_typed(&self, a: &Const, a_lossy: bool, a_ty: Expr, b: &Const, b_lossy: bool, b_ty: Expr, is_prop: impl Fn(Expr) -> bool) -> bool {
+    pub(crate) fn subsumes_typed(&self, a: &Const, a_lossy: bool, a_ty: Expr, b: &Const, b_lossy: bool, b_ty: Expr, is_prop: impl Fn(Expr) -> bool) -> bool {
         let ty_eq = if a_lossy || b_lossy {
             alpha_eq(&self.st, a_ty, b_ty, &mut Default::default())
         } else {
@@ -1516,6 +1516,48 @@ impl Meta {
             (Kind::Axiom, Kind::Axiom) => a.unsafe_ == b.unsafe_ && is_prop(a_ty),
             _ => false,
         }
+    }
+
+    /// `isPropCheap` against a private import closure represented by `in_loaded`.
+    pub(crate) fn is_prop_cheap_private(
+        &self,
+        modules: &Modules,
+        rank: &[u32],
+        in_loaded: &impl Fn(u32) -> bool,
+        mut ty: Expr,
+    ) -> bool {
+        use crate::expr::E;
+        while let E::Pi(_, _, _, body) = self.st.get(ty) { ty = body; }
+        let mut args = 0;
+        while let E::App(f, _) = self.st.get(ty) { ty = f; args += 1; }
+        let E::Const(n, _) = self.st.get(ty) else { return false };
+        let idx = if let Some(copies) = self.env.copies(n) {
+            let mut best: Option<usize> = None;
+            for &raw in copies {
+                let i = raw as usize;
+                let owner = modules.of_const(i);
+                let ok = in_loaded(owner)
+                    || (modules.has_adopted(i) && modules.holders(None, i).any(|h| in_loaded(h)));
+                if ok && best.is_none_or(|bi| cmp_copy_rank(&self.st.names, modules, rank, i, bi).is_gt()) {
+                    best = Some(i);
+                }
+            }
+            let Some(i) = best else { return false };
+            i
+        } else {
+            let Some(i) = self.env.index_of(n) else { return false };
+            let owner = modules.of_const(i);
+            let ok = in_loaded(owner)
+                || (modules.has_adopted(i) && modules.holders(None, i).any(|h| in_loaded(h)));
+            if !ok { return false; }
+            i
+        };
+        let mut p = self.env.at(&self.st, idx).ty;
+        for _ in 0..args {
+            let E::Pi(_, _, _, body) = self.st.get(p) else { return false };
+            p = body;
+        }
+        matches!(self.st.get(p), E::Sort(l) if self.st.lv.is_zero(l))
     }
 
     /// Lean's `isPropCheap`: whether `ty` is `∀ ..., p xs...` where `p`'s type is `∀ args..., Prop` with as many `args`

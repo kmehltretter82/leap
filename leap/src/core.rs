@@ -1151,30 +1151,85 @@ impl Core for Meta {
                     && modules.holders(None, idx).any(|m| in_loaded(loaded_bits, m)))
         }
         impl<'a> Walk<'a> {
-            fn find_private(&mut self, c: Name) -> Option<&'a crate::env::Const> {
-                if let Some(copies) = self.meta.env.copies(c) {
-                    let modules = self.modules;
-                    let loaded_bits = self.loaded_bits;
-                    let names = &self.meta.st.names;
-                    let rank = self.rank.get_or_insert_with(|| modules.import_rank_of(self.imports));
-                    let mut best: Option<usize> = None;
-                    for &raw in copies {
-                        let i = raw as usize;
-                        if !in_closure(modules, loaded_bits, i) {
-                            continue;
-                        }
-                        if best.is_none_or(|bi| {
-                            crate::meta::cmp_copy_rank(names, modules, rank, i, bi).is_gt()
-                        }) {
-                            best = Some(i);
+            fn resolve_slots(&mut self, name: Name, slots: &[u32]) -> Result<Option<&'a crate::env::Const>, ImportRootError> {
+                let modules = self.modules;
+                let loaded_bits = self.loaded_bits;
+                let rank = self.rank.get_or_insert_with(|| modules.import_rank_of(self.imports));
+                let in_mod = |m: u32| in_loaded(loaded_bits, m);
+                let mut copies: Vec<(u32, u32, &'a crate::env::Const, bool, Expr, u32)> = Vec::new();
+                for &i in slots {
+                    let c = self.meta.env.at(&self.meta.st, i as usize);
+                    for (holder, c, lossy, ty) in modules.private_holders(in_mod, i as usize, c) {
+                        let Some(&r) = rank.get(holder as usize) else { continue };
+                        if r == u32::MAX { continue; }
+                        copies.push((r, holder, c, lossy, ty, i));
+                    }
+                }
+                copies.sort_by_key(|&(r, _, _, _, _, slot)| (r, slot));
+                copies.dedup_by(|later, earlier| {
+                    if later.1 == earlier.1 { std::mem::swap(later, earlier); true } else { false }
+                });
+                let Some(&(_, first, mut kept, mut kept_lossy, mut kept_ty, _)) = copies.first() else {
+                    return Ok(None);
+                };
+                if copies.len() == 1 {
+                    return Ok(Some(kept));
+                }
+                let is_prop = |ty: Expr| self.meta.is_prop_cheap_private(modules, rank, &in_mod, ty);
+                let mut exact_ty = (!kept_lossy).then_some(kept_ty);
+                for &(_, owner, c, lossy, ty, _) in &copies[1..] {
+                    if !lossy {
+                        if let Some(ety) = exact_ty {
+                            if !self.meta.st.expr_eqv(ty, ety) {
+                                let names = &self.meta.st.names;
+                                return Err(ImportRootError::Conflict(format!(
+                                    "import {} failed, environment already contains '{}' from {}",
+                                    names.module_text(modules.name(owner)),
+                                    names.display(name),
+                                    names.module_text(modules.name(first)),
+                                )));
+                            }
+                        } else {
+                            exact_ty = Some(ty);
                         }
                     }
-                    return best.map(|i| self.meta.env.at(&self.meta.st, i));
+                    if self.meta.subsumes_typed(c, lossy, ty, kept, kept_lossy, kept_ty, is_prop) {
+                        kept = c;
+                        kept_lossy = lossy;
+                        kept_ty = ty;
+                    } else if !self.meta.subsumes_typed(kept, kept_lossy, kept_ty, c, lossy, ty, is_prop) {
+                        let names = &self.meta.st.names;
+                        return Err(ImportRootError::Conflict(format!(
+                            "import {} failed, environment already contains '{}' from {}",
+                            names.module_text(modules.name(owner)),
+                            names.display(name),
+                            names.module_text(modules.name(first)),
+                        )));
+                    }
                 }
-                let idx = self.meta.env.index_of(c)?;
-                in_closure(self.modules, self.loaded_bits, idx).then(|| self.meta.env.at(&self.meta.st, idx))
+                Ok(Some(kept))
             }
-            fn collect_expr(&mut self, root: Expr, acc: &mut rustc_hash::FxHashSet<Name>, lowlink: &mut usize) {
+            fn find_private(&mut self, c: Name) -> Result<Option<&'a crate::env::Const>, ImportRootError> {
+                if let Some(copies) = self.meta.env.copies(c) {
+                    return self.resolve_slots(c, copies);
+                }
+                let Some(idx) = self.meta.env.index_of(c) else {
+                    return Ok(None);
+                };
+                if !in_closure(self.modules, self.loaded_bits, idx) {
+                    return Ok(None);
+                }
+                if self.modules.has_adopted(idx) {
+                    return self.resolve_slots(c, &[idx as u32]);
+                }
+                Ok(Some(self.meta.env.at(&self.meta.st, idx)))
+            }
+            fn collect_expr(
+                &mut self,
+                root: Expr,
+                acc: &mut rustc_hash::FxHashSet<Name>,
+                lowlink: &mut usize,
+            ) -> Result<(), ImportRootError> {
                 use crate::expr::E;
                 let mut expr_seen = rustc_hash::FxHashSet::default();
                 let mut work = vec![root];
@@ -1203,55 +1258,73 @@ impl Core for Meta {
                     }
                 }
                 for n in consts {
-                    self.collect(n, acc, lowlink);
+                    self.collect(n, false, acc, lowlink)?;
                 }
+                Ok(())
             }
-            fn collect(&mut self, c: Name, acc: &mut rustc_hash::FxHashSet<Name>, lowlink: &mut usize) {
+            fn collect(
+                &mut self,
+                c: Name,
+                require_present: bool,
+                acc: &mut rustc_hash::FxHashSet<Name>,
+                lowlink: &mut usize,
+            ) -> Result<(), ImportRootError> {
                 if let Some(axs) = self.seen.get(&c) {
                     acc.extend(axs.iter().copied());
-                    return;
+                    return Ok(());
                 }
                 if let Some(&i) = self.index.get(&c) {
                     *lowlink = (*lowlink).min(i);
-                    return;
+                    return Ok(());
                 }
+                let Some(k) = self.find_private(c)? else {
+                    if require_present {
+                        return Err(ImportRootError::Conflict(format!(
+                            "unknown imported constant '{}' while collecting axioms",
+                            self.meta.st.names.display(c),
+                        )));
+                    }
+                    // Constants absent from the module listing (such as kernel-only recursors) contribute no axioms.
+                    return Ok(());
+                };
                 let idx = self.stack.len();
                 self.index.insert(c, idx);
                 self.stack.push(c);
                 let mut local_axs = rustc_hash::FxHashSet::default();
                 let mut local_lowlink = idx;
-                if let Some(k) = self.find_private(c) {
-                    match &k.kind {
-                        crate::env::Kind::Axiom => {
-                            local_axs.insert(c);
-                            let ty = k.ty;
-                            self.collect_expr(ty, &mut local_axs, &mut local_lowlink);
-                        }
-                        crate::env::Kind::Def { value, .. } | crate::env::Kind::Opaque { value, .. } => {
-                            let (ty, val) = (k.ty, *value);
-                            self.collect_expr(ty, &mut local_axs, &mut local_lowlink);
-                            self.collect_expr(val, &mut local_axs, &mut local_lowlink);
-                        }
-                        crate::env::Kind::Thm { value, .. } => {
-                            let ty = k.ty;
-                            let val = self.meta.env.thm_value(&self.meta.st, value);
-                            self.collect_expr(ty, &mut local_axs, &mut local_lowlink);
-                            if let Some(val) = val {
-                                self.collect_expr(val, &mut local_axs, &mut local_lowlink);
-                            }
-                        }
-                        crate::env::Kind::Quot(_) => {}
-                        crate::env::Kind::Ctor { .. } | crate::env::Kind::Rec { .. } => {
-                            let ty = k.ty;
-                            self.collect_expr(ty, &mut local_axs, &mut local_lowlink);
-                        }
-                        crate::env::Kind::Induct { ctors, .. } => {
-                            let ty = k.ty;
-                            let ctors = ctors.to_vec();
-                            self.collect_expr(ty, &mut local_axs, &mut local_lowlink);
-                            for ctor in ctors {
-                                self.collect(ctor, &mut local_axs, &mut local_lowlink);
-                            }
+                match &k.kind {
+                    crate::env::Kind::Axiom => {
+                        local_axs.insert(c);
+                        let ty = k.ty;
+                        self.collect_expr(ty, &mut local_axs, &mut local_lowlink)?;
+                    }
+                    crate::env::Kind::Def { value, .. } | crate::env::Kind::Opaque { value, .. } => {
+                        let (ty, val) = (k.ty, *value);
+                        self.collect_expr(ty, &mut local_axs, &mut local_lowlink)?;
+                        self.collect_expr(val, &mut local_axs, &mut local_lowlink)?;
+                    }
+                    crate::env::Kind::Thm { value, .. } => {
+                        let ty = k.ty;
+                        let Some(val) = self.meta.env.thm_value(&self.meta.st, value) else {
+                            return Err(ImportRootError::Conflict(format!(
+                                "missing proof body for imported theorem '{}' while collecting axioms",
+                                self.meta.st.names.display(c),
+                            )));
+                        };
+                        self.collect_expr(ty, &mut local_axs, &mut local_lowlink)?;
+                        self.collect_expr(val, &mut local_axs, &mut local_lowlink)?;
+                    }
+                    crate::env::Kind::Quot(_) => {}
+                    crate::env::Kind::Ctor { .. } | crate::env::Kind::Rec { .. } => {
+                        let ty = k.ty;
+                        self.collect_expr(ty, &mut local_axs, &mut local_lowlink)?;
+                    }
+                    crate::env::Kind::Induct { ctors, .. } => {
+                        let ty = k.ty;
+                        let ctors = ctors.to_vec();
+                        self.collect_expr(ty, &mut local_axs, &mut local_lowlink)?;
+                        for ctor in ctors {
+                            self.collect(ctor, false, &mut local_axs, &mut local_lowlink)?;
                         }
                     }
                 }
@@ -1265,6 +1338,7 @@ impl Core for Meta {
                 }
                 acc.extend(result);
                 *lowlink = (*lowlink).min(local_lowlink);
+                Ok(())
             }
         }
 
@@ -1281,7 +1355,7 @@ impl Core for Meta {
         for &c in requested {
             let mut acc = rustc_hash::FxHashSet::default();
             let mut lowlink = 0;
-            walk.collect(c, &mut acc, &mut lowlink);
+            walk.collect(c, true, &mut acc, &mut lowlink)?;
         }
         Ok(())
     }
