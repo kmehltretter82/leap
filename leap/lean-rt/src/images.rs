@@ -132,8 +132,8 @@ impl ColdModules {
     fn of(modules: &[Module]) -> Self {
         let mut cold = Self::default();
         for (i, module) in modules.iter().enumerate() {
-            let Some(Cold { deferred, .. }) = &module.cold else { continue };
-            let Some(exts) = &deferred.exts else { cold.unnamed.push(i); continue };
+            let Some(cold) = module.cold.as_deref() else { continue };
+            let Some(exts) = &cold.deferred.exts else { cold.unnamed.push(i); continue };
             for ext in exts.iter() {
                 match cold.named.get_mut(ext.as_str()) {
                     Some(modules) => modules.push(i),
