@@ -1026,19 +1026,20 @@ impl<C: Core> Elab<C> {
     fn simp_impl(&mut self, ctx: &mut SimpCtx, e: Expr) -> R<SRes> {
         if ctx.cfg.memoize {
             let key = ctx.alpha_keys.key(self.m.st_ref(), e);
-            if let Some(&r) = ctx.cache.get(&key) {
+            let hit = ctx.cache.get(&key).copied().or_else(|| {
+                if ctx.hyp_cache.is_empty() {
+                    return None;
+                }
+                let ek = ctx.exact_keys.key(self.m.st_ref(), e);
+                let r = *ctx.hyp_cache.get(&ek)?;
+                if r.cache {
+                    ctx.cache.insert(key, e, r);
+                }
+                Some(r)
+            });
+            if let Some(r) = hit {
                 crate::units::unit(crate::units::Path::Traverse);
                 return Ok(r);
-            }
-            if !ctx.hyp_cache.is_empty() {
-                let ek = ctx.exact_keys.key(self.m.st_ref(), e);
-                if let Some(&r) = ctx.hyp_cache.get(&ek) {
-                    if r.cache {
-                        ctx.cache.insert(key, e, r);
-                    }
-                    crate::units::unit(crate::units::Path::Traverse);
-                    return Ok(r);
-                }
             }
         }
         if self.m.is_proof(e)? {
