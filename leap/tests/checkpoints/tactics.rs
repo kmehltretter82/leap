@@ -938,3 +938,10 @@ fn big_numbers_are_offsets() {
 fn big_numbers_are_literals() {
     check_project(&[("CompPoly", include_str!("../fixtures/big_nat_literals.lean"))]);
 }
+
+/// `open … in` before a tactic that Lean code has the elaborator run: the linter of `open` runs as a command, and the
+/// tactics around it keep their metavariables.
+#[test]
+fn open_in_a_nested_tactic_keeps_the_metavariables_around_it() {
+    check_project(&[("CompPoly", include_str!("../fixtures/open_in_nested_tactic.lean"))]);
+}
