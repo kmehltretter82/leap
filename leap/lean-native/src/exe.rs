@@ -557,7 +557,7 @@ impl ExeFun<'_, '_> {
     }
     pub(crate) fn static_byte_array_ptr(&mut self, bytes: &[u8]) -> String {
         let id = self.m.intern_byte_array(bytes);
-        format!("@ba.{id}")
+        format!("@ba.{}.{id}", self.m.mod_tag)
     }
     pub(crate) fn coerce(&mut self, v: &str, from_ptr: bool, to_ptr: bool) -> String {
         if from_ptr == to_ptr {
@@ -3413,18 +3413,23 @@ pub fn emit_exe_module_cgus(
     // (`m_rc = 0, m_cs_sz = 0, m_other = 1, m_tag = 248`).
     for (id, bytes) in m.byte_array_lits.iter().enumerate() {
         let sz = bytes.len();
-        if sz == 0 {
-            let _ = writeln!(
-                out,
-                "@ba.{id} = private unnamed_addr constant {{ i32, i16, i8, i8, i64, i64 }} {{ i32 0, i16 0, i8 1, i8 248, i64 0, i64 0 }}, align 8"
-            );
+        let sym_bare = format!("ba.{mod_tag}.{id}");
+        let def_single = if sz == 0 {
+            format!(
+                "@{sym_bare} = private unnamed_addr constant {{ i32, i16, i8, i8, i64, i64 }} {{ i32 0, i16 0, i8 1, i8 248, i64 0, i64 0 }}, align 8\n"
+            )
         } else {
-            let _ = writeln!(
-                out,
-                "@ba.{id} = private unnamed_addr constant {{ i32, i16, i8, i8, i64, i64, [{sz} x i8] }} {{ i32 0, i16 0, i8 1, i8 248, i64 {sz}, i64 {sz}, [{sz} x i8] c\"{}\" }}, align 8",
+            format!(
+                "@{sym_bare} = private unnamed_addr constant {{ i32, i16, i8, i8, i64, i64, [{sz} x i8] }} {{ i32 0, i16 0, i8 1, i8 248, i64 {sz}, i64 {sz}, [{sz} x i8] c\"{}\" }}, align 8\n",
                 bytes_lit(bytes)
-            );
-        }
+            )
+        };
+        mod_globals.push(ModGlobal {
+            sym_bare: sym_bare.clone(),
+            is_local: true,
+            def_single,
+            ext_decl: format!("@{sym_bare} = external dso_local hidden constant i8\n"),
+        });
     }
     // Local static simple ground declarations (`SimpleGroundExpr.lean` / `EmitC.lean:309`).
     for (sym, def) in ground_defs {
