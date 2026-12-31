@@ -39,9 +39,9 @@ theorem after_a_failure (p : Prop) (h : p) : p := by
 
 /--
 error: Type mismatch
-  Inner.one
+  h
 has type
-  1 = 1
+  q
 but is expected to have type
   p
 -/
@@ -49,7 +49,7 @@ but is expected to have type
 theorem with_an_error (p q : Prop) (h : q) : p ∧ q := by
   nested
     constructor
-    · open Inner in exact one
+    · open Inner in exact h
     · open Inner in exact h
 
 theorem in_a_term : 1 = 1 := by
