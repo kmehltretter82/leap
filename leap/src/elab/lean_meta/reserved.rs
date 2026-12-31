@@ -399,7 +399,7 @@ pub(in crate::elab) fn could_match_builtin_reserved_suffix(s: &[u8]) -> bool {
 }
 
 #[inline]
-fn could_match_builtin_reserved_name(lname: Ref<'_, lean_rt::views::Name>) -> bool {
+pub(super) fn could_match_builtin_reserved_name(lname: Ref<'_, lean_rt::views::Name>) -> bool {
     let lean_rt::views::NameView::Str(v) = lname.view() else { return false };
     could_match_builtin_reserved_suffix(v.str().bytes())
 }
@@ -470,7 +470,7 @@ fn verify_builtin_pred_array<C: Core>(rt: &Rt<MetaHost<C>>, arr: Ref<'_, lean_rt
     true
 }
 
-fn only_builtin_reserved_predicates<C: Core>(rt: &mut Rt<MetaHost<C>>, env: Ref<'_>) -> R<bool> {
+pub(super) fn only_builtin_reserved_predicates<C: Core>(rt: &mut Rt<MetaHost<C>>, env: Ref<'_>) -> R<bool> {
     if rt.host.reserved_preds.handles.is_none() {
         let Some(ext_id) = rt.find_str("_private.Lean.ResolveName.0.Lean.reservedNamePredsExt") else {
             rt.host.reserved_preds.handles = Some(None);

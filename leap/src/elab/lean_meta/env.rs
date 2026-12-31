@@ -3695,10 +3695,12 @@ impl<'a> Env<'a> {
     /// Whether it is recording dependencies (`Environment.isRecordingDeps`); a kernel environment does not.
     #[inline(always)]
     pub(super) fn is_recording_deps(self) -> bool { self.full() && self.env.scalar_field::<u8>(13, 1) != 0 }
-    /// Whether this environment uses Lean's module system.
-    pub(super) fn is_module(self) -> bool {
-        self.kernel.downcast::<lean::KernelEnvironment>().expect("resolved kernel environment").header().is_module()
+    /// Its header (`Environment.header`).
+    pub(super) fn header(self) -> Ref<'a, lean::EnvironmentHeader> {
+        self.kernel.downcast::<lean::KernelEnvironment>().expect("resolved kernel environment").header()
     }
+    /// Whether this environment uses Lean's module system.
+    pub(super) fn is_module(self) -> bool { self.header().is_module() }
 }
 
 /// The extension states of the checked kernel environment of `env` (borrowed), waiting for it.
@@ -6710,6 +6712,37 @@ lean_rt::prim! {
 }
 
 lean_rt::prim! {
+    /// `resolvePrivateName (env) (opts) (declName)`, whose own code tries `declName` as a private name of the module and of each
+    /// `import all` one. There is none when the table of names has no private name of these modules that begins as `declName`
+    /// does, and nothing else can answer: a reserved name, a constant that a proof or Lean's own state holds, another header.
+    fn resolve_private_name[C: Core](rt: H<C>, env: Obj, opts: Ref, name: Obj) -> Obj {
+        let checked_env = Env::of(env.borrow())?;
+        if checked_env.engine() && !checked_env.exporting() && !has_lean_async(checked_env)
+            && !super::reserved::could_match_builtin_reserved_name(name.borrow().downcast().map_err(Trap)?)
+        {
+            let module = rt.elab().module;
+            let own_header = header(rt, module)?.ref_handle().same(checked_env.header().erase());
+            let n = super::syntax::native_name_ref(&mut rt.host, name.borrow());
+            let e = rt.elab();
+            let imported = if checked_env.is_module() { e.m.import_all_modules().len() } else { 0 };
+            if own_header && !e.m.st_ref().names.is_private(n)
+                && (0..=imported).all(|i| {
+                    let m = if i == 0 { module } else { e.m.import_all_modules()[i - 1] };
+                    let names = &mut e.m.st().names;
+                    let prefix = names.private_prefix(m);
+                    !names.begins_private(prefix, n)
+                })
+                && !e.m.env().public_proof_may_declare(e.m.st_ref(), n)
+                && super::reserved::only_builtin_reserved_predicates(rt, env.borrow())?
+            {
+                return Ok(Obj::scalar(0));
+            }
+        }
+        rt.fallback_fn((env, opts, name))
+    }
+}
+
+lean_rt::prim! {
     fn is_imported_const[C: Core](rt: H<C>, env: Ref, name: Ref) -> u8 {
         let checked_env = Env::of(env)?;
         if !checked_env.engine() {
@@ -9660,6 +9693,21 @@ pub(super) fn same_ext_states<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, stamp: &
         }
     }
     Ok(true)
+}
+
+/// What an extension's state in the live environment is made from, apart from the module's records.
+#[derive(PartialEq)]
+pub(super) struct LiveStateMark {
+    state: Option<State>,
+    scopes: u64,
+}
+
+/// The mark of extension `ext` (an `EnvExtension`, borrowed) in the live environment: with an equal one, it has the entries it had
+/// then, and those of the records made since. `None` in a realization or a forwarded command, which have states of their own.
+pub(super) fn live_state_mark<C: Core>(rt: &Rt<H<C>>, ext: Ref<'_>) -> Option<LiveStateMark> {
+    let exts = &rt.host.exts;
+    (exts.forwarded_exts.is_none() && exts.realizations.active() == 0)
+        .then(|| LiveStateMark { state: exts.base.get(&ext_idx(ext)).cloned(), scopes: exts.scope_log.rev() })
 }
 
 /// The state of extension `ext` (an `EnvExtension`, borrowed) in the current live environment of `module`,
@@ -20481,6 +20529,7 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
         ("Lean.Environment.findTask", find_task::<C>()),
         ("Lean.Environment.findAsync?", find_async::<C>()),
         ("Lean.Environment.isImportedConst", is_imported_const::<C>()),
+        ("_private.Lean.ResolveName.0.Lean.ResolveName.resolvePrivateName", resolve_private_name::<C>()),
         ("Lean.Environment.containsOnBranch", is_imported::<C>()),
         ("Lean.Environment.getModuleIdxFor?", module_idx::<C>()),
         ("Lean.Environment.getModuleIdx?", module_idx_of_name::<C>()),

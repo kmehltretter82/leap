@@ -218,11 +218,14 @@ impl Tasks {
             || !self.sched.runnable.is_empty()
             || self.sched.fibers.iter().enumerate().any(|(i, f)| i != self.sched.current && i != 0 && f.is_some())
     }
+    /// Give up a task that never runs. Another thread can hold it longer, but its action is this one's.
+    fn forget(task: Obj) { drop(task.borrow().task_replace_action(Obj::scalar(0))); }
     /// Discard queued tasks and suspended fibers whose elaboration context is ending.
     pub fn end_declaration(&mut self) {
         for queue in &mut self.ready {
             for task in queue.drain(..) {
                 self.contexts.remove(&(task.borrow().addr()));
+                Self::forget(task);
             }
         }
         self.event_completions.clear();
@@ -550,6 +553,8 @@ fn process_shared_completions<H: Host>(rt: &mut Rt<H>, force: bool) -> R<bool> {
 
 impl Drop for Tasks {
     fn drop(&mut self) {
+        for task in self.ready.iter_mut().flat_map(|q| q.drain(..)) { Self::forget(task); }
+        for task in self.dependents.drain().flat_map(|(_, (_, waiting))| waiting) { Self::forget(task); }
         SHARED_STATE.lock().unwrap().runtimes.remove(&self.id);
         notify_shared_completion();
     }
@@ -1232,6 +1237,27 @@ mod tests {
             assert!(rt.import_thunks);
         });
         assert!(!rt.import_thunks);
+    }
+
+    /// Sharing a task that hasn't run leaves its action, which can hold results of this runtime's, to its scheduler. Another
+    /// thread can be the last to hold a task whose scheduler has ended.
+    #[test]
+    fn a_shared_task_leaves_its_action_to_its_scheduler() {
+        let mut rt = Rt::new(NoHost);
+        let local = Obj::completed_task(Obj::ctor(0, [Obj::scalar(1)], 0), rt.tasks.id);
+        assert!(!local.borrow().task_state().converted);
+        for persistent in [false, true] {
+            let task = pending_task(&mut rt, action(START, Obj::scalar(0), local.clone(), 0));
+            if persistent { task.clone().mark_persistent() } else { task.mark_mt() }
+            assert!(local.borrow().ref_count() > 0);
+            rt.tasks.ready[0].push_back(task.clone());
+            if persistent { rt.tasks.end_declaration() } else {
+                let ended = std::mem::replace(&mut rt.tasks, Tasks::new());
+                drop(ended);
+            }
+            assert_eq!(task.borrow().task_action_scalar(), Some(0));
+        }
+        assert_eq!(local.borrow().ref_count(), 1);
     }
 
     #[test]

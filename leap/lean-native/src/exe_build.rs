@@ -272,17 +272,21 @@ impl ExeCompileFlags {
         args
     }
 
-    fn llc_args(&self) -> Vec<String> {
+    fn llc_args(&self, force_o0: bool) -> Vec<String> {
         let mut args: Vec<String> = EXE_LLC.iter().map(|s| (*s).to_owned()).collect();
-        if let Some(opt) = &self.opt_level {
-            let llc_opt = match opt.as_str() {
+        let llc_opt = if force_o0 {
+            Some("-O0")
+        } else {
+            self.opt_level.as_deref().map(|opt| match opt {
                 "-Os" | "-Oz" => "-O2",
                 other => other,
-            };
+            })
+        };
+        if let Some(opt_flag) = llc_opt {
             if let Some(slot) = args.iter_mut().find(|a| a.starts_with("-O")) {
-                *slot = llc_opt.to_owned();
+                *slot = opt_flag.to_owned();
             } else {
-                args.push(llc_opt.to_owned());
+                args.push(opt_flag.to_owned());
             }
         }
         if let Some(cpu) = &self.mcpu {
@@ -474,19 +478,152 @@ fn apply_size_opt_attrs(ll_src: &str, attr: &str) -> String {
 /// Compile in-memory LLVM IR text directly to a relocatable object file `obj` via bundled `opt`/`llc`,
 /// writing atomically through a temporary file next to `obj`.
 pub fn compile_ll_str_to_obj(ll_src: &str, obj: &Path, flags: &ExeCompileFlags) -> Result<(), String> {
-    compile_ll_str_with_bc_to_obj(ll_src.to_owned(), None, obj, flags)
+    compile_cgu_ll_to_obj(ll_src.to_owned(), false, obj, flags)
+}
+
+/// Compile one in-memory LLVM IR CGU to relocatable object `obj` via piped `opt | llc` (zero
+/// intermediate `.ll`/`.bc` files on disk), or directly via `llc -O0` when `is_cold` (unless
+/// `-Os`/`-Oz` requests size optimization) or when `-O0` was explicitly requested. Takes ownership
+/// of `ll_src` so the IR buffer is freed as soon as it is written into the pipe.
+pub fn compile_cgu_ll_to_obj(
+    ll_src: String,
+    is_cold: bool,
+    obj: &Path,
+    flags: &ExeCompileFlags,
+) -> Result<(), String> {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+
+    let bin = crate::tools();
+    if let Some(parent) = obj.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let tmp = obj.with_extension(format!("o.tmp{}", leap_sys::fs::unique_name()));
+    let want_size_opt = matches!(flags.opt_level.as_deref(), Some("-Os") | Some("-Oz"));
+    let direct_o0 = flags.opt_level.as_deref() == Some("-O0") || (is_cold && !want_size_opt);
+
+    let res = if direct_o0 {
+        let llc_args = flags.llc_args(true);
+        let mut llc = Command::new(bin.join("llc"))
+            .args(&llc_args)
+            .arg("-")
+            .arg("-o")
+            .arg(&tmp)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("running llc: {e}"))?;
+        let mut stdin = llc.stdin.take().expect("llc stdin");
+        let mut stderr = llc.stderr.take().expect("llc stderr");
+        let mut err_buf = Vec::new();
+        leap_sys::process::scope(|s| {
+            s.spawn(move || {
+                let _ = stdin.write_all(ll_src.as_bytes());
+                drop(ll_src);
+                drop(stdin);
+            });
+            let _ = stderr.read_to_end(&mut err_buf);
+        });
+        let status = llc.wait().map_err(|e| format!("waiting for llc: {e}"))?;
+        if status.success() {
+            std::fs::rename(&tmp, obj).map_err(|e| e.to_string())
+        } else {
+            Err(format!("llc failed: {}", String::from_utf8_lossy(&err_buf).trim()))
+        }
+    } else {
+        let ir_to_send = if let Some(attr) = flags.size_opt_attr() {
+            let patched = apply_size_opt_attrs(&ll_src, attr);
+            drop(ll_src);
+            patched
+        } else {
+            ll_src
+        };
+        let opt_args = flags.opt_args();
+        let llc_args = flags.llc_args(false);
+        let mut opt = Command::new(bin.join("opt"))
+            .args(&opt_args)
+            .arg("-")
+            .arg("-o")
+            .arg("-")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("running opt: {e}"))?;
+        let opt_stdout = opt.stdout.take().expect("opt stdout");
+        let llc_spawn = Command::new(bin.join("llc"))
+            .args(&llc_args)
+            .arg("-")
+            .arg("-o")
+            .arg(&tmp)
+            .stdin(Stdio::from(opt_stdout))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut llc = match llc_spawn {
+            Ok(child) => child,
+            Err(e) => {
+                let _ = opt.kill();
+                let _ = opt.wait();
+                return Err(format!("running llc: {e}"));
+            }
+        };
+        let mut opt_stdin = opt.stdin.take().expect("opt stdin");
+        let mut opt_stderr = opt.stderr.take().expect("opt stderr");
+        let mut llc_stderr = llc.stderr.take().expect("llc stderr");
+        let mut opt_err = Vec::new();
+        let mut llc_err = Vec::new();
+        leap_sys::process::scope(|s| {
+            s.spawn(move || {
+                let _ = opt_stdin.write_all(ir_to_send.as_bytes());
+                drop(ir_to_send);
+                drop(opt_stdin);
+            });
+            s.spawn(|| {
+                let _ = opt_stderr.read_to_end(&mut opt_err);
+            });
+            let _ = llc_stderr.read_to_end(&mut llc_err);
+        });
+        let llc_status = llc.wait().map_err(|e| format!("waiting for llc: {e}"))?;
+        let opt_status = opt.wait().map_err(|e| format!("waiting for opt: {e}"))?;
+        if opt_status.success() && llc_status.success() {
+            std::fs::rename(&tmp, obj).map_err(|e| e.to_string())
+        } else {
+            let mut msg = String::new();
+            let oe = String::from_utf8_lossy(&opt_err);
+            let le = String::from_utf8_lossy(&llc_err);
+            if !oe.trim().is_empty() {
+                msg.push_str(oe.trim());
+            }
+            if !le.trim().is_empty() {
+                if !msg.is_empty() {
+                    msg.push_str(" | ");
+                }
+                msg.push_str(le.trim());
+            }
+            Err(format!("opt/llc failed: {msg}"))
+        }
+    };
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
 }
 
 /// Compile in-memory LLVM IR text, optionally linked with companion LLVM bitcode `extra_bc` via
 /// bundled `llvm-link` (so `@[extern c inline]` shims inline directly into their callers), to a
 /// relocatable object file `obj` via bundled `opt`/`llc`. Takes ownership of `ll_src` so the IR
-/// string is freed as soon as it is written to disk, before `llvm-link`/`opt`/`llc` run.
+/// string is freed as soon as it is written to disk or piped, before `llvm-link`/`opt`/`llc` finish.
 pub fn compile_ll_str_with_bc_to_obj(
     ll_src: String,
     extra_bc: Option<&Path>,
     obj: &Path,
     flags: &ExeCompileFlags,
 ) -> Result<(), String> {
+    let Some(shim_bc) = extra_bc else {
+        return compile_cgu_ll_to_obj(ll_src, false, obj, flags);
+    };
     let bin = crate::tools();
     if let Some(parent) = obj.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
@@ -500,37 +637,49 @@ pub fn compile_ll_str_with_bc_to_obj(
         std::fs::write(&ll, &ll_src).map_err(|e| format!("{}: {e}", ll.display()))?;
         drop(ll_src);
     }
-    let linked = if let Some(shim_bc) = extra_bc {
-        let linked_bc = obj.with_extension(format!("linked.{}.bc", leap_sys::fs::unique_name()));
-        let link_res = crate::run(
-            Command::new(bin.join("llvm-link"))
-                .arg(&ll)
-                .arg(shim_bc)
-                .arg("-o")
-                .arg(&linked_bc),
-        );
-        let _ = std::fs::remove_file(&ll);
-        if let Err(e) = link_res {
-            let _ = std::fs::remove_file(&linked_bc);
-            return Err(e);
-        }
-        linked_bc
-    } else {
-        ll
-    };
-    compile_ll_to_o(&bin, &linked, obj, flags)
+    let linked_bc = obj.with_extension(format!("linked.{}.bc", leap_sys::fs::unique_name()));
+    let link_res = crate::run(
+        Command::new(bin.join("llvm-link"))
+            .arg(&ll)
+            .arg(shim_bc)
+            .arg("-o")
+            .arg(&linked_bc),
+    );
+    let _ = std::fs::remove_file(&ll);
+    if let Err(e) = link_res {
+        let _ = std::fs::remove_file(&linked_bc);
+        return Err(e);
+    }
+    compile_ll_to_o(&bin, &linked_bc, obj, flags)
 }
 
 fn compile_ll_to_o(bin: &Path, ll: &Path, obj: &Path, flags: &ExeCompileFlags) -> Result<(), String> {
     let bc = obj.with_extension(format!("opt.{}.bc", leap_sys::fs::unique_name()));
     let tmp = obj.with_extension(format!("o.tmp{}", leap_sys::fs::unique_name()));
     let opt_args = flags.opt_args();
-    let llc_args = flags.llc_args();
+    let llc_args = flags.llc_args(false);
     let res = crate::run(Command::new(bin.join("opt")).args(&opt_args).arg(ll).arg("-o").arg(&bc))
         .and_then(|()| crate::run(Command::new(bin.join("llc")).args(&llc_args).arg(&bc).arg("-o").arg(&tmp)))
         .and_then(|()| std::fs::rename(&tmp, obj).map_err(|e| e.to_string()));
     let _ = std::fs::remove_file(&bc);
     let _ = std::fs::remove_file(ll);
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// Merge multiple relocatable ELF object files into a single relocatable object (`-r`) using
+/// bundled `rust-lld` (used when Lake's external-target link helper expects one `.o` per module).
+pub fn merge_relocatable_objects(objs: &[PathBuf], output: &Path) -> Result<(), String> {
+    let bin = crate::tools();
+    let tmp = output.with_extension(format!("merged.o.tmp.{}", leap_sys::fs::unique_name()));
+    let mut cmd = Command::new(bin.join("rust-lld"));
+    cmd.args(["-flavor", "gnu", "-r", "-o"])
+        .arg(&tmp)
+        .args(objs);
+    let res = crate::run(&mut cmd)
+        .and_then(|()| std::fs::rename(&tmp, output).map_err(|e| e.to_string()));
     if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -728,8 +877,9 @@ mod tests {
         assert!(f.debug);
         assert!(f.unapplied_flags.is_empty(), "{:?}", f.unapplied_flags);
         assert!(f.opt_args().iter().any(|a| a == "-O1"));
-        assert!(f.llc_args().iter().any(|a| a == "-O1"));
-        assert!(f.llc_args().iter().any(|a| a == "-frame-pointer=all"));
+        assert!(f.llc_args(false).iter().any(|a| a == "-O1"));
+        assert!(f.llc_args(true).iter().any(|a| a == "-O0"));
+        assert!(f.llc_args(false).iter().any(|a| a == "-frame-pointer=all"));
 
         let f_warn = ExeCompileFlags::from_leanc_args([
             "-Wall",
@@ -761,7 +911,7 @@ mod tests {
         assert!(!f_os.debug);
         assert_eq!(f_os.size_opt_attr(), Some("optsize"));
         assert!(f_os.opt_args().iter().any(|a| a == "-O2"));
-        assert!(f_os.llc_args().iter().any(|a| a == "-O2"));
+        assert!(f_os.llc_args(false).iter().any(|a| a == "-O2"));
         assert_eq!(f_os.c_shim_args, vec!["-DFOO=1", "-I", "/tmp/inc"]);
         assert!(f_os.shim_clang_args().iter().any(|a| a == "-Os"));
         assert!(f_os.shim_clang_args().iter().any(|a| a == "-DFOO=1"));
@@ -783,7 +933,7 @@ mod tests {
             assert_eq!(f_arch.mcpu.as_deref(), Some("x86-64-v3"));
             assert_eq!(f_arch.mattrs, vec!["+avx2", "-fma"]);
             assert!(f_arch.opt_args().iter().any(|a| a == "-mcpu=x86-64-v3"));
-            assert!(f_arch.llc_args().iter().any(|a| a == "-mattr=+avx2,-fma"));
+            assert!(f_arch.llc_args(false).iter().any(|a| a == "-mattr=+avx2,-fma"));
         }
     }
 
@@ -804,7 +954,29 @@ mod tests {
             let obj = dir.join(format!("out{}.o", args[0]));
             compile_ll_str_to_obj(ll, &obj, &flags).unwrap_or_else(|e| panic!("failed {:?}: {e}", args));
             assert!(obj.is_file());
+            let cold_obj = dir.join(format!("cold{}.o", args[0]));
+            compile_cgu_ll_to_obj(ll.to_owned(), true, &cold_obj, &flags)
+                .unwrap_or_else(|e| panic!("cold failed {:?}: {e}", args));
+            assert!(cold_obj.is_file());
         }
+        // Malformed IR must fail cleanly without deadlocking on piped stdin/stderr.
+        let bad_obj = dir.join("bad.o");
+        let err = compile_cgu_ll_to_obj(
+            "not valid llvm ir".to_owned(),
+            false,
+            &bad_obj,
+            &ExeCompileFlags::default(),
+        );
+        assert!(err.is_err());
+        assert!(!bad_obj.exists());
+        let cold_err = compile_cgu_ll_to_obj(
+            "not valid llvm ir".to_owned(),
+            true,
+            &bad_obj,
+            &ExeCompileFlags::default(),
+        );
+        assert!(cold_err.is_err());
+        assert!(!bad_obj.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

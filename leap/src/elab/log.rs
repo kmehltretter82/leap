@@ -42,6 +42,9 @@ pub(crate) struct Message {
     pub flags: MessageFlags,
     /// The text: a Lean message's is formatted when the message is first read (`Elab::render_message_texts`).
     pub text: std::cell::OnceCell<String>,
+    /// The message as the editor's info view has it (`Lean.Widget.InteractiveDiagnostic`), which its text is then made of
+    /// (`Elab::message_form`).
+    pub interactive: std::cell::OnceCell<lean_rt::obj::Obj>,
     pub lean: Option<LeanMessage>,
     /// Whether Lean's log has it among its reported messages (`MessageLog.reported`): another log reported it already
     /// (a snapshot task's, which `markAllReported` gave the messages before it), so the module does not report it again.
@@ -696,6 +699,7 @@ impl<C: Core> Elab<C> {
             silent: false,
             flags: Default::default(),
             text: text.into(),
+            interactive: Default::default(),
             lean: None,
             reported: false,
         }

@@ -102,7 +102,7 @@ mod tests {
             }
             let check = |modules: &Modules| {
                 for m in 0..modules.names.len() as u32 {
-                    let expected: FxHashMap<_, _> = modules.effective_imports(m).into_iter().map(|e| (e.module, e)).collect();
+                    let expected: FxHashMap<_, _> = modules.effective_imports(m).iter().map(|&e| (e.module, e)).collect();
                     let visible = modules.visible(m);
                     for dep in 0..modules.names.len() as u32 {
                         let entry = expected.get(&dep);
@@ -1828,13 +1828,23 @@ impl ModuleConstIndex {
 
 type ImportClosures = im::HashMap<(u32, ImportAccess, bool), ModuleSet, rustc_hash::FxBuildHasher>;
 
+/// What the import of one module loads.
+#[derive(Clone)]
+struct Header {
+    of: u32,
+    /// [`Modules::effective_imports`].
+    imports: Arc<[EffectiveImport]>,
+    /// [`Modules::header_modules`].
+    modules: Arc<[u32]>,
+}
+
 #[derive(Clone)]
 pub struct Modules {
     /// The module the current declarations are of (`Meta::enter_module`).
     pub current: Option<u32>,
     closures: Arc<Mutex<ImportClosures>>,
-    /// The last module's `header_modules`: the ones before it are not kept, as each holds its import closure.
-    headers: Arc<Mutex<Option<(u32, Arc<[u32]>)>>>,
+    /// Of the last module asked for alone, as each holds its import closure.
+    headers: Arc<Mutex<Option<Header>>>,
     /// The `module` files that import at the server level: `Elab.inServer` is set in their header-time options
     /// (`processHeaderCore`), or a program imports them at that level (`importModules (level := .server)`).
     server: crate::shared::Shared<rustc_hash::FxHashSet<u32>>,
@@ -2654,7 +2664,7 @@ impl Modules {
         ModuleHeader {
             is_module,
             imports,
-            modules: self.effective_imports(m).into_iter().map(|e| (self.names[e.module as usize], e)).collect(),
+            modules: self.effective_imports(m).iter().map(|&e| (self.names[e.module as usize], e)).collect(),
         }
     }
     /// Whether module `m` imports at the server level ([`Modules::set_server_level`]).
@@ -2670,7 +2680,17 @@ impl Modules {
     /// The modules Lean's `importModulesCore` loads for module `m`'s imports, at the level Lean's frontend imports
     /// at (`processHeaderCore`: private for a file that is not a `module`, else server when `Elab.inServer` is set,
     /// else exported), in the order it gives them (`header.modules`).
-    pub fn effective_imports(&self, m: u32) -> Vec<EffectiveImport> {
+    pub fn effective_imports(&self, m: u32) -> Arc<[EffectiveImport]> { self.header_of(m).imports }
+
+    fn header_of(&self, m: u32) -> Header {
+        if let Some(header) = &*self.headers.lock().unwrap() && header.of == m { return header.clone(); }
+        let imports = self.walk_imports(m);
+        let header = Header { of: m, modules: imports.iter().map(|e| e.module).chain([m]).collect(), imports: imports.into() };
+        *self.headers.lock().unwrap() = Some(header.clone());
+        header
+    }
+
+    fn walk_imports(&self, m: u32) -> Vec<EffectiveImport> {
         let private_level = !self.is_module[m as usize];
         let above_exported = private_level || self.server.contains(&m);
         let mut out: Vec<EffectiveImport> = Vec::new();
@@ -2694,14 +2714,7 @@ impl Modules {
     /// The modules module `m`'s environment has, in the order Lean's import adds them and their entries
     /// (`importModulesCore`'s `header.modules`, `effective_imports`), `m` last.
     pub fn header_modules(&self, m: u32) -> Arc<[u32]> {
-        if let Some((last, order)) = &*self.headers.lock().unwrap() && *last == m {
-            return order.clone();
-        }
-        let mut order: Vec<u32> = self.effective_imports(m).iter().map(|e| e.module).collect();
-        order.push(m);
-        let order: Arc<[u32]> = order.into();
-        *self.headers.lock().unwrap() = Some((m, order.clone()));
-        order
+        self.header_of(m).modules
     }
     /// The modules of `v` in module `m`'s `header_modules` order, each with whether `v` sees its private part.
     pub fn import_order(&self, m: u32, v: &ModuleSet) -> Vec<(Name, bool)> {
@@ -3430,7 +3443,7 @@ impl Modules {
             out
         } else {
             self.effective_imports(m)
-                .into_iter()
+                .iter()
                 .filter(|e| e.has_data && e.module != m)
                 .map_while(|e| {
                     if (e.module as usize) < limit && is_image(e.module) {

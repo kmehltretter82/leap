@@ -6282,7 +6282,7 @@ fn base_identity(n: usize, deps: usize, set_hashes: Option<&[crate::artifact::Ha
 }
 
 /// Minimum number of cached workspace modules before caching a workspace-prefix kernel image.
-const MIN_WS_KERNEL_IMAGE_MODULES: usize = 16;
+pub(crate) const MIN_WS_KERNEL_IMAGE_MODULES: usize = 16;
 
 /// The key of the workspace kernel image over the base whose kernel sections are `dep_sections` and whose artifacts'
 /// identity is `base_artifacts`, of the workspace modules `prefix` (slot, name, artifact).
@@ -7241,6 +7241,13 @@ pub(super) fn select_reusable_ws_kernel(
         return None;
     }
     find_ws_kernel(cache_source, dep_sections, base_artifacts, &selected_by_name, MIN_WS_KERNEL_IMAGE_MODULES)
+}
+
+/// Whether the cache has the kernel image of the dependency set `base`'s own. A set of it and of the workspace's cached modules is worth making
+/// only then: its kernel is this image and these modules, and over another set's image, which serves the builds of the modules one by one
+/// ([`find_dep_kernel`]), it would be all of the dependencies again, with their deferred parts.
+pub(crate) fn has_dependency_image(base: super::deps::SetView<'_>) -> bool {
+    super::driver::try_read_dep_kernel_sections(&base.key(), base.len(), &crate::elab::lean_meta::cache_dir()).is_some()
 }
 
 /// A full hit lets the CLI pack a single edit's entire common prefix or
