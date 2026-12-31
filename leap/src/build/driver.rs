@@ -6160,7 +6160,7 @@ pub(super) fn forget_since(meta: &mut crate::meta::Meta, start: usize) {
     let partial: Vec<crate::name::Name> = (start..meta.env.len()).map(|i| meta.env.name_at(i)).collect();
     let cur_mod = meta.modules.as_ref().and_then(|m| m.current);
     for n in partial {
-        if meta.env.index_of(n).is_some_and(|i| i >= start) {
+        if meta.env.unseen_index_of(n).is_some_and(|i| i >= start) {
             meta.env.forget(n);
         }
         meta.env.unlist(n, |i| i < start);
@@ -6490,7 +6490,7 @@ fn mixing(cx: &mut Cx, stock: &crate::elab::lean_meta::stock::StockModule, leap_
             .chain(stock.structural.iter().flat_map(|(_, s)| [s.ty, s.value]));
         for n in mentioned_in(&meta.st, exprs.collect()) {
             if own.contains(&n) || !super::equiv::auxiliary(names, n) { continue; }
-            let Some(i) = meta.env.index_of(n) else { continue };
+            let Some(i) = meta.env.unseen_index_of(n) else { continue };
             let m = owner(meta, i);
             if theirs.contains(&m) && !matches!(meta.env.at(&meta.st, i).kind, crate::env::Kind::Thm { .. }) {
                 auxiliaries.push((m, n, false, format!("it mentions {}", names.display(n))));
@@ -6533,7 +6533,7 @@ fn mixing(cx: &mut Cx, stock: &crate::elab::lean_meta::stock::StockModule, leap_
                 if !theirs.contains(&definer) { continue; }
                 let meta = &cx.e.m;
                 let names = &meta.st.names;
-                if meta.env.index_of(decl).is_some_and(|i| owner(meta, i) == definer) {
+                if meta.env.unseen_index_of(decl).is_some_and(|i| owner(meta, i) == definer) {
                     if super::equiv::auxiliary(names, decl) {
                         auxiliaries.push((definer, decl, true, format!("{how} {}", names.display(f))));
                     }
@@ -6604,7 +6604,7 @@ fn same_auxiliaries(cx: &mut Cx, sources: &FxHashMap<Name, &std::path::Path>, th
         let mut asked: FxHashMap<Name, Vec<Name>> = FxHashMap::default();
         for &(definer, decl, _, _) in &todo {
             let meta = &mut cx.e.m;
-            let opaque = matches!(meta.env.at(&meta.st, meta.env.index_of(decl).expect("a declaration of the environment")).kind,
+            let opaque = matches!(meta.env.at(&meta.st, meta.env.unseen_index_of(decl).expect("a declaration of the environment")).kind,
                 crate::env::Kind::Opaque { .. });
             let rec = opaque.then(|| meta.st.names.str(decl, "_unsafe_rec"));
             for n in std::iter::once(decl).chain(rec) {
@@ -6625,7 +6625,7 @@ fn same_auxiliaries(cx: &mut Cx, sources: &FxHashMap<Name, &std::path::Path>, th
             let st = &cx.e.m.st;
             let env = &cx.e.m.env;
             for (n, stock) in decls.into_iter().zip(consts) {
-                let verdict = match (stock, env.index_of(n)) {
+                let verdict = match (stock, env.unseen_index_of(n)) {
                     (None, None) => None,
                     (stock, ours) => Some(match (&stock, ours) {
                         (Some(stock), Some(i)) if other != Some(n) => stock_differs(st, stock, env.at(st, i)),
@@ -6645,7 +6645,7 @@ fn same_auxiliaries(cx: &mut Cx, sources: &FxHashMap<Name, &std::path::Path>, th
             let refused = |d: &str, names: &crate::name::Names|
                 format!("{how}, an auxiliary definition of {}, which leap built: stock's is {d}", names.display(definer));
             if let Some(Some(Some(d))) = cx.stock_auxiliaries.get(&(definer, decl)) { return Err(refused(d, &meta.st.names)); }
-            let ours = meta.env.at(&meta.st, meta.env.index_of(decl).expect("a declaration of the environment"));
+            let ours = meta.env.at(&meta.st, meta.env.unseen_index_of(decl).expect("a declaration of the environment"));
             let (ty, value, opaque) = match ours.kind {
                 crate::env::Kind::Def { value, .. } => (ours.ty, value, false),
                 crate::env::Kind::Opaque { value, .. } => (ours.ty, value, true),
@@ -6669,7 +6669,7 @@ fn same_auxiliaries(cx: &mut Cx, sources: &FxHashMap<Name, &std::path::Path>, th
             let names = &st.names;
             for n in mentioned_in(st, vec![ty, value]) {
                 if n == decl || !super::equiv::auxiliary(names, n) { continue; }
-                let Some(i) = meta.env.index_of(n) else { continue };
+                let Some(i) = meta.env.unseen_index_of(n) else { continue };
                 let modules = meta.modules.as_ref().expect("the build's modules");
                 let m = modules.name(modules.of_const(i));
                 if theirs.contains(&m) && !matches!(meta.env.at(st, i).kind, crate::env::Kind::Thm { .. }) {
@@ -7833,7 +7833,7 @@ mod tests {
             kind: Kind::Thm { value: meta.st.prop().into(), all: Block::Alone }, unsafe_: false };
         meta.enter_module_for_stand_in(provider);
         meta.add_const(eq.clone(), Exported::AsIs);
-        let original = meta.env.index_of(eq.name).unwrap();
+        let original = meta.env.unseen_index_of(eq.name).unwrap();
 
         // One conversion lane processes two independent modules. Only the second imports Provider.
         let start = meta.env.len();
@@ -7846,9 +7846,9 @@ mod tests {
         meta.add_const(eq.clone(), Exported::AsIs);
         let local = meta.st.names.of("SiblingOnly");
         meta.add_const(Const { name: local, ..eq.clone() }, Exported::AsIs);
-        assert_ne!(meta.env.index_of(eq.name), Some(original));
+        assert_ne!(meta.env.unseen_index_of(eq.name), Some(original));
         super::rollback_olean(&mut meta, revision, start, stand_in, ours);
-        assert!(meta.env.index_of(local).is_none());
+        assert!(meta.env.unseen_index_of(local).is_none());
         assert!(!meta.env.is_repeated(eq.name));
 
         meta.enter_module_for_stand_in(consumer);
@@ -8382,9 +8382,9 @@ mod tests {
         assert_eq!(ea, fa);
         assert_eq!(eb, fb);
         assert_eq!(ed, fd);
-        assert_eq!(me.env.index_of(ea), mf.env.index_of(fa));
-        assert_eq!(me.env.index_of(eb), mf.env.index_of(fb));
-        assert_eq!(me.env.index_of(ed), mf.env.index_of(fd));
+        assert_eq!(me.env.unseen_index_of(ea), mf.env.unseen_index_of(fa));
+        assert_eq!(me.env.unseen_index_of(eb), mf.env.unseen_index_of(fb));
+        assert_eq!(me.env.unseen_index_of(ed), mf.env.unseen_index_of(fd));
         assert_eq!(me.env.repeated().find(|&(n, _)| n == ed).map(|(_, xs)| xs), mf.env.repeated().find(|&(n, _)| n == fd).map(|(_, xs)| xs));
         assert_eq!(me.info.red(ea), mf.info.red(fa));
         assert_eq!(me.info.protected.contains(&ea), mf.info.protected.contains(&fa));

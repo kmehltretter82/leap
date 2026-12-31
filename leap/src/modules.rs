@@ -845,17 +845,17 @@ mod tests {
 
         meta.enter_module(origin);
         meta.add_const(decl.clone(), Exported::Absent);
-        let imported_slot = meta.env.index_of(imported).unwrap();
+        let imported_slot = meta.env.unseen_index_of(imported).unwrap();
         meta.enter_module(current);
         assert!(meta.find(imported).is_none());
         assert!(meta.adopt_const(&decl, Exported::AsIs));
         meta.add_const(Const { name: fresh, ..decl.clone() }, Exported::AsIs);
-        let fresh_slot = meta.env.index_of(fresh).unwrap();
+        let fresh_slot = meta.env.unseen_index_of(fresh).unwrap();
         assert!(meta.find(imported).is_some());
         assert!(meta.find(fresh).is_some());
 
         meta.forget_consts(&[imported, fresh]).unwrap();
-        assert_eq!(meta.env.index_of(imported), Some(imported_slot));
+        assert_eq!(meta.env.unseen_index_of(imported), Some(imported_slot));
         assert!(meta.find(imported).is_none());
         assert!(meta.env.get(&meta.st, fresh).is_none());
         assert!(meta.find(fresh).is_none());
@@ -865,8 +865,8 @@ mod tests {
         meta.enter_module(current);
         assert!(meta.adopt_const(&decl, Exported::AsIs));
         meta.add_const(Const { name: fresh, ..decl }, Exported::AsIs);
-        assert_eq!(meta.env.index_of(imported), Some(imported_slot));
-        assert_ne!(meta.env.index_of(fresh).unwrap(), fresh_slot);
+        assert_eq!(meta.env.unseen_index_of(imported), Some(imported_slot));
+        assert_ne!(meta.env.unseen_index_of(fresh).unwrap(), fresh_slot);
         assert!(meta.find(imported).is_some());
         assert!(meta.find(fresh).is_some());
     }
@@ -887,16 +887,16 @@ mod tests {
 
         meta.enter_module(first);
         meta.add_const(declaration.clone(), Exported::AsIs);
-        let original = meta.env.index_of(name).unwrap();
+        let original = meta.env.unseen_index_of(name).unwrap();
         meta.enter_module(second);
         assert!(!meta.adopt_const(&declaration, Exported::AsIs));
         meta.add_const(declaration, Exported::AsIs);
-        let second_copy = meta.env.index_of(name).unwrap();
+        let second_copy = meta.env.unseen_index_of(name).unwrap();
         assert_ne!(original, second_copy);
         meta.enter_module(first);
-        assert_eq!(meta.env.index_of(name), Some(original));
+        assert_eq!(meta.env.unseen_index_of(name), Some(original));
         meta.enter_module(second);
-        assert_eq!(meta.env.index_of(name), Some(second_copy));
+        assert_eq!(meta.env.unseen_index_of(name), Some(second_copy));
     }
 
     /// A module whose environment has another's realization only through a private import of its import (Lean's
@@ -919,12 +919,12 @@ mod tests {
 
         meta.enter_module(first);
         meta.add_const(declaration.clone(), Exported::AsIs);
-        let original = meta.env.index_of(name).unwrap();
+        let original = meta.env.unseen_index_of(name).unwrap();
         meta.enter_module(current);
         assert!(!meta.sees_name(name));
         assert_eq!(meta.loaded_copy(name), Some(original));
         assert!(meta.adopt_const(&declaration, Exported::AsIs));
-        assert_eq!(meta.env.index_of(name), Some(original));
+        assert_eq!(meta.env.unseen_index_of(name), Some(original));
         assert!(!meta.env.is_repeated(name));
     }
 
@@ -949,7 +949,7 @@ mod tests {
 
         meta.enter_module(origin);
         meta.add_const(declaration.clone(), Exported::AsIs);
-        let i = meta.env.index_of(name).unwrap();
+        let i = meta.env.unseen_index_of(name).unwrap();
         meta.modules.as_mut().unwrap().adopt(a, i, &declaration, Exported::AsIs);
         meta.enter_module(importer);
         assert_eq!(meta.module_holders(name), vec![adopter]);
@@ -973,7 +973,7 @@ mod tests {
         let decl = Const { name, lparams: vec![], ty: meta.st.prop(), kind: Kind::Axiom, unsafe_: false };
         meta.enter_module(first);
         meta.add_const(decl.clone(), Exported::Absent);
-        let i = meta.env.index_of(name).unwrap();
+        let i = meta.env.unseen_index_of(name).unwrap();
         meta.modules.as_mut().unwrap().adopt(b, i, &decl, Exported::Axiom);
 
         let positions = [(first, 0), (second, 1)].into_iter().collect();
@@ -1009,7 +1009,7 @@ mod tests {
         meta.enter_module(first);
         meta.add_const(declaration.clone(), Exported::AsIs);
         meta.enter_module(current);
-        assert_eq!(meta.loaded_copy(name), meta.env.index_of(name));
+        assert_eq!(meta.loaded_copy(name), meta.env.unseen_index_of(name));
         assert!(meta.module_holders(name).is_empty());
         meta.enter_module(direct);
         assert_eq!(meta.module_holders(name), vec![first]);
@@ -2247,7 +2247,7 @@ impl Modules {
             for (key, f) in [("absent", Exported::Absent), ("axioms", Exported::Axiom)] {
                 for n in v[key].as_array().into_iter().flatten() {
                     let n = crate::info::name(names, n);
-                    let Some(i) = env.index_of(n) else { continue };
+                    let Some(i) = env.unseen_index_of(n) else { continue };
                     let i = env.copies(n).and_then(|copies| copies.iter().copied()
                         .find(|&j| of_const.get(j as usize) == Some(&(k as u32))))
                         .map_or(i, |j| j as usize);

@@ -596,7 +596,7 @@ impl GlobalNames for EnvNames<'_> {
         self.names
     }
     fn contains(&mut self, n: Name) -> bool {
-        let Some(i) = self.env.index_of(n) else { return false };
+        let Some(i) = self.env.unseen_index_of(n) else { return false };
         match (self.modules, self.visible) {
             (Some(ms), Some(v)) => ms.seen_as(v, i, || false).is_some(),
             _ => true,

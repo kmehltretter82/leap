@@ -611,6 +611,79 @@ pub fn compile_cgu_ll_to_obj(
     res
 }
 
+/// Strip clang-emitted `"target-cpu"`, `"tune-cpu"`, and `"target-features"` attributes from
+/// `attributes #N = { ... }` lines of an inline-C shim's IR (`llvm-link -S <shim.bc> -o -`)
+/// before linking it with the Lean module IR into bitcode. Without this, clang's expanded feature
+/// set (e.g. `+outline-atomics` on Linux aarch64, `+avx,+sse4.2,...` under `-mavx2` on x86-64, or
+/// Apple silicon features on macOS) mismatches the Lean callers' attributes and causes LLVM's
+/// `TTI::areInlineCompatible` to refuse inlining the shims.
+fn strip_ir_target_cpu_features(ir: &str) -> String {
+    let mut out = String::with_capacity(ir.len());
+    for line in ir.split_inclusive('\n') {
+        if !line.starts_with("attributes #") {
+            out.push_str(line);
+            continue;
+        }
+        let Some(open) = line.find('{') else {
+            out.push_str(line);
+            continue;
+        };
+        let Some(close) = line.rfind('}') else {
+            out.push_str(line);
+            continue;
+        };
+        let body = &line[open + 1..close];
+        let mut kept = String::with_capacity(body.len());
+        let bytes = body.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let start = i;
+            let mut in_quotes = false;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if b == b'\\' && in_quotes && i + 1 < bytes.len() {
+                    i += 2;
+                } else if b == b'"' {
+                    in_quotes = !in_quotes;
+                    i += 1;
+                } else if !in_quotes && b.is_ascii_whitespace() {
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            let tok = &body[start..i];
+            if tok.starts_with("\"target-cpu\"=")
+                || tok.starts_with("\"tune-cpu\"=")
+                || tok.starts_with("\"target-features\"=")
+            {
+                continue;
+            }
+            if !kept.is_empty() {
+                kept.push(' ');
+            }
+            kept.push_str(tok);
+        }
+        out.push_str(&line[..open + 1]);
+        out.push(' ');
+        if kept.is_empty() {
+            // LLVM rejects empty `attributes #N = { }` groups.
+            out.push_str("\"leap-shim\"=\"1\"");
+        } else {
+            out.push_str(&kept);
+        }
+        out.push(' ');
+        out.push_str(&line[close..]);
+    }
+    out
+}
+
 /// Compile in-memory LLVM IR text, optionally linked with companion LLVM bitcode `extra_bc` via
 /// bundled `llvm-link` (so `@[extern c inline]` shims inline directly into their callers), to a
 /// relocatable object file `obj` via bundled `opt`/`llc`. Takes ownership of `ll_src` so the IR
@@ -637,15 +710,52 @@ pub fn compile_ll_str_with_bc_to_obj(
         std::fs::write(&ll, &ll_src).map_err(|e| format!("{}: {e}", ll.display()))?;
         drop(ll_src);
     }
+    // Normalize only the small inline-C shim bitcode (never the full Lean module) so large
+    // modules stay binary bitcode through `llvm-link` and `opt` with no extra memory overhead.
+    let mut norm_cmd = Command::new(bin.join("llvm-link"));
+    norm_cmd.arg("-S").arg(shim_bc).args(["-o", "-"]);
+    let out = norm_cmd.output().map_err(|e| format!("{norm_cmd:?}: {e}"));
+    let out = match out {
+        Ok(o) => o,
+        Err(e) => {
+            let _ = std::fs::remove_file(&ll);
+            return Err(e);
+        }
+    };
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&ll);
+        return Err(format!(
+            "{norm_cmd:?} failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let shim_text = match String::from_utf8(out.stdout) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = std::fs::remove_file(&ll);
+            return Err(format!("llvm-link output was not valid UTF-8: {e}"));
+        }
+    };
+    let normalized_shim = strip_ir_target_cpu_features(&shim_text);
+    drop(shim_text);
+    let shim_ll = obj.with_extension(format!("shim.{}.ll", leap_sys::fs::unique_name()));
+    if let Err(e) = std::fs::write(&shim_ll, &normalized_shim) {
+        let _ = std::fs::remove_file(&ll);
+        let _ = std::fs::remove_file(&shim_ll);
+        return Err(format!("{}: {e}", shim_ll.display()));
+    }
+    drop(normalized_shim);
+
     let linked_bc = obj.with_extension(format!("linked.{}.bc", leap_sys::fs::unique_name()));
     let link_res = crate::run(
         Command::new(bin.join("llvm-link"))
             .arg(&ll)
-            .arg(shim_bc)
+            .arg(&shim_ll)
             .arg("-o")
             .arg(&linked_bc),
     );
     let _ = std::fs::remove_file(&ll);
+    let _ = std::fs::remove_file(&shim_ll);
     if let Err(e) = link_res {
         let _ = std::fs::remove_file(&linked_bc);
         return Err(e);
@@ -978,6 +1088,168 @@ mod tests {
         );
         assert!(cold_err.is_err());
         assert!(!bad_obj.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strip_ir_target_cpu_features_allows_inlining_clang_shims() {
+        let bin = crate::tools();
+        let dir = std::env::temp_dir().join(format!("leap-shim-inline-{}", leap_sys::fs::unique_name()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let caller = dir.join("caller.ll");
+        std::fs::write(
+            &caller,
+            "declare i64 @inline_mix(i64, i64) nounwind\n\
+             define dso_local hidden i64 @caller_fn(i64 %a, i64 %b) nounwind {\n\
+               %r = call i64 @inline_mix(i64 %a, i64 %b)\n\
+               ret i64 %r\n\
+             }\n",
+        )
+        .unwrap();
+
+        let cases: &[(&str, &str, &str, &[&str])] = &[
+            (
+                "linux-x86_64-avx2",
+                "x86_64-unknown-linux-gnu",
+                "\"target-cpu\"=\"x86-64\" \"target-features\"=\"+avx,+avx2,+cmov,+crc32,+cx8,+fxsr,+mmx,+popcnt,+sse,+sse2,+sse3,+sse4.1,+sse4.2,+ssse3,+x87,+xsave\" \"tune-cpu\"=\"generic\"",
+                &["-O3", "-mtriple=x86_64-unknown-linux-gnu", "-mcpu=x86-64", "-mattr=+avx2"],
+            ),
+            (
+                "linux-aarch64-default",
+                "aarch64-unknown-linux-gnu",
+                "nounwind \"target-cpu\"=\"generic\" \"target-features\"=\"+fp-armv8,+neon,+outline-atomics,+v8a\"",
+                &["-O3", "-mtriple=aarch64-unknown-linux-gnu", "-mcpu=generic"],
+            ),
+            (
+                "macos-arm64-default",
+                "arm64-apple-macosx15.0.0",
+                "nounwind ssp \"target-cpu\"=\"apple-m1\" \"target-features\"=\"+aes,+altnzcv,+lse,+neon,+v8.4a,+zcm,+zcz\" \"tune-cpu\"=\"apple-m5\"",
+                &["-O3", "-mtriple=arm64-apple-macosx14.0", "-mcpu=apple-m1"],
+            ),
+        ];
+
+        for &(label, shim_triple, shim_attrs, opt_args) in cases {
+            let shim = dir.join(format!("shim-{label}.ll"));
+            let shim_norm = dir.join(format!("shim-norm-{label}.ll"));
+            let raw_bc = dir.join(format!("raw-{label}.bc"));
+            let norm_bc = dir.join(format!("norm-{label}.bc"));
+            std::fs::write(
+                &shim,
+                format!(
+                    "target triple = \"{shim_triple}\"\n\
+                     define dso_local i64 @inline_mix(i64 %a, i64 %b) #0 {{\n\
+                       %m = mul i64 %a, 3\n\
+                       %x = xor i64 %b, 7\n\
+                       %r = add i64 %m, %x\n\
+                       ret i64 %r\n\
+                     }}\n\
+                     attributes #0 = {{ {shim_attrs} }}\n"
+                ),
+            )
+            .unwrap();
+
+            // Control: without stripping the shim's target attributes, `opt` refuses to inline.
+            crate::run(
+                Command::new(bin.join("llvm-link"))
+                    .arg(&caller)
+                    .arg(&shim)
+                    .arg("-o")
+                    .arg(&raw_bc),
+            )
+            .unwrap();
+            let raw_opt = Command::new(bin.join("opt"))
+                .args(opt_args)
+                .arg("-S")
+                .arg(&raw_bc)
+                .output()
+                .unwrap();
+            assert!(
+                raw_opt.status.success(),
+                "{label} control: {}",
+                String::from_utf8_lossy(&raw_opt.stderr)
+            );
+            let raw_ir = String::from_utf8_lossy(&raw_opt.stdout);
+            let raw_body = raw_ir
+                .split("define hidden i64 @caller_fn")
+                .nth(1)
+                .unwrap()
+                .split('}')
+                .next()
+                .unwrap();
+            assert!(
+                raw_body.contains("@inline_mix"),
+                "{label}: control unexpectedly inlined without stripping:\n{raw_ir}"
+            );
+
+            // Stripping only the shim before `llvm-link` to bitcode lets `opt` inline it cleanly.
+            let out = Command::new(bin.join("llvm-link"))
+                .args(["-S"])
+                .arg(&shim)
+                .args(["-o", "-"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{label}: {}", String::from_utf8_lossy(&out.stderr));
+            let normalized = strip_ir_target_cpu_features(&String::from_utf8(out.stdout).unwrap());
+            std::fs::write(&shim_norm, &normalized).unwrap();
+            crate::run(
+                Command::new(bin.join("llvm-link"))
+                    .arg(&caller)
+                    .arg(&shim_norm)
+                    .arg("-o")
+                    .arg(&norm_bc),
+            )
+            .unwrap();
+            let opt = Command::new(bin.join("opt"))
+                .args(opt_args)
+                .arg("-S")
+                .arg(&norm_bc)
+                .output()
+                .unwrap();
+            assert!(opt.status.success(), "{label}: {}", String::from_utf8_lossy(&opt.stderr));
+            assert!(
+                !String::from_utf8_lossy(&opt.stderr).contains("is not a recognized feature"),
+                "{label}: unexpected feature warning: {}",
+                String::from_utf8_lossy(&opt.stderr)
+            );
+            let ir = String::from_utf8_lossy(&opt.stdout);
+            let caller_body = ir
+                .split("define hidden i64 @caller_fn")
+                .nth(1)
+                .unwrap()
+                .split('}')
+                .next()
+                .unwrap();
+            assert!(
+                !caller_body.contains("@inline_mix"),
+                "{label}: inline-C shim was not inlined:\n{ir}"
+            );
+        }
+
+        // Also exercise `compile_ll_str_with_bc_to_obj` end-to-end with a real bitcode shim.
+        let shim_ll = dir.join("e2e-shim.ll");
+        let shim_bc = dir.join("e2e-shim.bc");
+        let e2e_o = dir.join("e2e.o");
+        std::fs::write(
+            &shim_ll,
+            "define dso_local i64 @inline_mix(i64 %a, i64 %b) #0 {\n\
+               %m = mul i64 %a, 3\n\
+               %x = xor i64 %b, 7\n\
+               %r = add i64 %m, %x\n\
+               ret i64 %r\n\
+             }\n\
+             attributes #0 = { nounwind \"target-cpu\"=\"x86-64\" \"target-features\"=\"+avx,+avx2,+cmov,+crc32,+cx8,+fxsr,+mmx,+popcnt,+sse,+sse2,+sse3,+sse4.1,+sse4.2,+ssse3,+x87,+xsave\" }\n",
+        )
+        .unwrap();
+        crate::run(Command::new(bin.join("opt")).arg("-O0").arg(&shim_ll).arg("-o").arg(&shim_bc)).unwrap();
+        let flags = ExeCompileFlags::from_leanc_args(["-O3", "-mavx2"]);
+        compile_ll_str_with_bc_to_obj(
+            std::fs::read_to_string(&caller).unwrap(),
+            Some(&shim_bc),
+            &e2e_o,
+            &flags,
+        )
+        .unwrap();
+        assert!(e2e_o.is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -2782,7 +2782,7 @@ impl Meta {
     /// imported module, neither hidden nor shadowed by an auxiliary declaration.
     pub fn finds_imported(&self, n: Name) -> bool {
         self.aux.entry(n).is_none() && !self.is_hidden(n)
-            && self.modules.as_ref().zip(self.env.index_of(n)).is_some_and(|(ms, i)| Some(ms.of_const(i)) != ms.current)
+            && self.modules.as_ref().zip(self.env.unseen_index_of(n)).is_some_and(|(ms, i)| Some(ms.of_const(i)) != ms.current)
     }
     /// What [`Meta::find`] of a constant [`Meta::finds_imported`] depends on besides it: the declaration's record of
     /// the constants it looked up, which `find` extends, and [`FindRevision`].
@@ -2814,7 +2814,7 @@ impl Meta {
     pub(crate) fn branch_installation(&self, n: Name) -> Option<u32> {
         match self.branch_view.get(&n) {
             Some(&view) if self.branch_viewing => view,
-            _ => self.env.index_of(n).map(|i| i as u32),
+            _ => self.env.unseen_index_of(n).map(|i| i as u32),
         }
     }
     /// Lookups as the constant index has them until `resume_branch_view`, for a Lean environment's own lookups: whether
@@ -2825,12 +2825,9 @@ impl Meta {
     pub fn resume_branch_view(&mut self, viewing: bool) {
         self.branch_viewing = viewing;
     }
-    /// `sees_name` in the view of the Lean code the engine works for (`branch_view`).
+    /// Whether the current environment has a constant `n` ([`Meta::const_index`]), so that no other can be declared.
     pub fn sees_name_in_view(&self, n: Name) -> bool {
-        match self.branch_view.get(&n) {
-            Some(seen) if self.branch_viewing => seen.is_some(),
-            _ => self.sees_name(n),
-        }
+        self.const_index(n).is_some()
     }
     /// Work for Lean code with view `view` from now on; the view before. What the engine found and cached under
     /// another view is stale.

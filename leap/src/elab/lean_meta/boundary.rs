@@ -1025,7 +1025,7 @@ fn whnf_unchanged<C: Core>(rt: &mut Rt<H<C>>, term: Ref<'_, lean::Expr>, m: Meta
                     } else {
                         let native = native_hint.unwrap_or_else(|| super::syntax::native_name_ref(&mut rt.host, name));
                         let meta = &rt.elab().m;
-                        let imported = meta.env().index_of(native).is_some_and(|i| i < meta.env().imported_len());
+                        let imported = meta.const_index(native).is_some_and(|i| i < meta.env().imported_len());
                         if !imported || meta.is_hidden(native) || meta.info().matchers.contains_key(&native) || meta.info().aux_recursors.contains(&native) {
                             false
                         } else if mode == 4 {
@@ -1326,7 +1326,7 @@ fn whnf_core_unchanged<C: Core>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, m: Me
                 V::DefnInfo(_) => {
                     let native = super::syntax::native_name_ref(&mut rt.host, name.borrow());
                     let meta = &rt.elab().m;
-                    let imported = meta.env().index_of(native).is_some_and(|i| i < meta.env().imported_len());
+                    let imported = meta.const_index(native).is_some_and(|i| i < meta.env().imported_len());
                     Ok(imported && !meta.info().matchers.contains_key(&native) && !meta.info().aux_recursors.contains(&native))
                 }
                 V::RecInfo(_) | V::QuotInfo(_) => Ok(false),
@@ -1365,7 +1365,7 @@ pub(super) fn discr_step_unchanged<C: Core>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::
                     }
                     let native = super::syntax::native_name_ref(&mut rt.host, name.borrow());
                     let meta = &rt.elab().m;
-                    let imported = meta.env().index_of(native).is_some_and(|i| i < meta.env().imported_len());
+                    let imported = meta.const_index(native).is_some_and(|i| i < meta.env().imported_len());
                     if !imported || meta.is_hidden(native) || meta.info().matchers.contains_key(&native) || meta.info().aux_recursors.contains(&native) {
                         return Ok(false);
                     }
@@ -3215,6 +3215,8 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
         let used = Contexts::of_names(state.used_quot_ctxts());
         (enter_command_state(module, CommandQuotation { used, next }), rt.elab().enter_lean_reader(context, scope))
     };
+    // The command changes state that the tasks share: those suspended now go on after it.
+    let turn = rt.tasks.begin_command();
     // The Lean caller's state, which it goes on with whatever the command does (its declarations keep the engine's
     // terms: `Elab::reset` defers to the command the Lean code runs in).
     let outer = rt.host.sync.suspend_command();
@@ -3273,6 +3275,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     let next = Obj::<Nat>::of_u64(crate::elab::hygiene::next_scope());
     rt.elab().leave_lean_reader(reader);
     crate::elab::hygiene::leave_command_state(caller);
+    rt.tasks.end_command(turn);
     let used = used?;
     csref.modify(rt, |st| {
         let mut st = st.into_mut();

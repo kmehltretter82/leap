@@ -140,6 +140,11 @@ pub(crate) fn mk_snap_input<C: Core>(
     )
 }
 
+/// The environment of no imports.
+pub(crate) fn empty_environment<C: Core>(rt: &mut Rt<H<C>>) -> Result<Obj, String> {
+    call_io(rt, "Lean.mkEmptyEnvironment", vec![Value::Scalar(0)])
+}
+
 pub(crate) fn mk_sticky_diag<C: Core>(rt: &mut Rt<H<C>>, file_map: Ref<'_>, msg: &str) -> Result<Obj, String> {
     call_pure(rt, "LeapServer.mkStickyDiag", vec![held(file_map), string(msg)])
 }

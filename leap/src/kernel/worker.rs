@@ -1574,7 +1574,7 @@ impl BuildKernel {
     pub fn omit(&mut self, env: &Env, n: Name) {
         match self {
             Self::Background(w) => {
-                let i = env.index_of(n).expect("an installed constant");
+                let i = env.unseen_index_of(n).expect("an installed constant");
                 w.kept.preliminary_only.insert(i);
             }
             #[cfg(test)]
@@ -1643,7 +1643,7 @@ impl BuildKernel {
     pub fn hold(&mut self, env: &Env, n: Name, replacement: Const) {
         match self {
             Self::Background(w) => {
-                let i = env.index_of(n).expect("an installed constant");
+                let i = env.unseen_index_of(n).expect("an installed constant");
                 w.kept.held.insert(i, replacement);
                 if w.kept.confirmed.contains(&Confirmed::At(i)) {
                     w.kept.confirm_in_layer(n, Confirmed::Held(i));
@@ -3232,7 +3232,7 @@ impl<'a> Declarations<'a> {
     fn index_of(self, name: Name) -> Option<usize> {
         match self.branch.and_then(|v| v.get(&name)) {
             Some(&i) => i.map(|i| i as usize),
-            None => self.env.index_of(name),
+            None => self.env.unseen_index_of(name),
         }.filter(|&i| i >= self.own_from)
     }
 
@@ -3288,7 +3288,7 @@ impl Worker {
 
     fn keep_module(&mut self, env: &Env, own: &FxHashSet<Name>) {
         // The recursors only the kernel has belong to their inductive block.
-        let keeps = |n: Name| own.contains(&n) || env.index_of(n).is_some_and(|i| env.is_kernel_only(i));
+        let keeps = |n: Name| own.contains(&n) || env.unseen_index_of(n).is_some_and(|i| env.is_kernel_only(i));
         let discarded: Vec<Name> = self.kept.tentative.iter().flat_map(|layer| &layer.names)
             .chain(self.pending.iter().flat_map(|batch| batch.names.iter().map(|(n, ..)| n)))
             .copied().filter(|&n| !keeps(n)).collect();
@@ -3452,7 +3452,7 @@ impl Worker {
         self.pending.len() < CHECK_WINDOW && self.kept.in_module() && self.deferred_failure.is_none()
             && self.branch.is_none() && self.kept.parked.is_empty() && self.absent.is_empty()
             && self.kept.unresolved.is_empty() && self.refused_before.is_empty()
-            && cs.iter().all(|c| env.index_of(c.name).is_some_and(|i| i >= end))
+            && cs.iter().all(|c| env.unseen_index_of(c.name).is_some_and(|i| i >= end))
     }
 
     fn submit(&mut self, st: &Store, env: &Env, cs: &[&Const]) -> Result<(), String> {
@@ -4248,7 +4248,7 @@ impl Kept {
     fn order_proof(&mut self, env: &Env, signature: usize, constants: &[Const]) {
         if constants.len() < 2 { return; }
         for (rank, c) in constants.iter().enumerate() {
-            if let Some(i) = env.index_of(c.name) && i >= signature {
+            if let Some(i) = env.unseen_index_of(c.name) && i >= signature {
                 self.proof_order.entry(i).or_insert((signature, rank));
             }
         }
@@ -8591,7 +8591,7 @@ mod tests {
 
         // A retracted installation waits for its own branch even if another branch defines its name.
         let mut env = env;
-        env.push_repeated(second);
+        env.push(second);
         let retracted = kept.retract(&env, 0);
         kept.parked.extend(retracted);
         assert!(kept.with_parked(&st, (&env).into(), &[]).is_empty());
@@ -8620,7 +8620,7 @@ mod tests {
         assert!(kept.key(&st, &env, &q) == Some(Confirmed::At(0)));
         kept.add_layer(&st, Declarations::branch(&env, None, own_from), &[&q]);
         assert!(kept.confirmed.is_empty());
-        let i = env.push_repeated(q.clone());
+        let i = env.push(q.clone());
         assert!(kept.resolve(&st, Declarations::branch(&env, None, own_from), &mut Vec::new()).is_empty());
         assert!(kept.confirmed.contains(&Confirmed::At(i)) && !kept.confirmed.contains(&Confirmed::At(0)));
         let parked = kept.retract(&env, 0);
@@ -8976,7 +8976,7 @@ mod tests {
         let value = Const { name: instance, ty, kind: Kind::Axiom, ..block.clone() };
         let cs = [&block, &constructor, &value];
         let env = Env::new(cs.iter().map(|c| (*c).clone()).collect());
-        let at = |n| Confirmed::At(env.index_of(n).unwrap());
+        let at = |n| Confirmed::At(env.unseen_index_of(n).unwrap());
         let mut kept = Kept { confirmed: [at(root), at(ctor)].into_iter().collect(), ..Kept::default() };
         let pending = kept.unchecked(&st, &cs, &env);
         assert_eq!(pending.iter().map(|c| c.name).collect::<Vec<_>>(), [instance]);
