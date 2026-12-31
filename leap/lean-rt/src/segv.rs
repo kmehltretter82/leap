@@ -171,8 +171,12 @@ fn is_kernel_fault(code: libc::c_int, addr: usize, context: *mut c_void) -> bool
     if code <= 0 {
         return false;
     }
-    // XNU maps `kill(..., SIGSEGV)` (`si_code == 0`) to `SEGV_ACCERR` (2), so verify the hardware
-    // exception syndrome is a lower-EL memory or alignment abort at `addr`.
+    // XNU's arm64 `sendsig` (`bsd/dev/arm/unix_signal.c`) ignores the signal subcode, hardcodes
+    // `si_code = SEGV_ACCERR` (2), leaves `si_pid = 0`, and copies `si_addr` from `mctx->es.far`
+    // (the thread's last synchronous EL1 exception, per `osfmk/arm64/status.c`). Checking `es_esr`
+    // filters out sent signals delivered from a syscall (`EC == 0x15`), though an asynchronous
+    // `kill(..., SIGSEGV)` delivered right after a resolved VM page fault still carries that fault's
+    // `EC == 0x24` and `es_far` — a limit of POSIX `SA_SIGINFO` on macOS.
     // SAFETY: the kernel passes a valid `ucontext_t` (`DarwinUContext`) to an `SA_SIGINFO` handler.
     let (far, esr) = unsafe {
         let mctx = (*(context as *const DarwinUContext)).uc_mcontext;

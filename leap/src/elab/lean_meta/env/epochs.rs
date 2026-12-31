@@ -107,10 +107,52 @@ impl EpochTree {
         Arc::ptr_eq(at, target) && added <= entry
     }
 
+    /// What the environments at the epochs `seen` see together (`sees`) of the epochs from `oldest` on, for asking about
+    /// many of them: made with one walk over the segments above `seen`, as far up as `oldest`.
+    pub(super) fn seen_by(&self, seen: impl IntoIterator<Item = usize>, oldest: usize) -> SeenEpochs<'_> {
+        let mut newest: rustc_hash::FxHashMap<*const Segment, usize> = Default::default();
+        let mut earlier_modules = false;
+        for epoch in seen {
+            earlier_modules |= epoch >= self.module_start;
+            let (mut at, mut entry) = (self.segment(epoch), epoch);
+            while entry >= oldest && !(earlier_modules && entry <= self.module_start) {
+                match newest.entry(Arc::as_ptr(at)) {
+                    // The way up from a segment is the same for each of its epochs.
+                    std::collections::hash_map::Entry::Occupied(mut newest) => {
+                        *newest.get_mut() = entry.max(*newest.get());
+                        break;
+                    }
+                    std::collections::hash_map::Entry::Vacant(newest) => { newest.insert(entry); }
+                }
+                let Some(up) = &at.parent else { break };
+                (at, entry) = (&up.segment, up.entry);
+            }
+        }
+        SeenEpochs { tree: self, oldest, newest, earlier_modules }
+    }
+
     /// How many segments the tree holds besides the root.
     #[cfg(test)]
     pub(super) fn forks(&self) -> usize {
         (1..self.by_epoch.len()).filter(|&e| !Arc::ptr_eq(&self.by_epoch[e], &self.by_epoch[e - 1])).count()
+    }
+}
+
+/// The epochs from `oldest` on that some of a set of environments see (`EpochTree::seen_by`).
+pub(super) struct SeenEpochs<'a> {
+    tree: &'a EpochTree,
+    oldest: usize,
+    /// The newest epoch they see in each segment that has one.
+    newest: rustc_hash::FxHashMap<*const Segment, usize>,
+    /// Whether one of them is the current module's, which sees all that earlier modules added.
+    earlier_modules: bool,
+}
+
+impl SeenEpochs<'_> {
+    pub(super) fn contains(&self, added: usize) -> bool {
+        debug_assert!(added >= self.oldest);
+        self.earlier_modules && added <= self.tree.module_start
+            || self.newest.get(&Arc::as_ptr(self.tree.segment(added))).is_some_and(|&newest| added <= newest)
     }
 }
 
@@ -198,6 +240,31 @@ mod tests {
                     assert_eq!(tree.enter(p), walk.enter(p));
                 }
                 agree(&tree, &walk, &mut rng, 2000);
+            }
+        }
+    }
+
+    /// What a set of environments sees together is what one of them sees, with earlier modules' epochs too.
+    #[test]
+    fn seen_by_a_set_is_seen_by_one_of_it() {
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        for size in [1, 2, 5, 20, 63, 300] {
+            for _ in 0..40 {
+                let mut tree = EpochTree::default();
+                let module = rng.below(size + 1);
+                for e in 0..size {
+                    if e == module { tree.begin_module(); }
+                    let last = tree.last();
+                    tree.enter(parent(&mut rng, last));
+                }
+                for environments in [0, 1, 2, 7, 40] {
+                    let seen: Vec<usize> = (0..environments).map(|_| rng.below(size + 1)).collect();
+                    let oldest = rng.below(size + 1);
+                    let together = tree.seen_by(seen.iter().copied(), oldest);
+                    for added in oldest..=size {
+                        assert_eq!(together.contains(added), seen.iter().any(|&e| tree.sees(e, added)), "{seen:?}, added {added}, from {oldest}, module at {}", tree.module_start);
+                    }
+                }
             }
         }
     }

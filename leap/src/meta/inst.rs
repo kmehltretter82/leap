@@ -442,7 +442,11 @@ impl Meta {
             cache.put(e, 0, r);
             return (r, false);
         }
-        let (r, has_del) = self.imv_pass1_uncached_in::<NON_MVAR_HEAD>(e, cache, already_norm);
+        let nested = self.imv_memo.nested_get(e.0, self.imv_epoch(), self.undo_epoch);
+        let (r, has_del) = match nested {
+            Some(v) => (Expr(v), true),
+            None => self.imv_pass1_uncached_in::<NON_MVAR_HEAD>(e, cache, already_norm),
+        };
         debug_assert!(r.0 < 0x8000_0000);
         cache.put(e, 0, Expr(r.0 | ((has_del as u32) << 31)));
         (r, has_del)
@@ -572,8 +576,14 @@ impl Meta {
             }
             _ => (e, false),
         };
-        if !has_del {
-            let ep = self.imv_epoch();
+        let ep = self.imv_epoch();
+        if has_del {
+            // The delayed assignments' pending goals are normalized as of this epoch too.
+            self.imv_memo.nested_put(e.0, r.0, ep, self.undo_epoch);
+            if r != e {
+                self.imv_memo.nested_put(r.0, r.0, ep, self.undo_epoch);
+            }
+        } else {
             self.imv_memo.put(e.0, r.0, ep, self.undo_epoch, false);
             // `r` is instantiated as of this epoch, and so is every subterm of it later put to `instantiate_mvars`.
             if r != e && self.st.ex.has_any_mvar(r) {

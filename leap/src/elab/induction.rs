@@ -11,6 +11,7 @@ use crate::expr::{BI, E, Expr};
 use crate::meta::{MKind, R, err};
 use crate::name::Name;
 use crate::syntax::Syntax;
+use num_bigint::BigUint;
 
 #[derive(Clone, Copy)]
 struct AltInfo {
@@ -480,8 +481,8 @@ impl<C: Core> Elab<C> {
     /// Lean's `isConstructorApp?` (after `litToCtor`): the constructor of `e`, a natural number literal or
     /// `OfNat.ofNat Nat k _` being `Nat.zero` or `Nat.succ`.
     pub(super) fn constructor_app_of_lit(&mut self, e: Expr) -> Option<Name> {
-        match self.nat_lit_of(e) {
-            Some(0) => Some(self.m.k().nat_zero),
+        match self.raw_nat_lit_of(e) {
+            Some(raw) if matches!(self.m.st_ref().get(raw), E::Nat(0)) => Some(self.m.k().nat_zero),
             Some(_) => Some(self.m.k().nat_succ),
             None => self.m.is_constructor_app(e),
         }
@@ -707,11 +708,7 @@ impl<C: Core> Elab<C> {
             }
         } else if let Some(x) = self.char_value(a)? {
             match self.char_value(b)? {
-                Some(y) => {
-                    let cx = u32::try_from(x).ok().and_then(char::from_u32).unwrap_or('\0');
-                    let cy = u32::try_from(y).ok().and_then(char::from_u32).unwrap_or('\0');
-                    (cx != cy).then_some("Char.ne_of_toNat_beq_eq_false")
-                }
+                Some(y) => (x != y).then_some("Char.ne_of_toNat_beq_eq_false"),
                 None => None,
             }
         } else if let Some((n, x)) = self.fin_value(a)? {
@@ -726,16 +723,13 @@ impl<C: Core> Elab<C> {
             }
         } else if let Some((t1, x)) = self.uint_value(a)? {
             match self.uint_value(b)? {
-                Some((t2, y)) if t1 == t2 => {
-                    let (xw, yw, thm) = match t1 {
-                        "UInt8" => ((x as u8) as u64, (y as u8) as u64, "UInt8.ne_of_toNat_beq_eq_false"),
-                        "UInt16" => ((x as u16) as u64, (y as u16) as u64, "UInt16.ne_of_toNat_beq_eq_false"),
-                        "UInt32" => ((x as u32) as u64, (y as u32) as u64, "UInt32.ne_of_toNat_beq_eq_false"),
-                        "UInt64" => (x, y, "UInt64.ne_of_toNat_beq_eq_false"),
-                        _ => unreachable!(),
-                    };
-                    (xw != yw).then_some(thm)
-                }
+                Some((t2, y)) if t1 == t2 && x != y => match t1 {
+                    "UInt8" => Some("UInt8.ne_of_toNat_beq_eq_false"),
+                    "UInt16" => Some("UInt16.ne_of_toNat_beq_eq_false"),
+                    "UInt32" => Some("UInt32.ne_of_toNat_beq_eq_false"),
+                    "UInt64" => Some("UInt64.ne_of_toNat_beq_eq_false"),
+                    _ => unreachable!(),
+                },
                 _ => None,
             }
         } else if let Some((t1, x)) = self.signed_int_value(a)? {
@@ -987,26 +981,30 @@ impl<C: Core> Elab<C> {
     fn injection_offset(&mut self, g: u32, h: u32, a: Expr, b: Expr) -> R<Option<Option<u32>>> {
         let elim = self.m.n("Nat.Internal.elimOffset");
         if self.m.find(elim).is_none() { return Ok(None); }
-        let mut to_offset = |me: &mut Self, e: Expr| -> R<Option<(Expr, u64)>> {
+        let mut to_offset = |me: &mut Self, e: Expr| -> R<Option<(Expr, BigUint)>> {
             match me.m.eval_nat(e) {
-                Some(k) => Ok(u64::try_from(k).ok().map(|k| (me.mk_nat_lit_expr(0), k))),
+                Some(k) => Ok(Some((me.mk_nat_lit_expr(0), k))),
                 None => me.m.is_nat_offset(e),
             }
         };
         let Some((xa, ka)) = to_offset(self, a)? else { return Ok(None) };
         let Some((xb, kb)) = to_offset(self, b)? else { return Ok(None) };
-        if ka == 0 || kb == 0 {
+        let lit = |me: &mut Self, k: BigUint| {
+            let raw = me.m.mk_nat_big(k);
+            me.mk_nat_of_raw_lit(raw)
+        };
+        if ka == BigUint::ZERO || kb == BigUint::ZERO {
             let succ_ne_zero = self.m.n("Nat.succ_ne_zero");
             let ne_symm = self.m.n("Ne.symm");
             if self.m.find(succ_ne_zero).is_none() || self.m.find(ne_symm).is_none() {
                 return Ok(None);
             }
-            let hne = if ka > 0 && self.m.eval_nat(b).is_some_and(|v| v == 0u32.into()) {
-                let d = self.mk_nat_lit_expr(ka - 1);
+            let hne = if ka > BigUint::ZERO && self.m.eval_nat(b).is_some_and(|v| v == BigUint::ZERO) {
+                let d = lit(self, ka - 1u32);
                 let arg = self.m.mk_nat_add(xa, d);
                 self.mk_const_app("Nat.succ_ne_zero", &[], &[arg])
-            } else if kb > 0 && self.m.eval_nat(a).is_some_and(|v| v == 0u32.into()) {
-                let d = self.mk_nat_lit_expr(kb - 1);
+            } else if kb > BigUint::ZERO && self.m.eval_nat(a).is_some_and(|v| v == BigUint::ZERO) {
+                let d = lit(self, kb - 1u32);
                 let arg = self.m.mk_nat_add(xb, d);
                 let ne = self.mk_const_app("Nat.succ_ne_zero", &[], &[arg]);
                 self.mk_app_m("Ne.symm", &[ne])?
@@ -1020,12 +1018,12 @@ impl<C: Core> Elab<C> {
             return Ok(Some(None));
         }
         let (x, y, k) = if ka < kb {
-            let d = self.mk_nat_lit_expr(kb - ka);
+            let d = lit(self, kb - &ka);
             (xa, self.m.mk_nat_add(xb, d), ka)
         } else if ka == kb {
             (xa, xb, ka)
         } else {
-            let d = self.mk_nat_lit_expr(ka - kb);
+            let d = lit(self, ka - &kb);
             (self.m.mk_nat_add(xa, d), xb, kb)
         };
         let target = self.goal_type(g);
@@ -1036,7 +1034,7 @@ impl<C: Core> Elab<C> {
         let binder = self.inaccessible(binder);
         let new_target = self.m.st().pi(binder, BI::Default, eq, target);
         let ng = self.new_goal_of(g, new_target);
-        let lit = self.mk_nat_lit_expr(k);
+        let lit = lit(self, k);
         let he = self.m.st().fvar(h);
         let v = self.mk_const_app("Nat.Internal.elimOffset", &[u], &[target, x, y, lit, he, ng]);
         self.m.assign(g, v);

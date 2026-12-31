@@ -200,13 +200,14 @@ const FIXED_NON_DYNAMIC_EXTS: &[&str] = &[
     "Lean.Meta.coeDeclAttr",
     "Lean.Meta.completionBlackListExt",
     "_private.Lean.Meta.MethodSpecs.0.Lean.methodSpecsAttr",
+    "Lean.Meta.structuralRecArgPosExt",
 ];
 
 /// Number of record target buckets: one per `FIXED_NON_DYNAMIC_EXTS` entry plus one dynamic simp/grind bucket.
-pub(super) const RECORD_BUCKET_COUNT: usize = 45;
-const DYNAMIC_RECORD_BUCKET: u8 = 44;
+pub(super) const RECORD_BUCKET_COUNT: usize = 46;
+const DYNAMIC_RECORD_BUCKET: u8 = 45;
 
-/// Map a persistent extension name to its record target bucket (`0..44` for fixed extensions, `44` for dynamic simp/grind).
+/// Map a persistent extension name to its record target bucket (`0..45` for fixed extensions, `45` for dynamic simp/grind).
 pub(super) fn ext_record_bucket(ext: &str) -> u8 {
     match FIXED_NON_DYNAMIC_EXTS.iter().position(|&e| e == ext) {
         Some(idx) => idx as u8,
@@ -230,7 +231,7 @@ pub(super) fn record_bucket_mask(r: &Record) -> u64 {
         Record::Alias { .. } => 1u64 << 11,
         Record::ExtraModUse { .. } => 1u64 << 12,
         Record::IndirectModUse { .. } => 1u64 << 13,
-        Record::StructuralRec { .. } => 1u64 << 14,
+        Record::StructuralRec { .. } => (1u64 << 14) | (1u64 << 44),
         Record::MethodSpecs { .. } => 1u64 << 43,
         Record::CustomEliminator { .. } => 1u64 << 17,
         Record::UnificationHint { .. } => 1u64 << 18,

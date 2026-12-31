@@ -134,7 +134,8 @@ cp "$host_sysroot/$tools/opt" "$host_sysroot/$tools/llc" "$host_sysroot/$tools/r
 # Several RUNPATHs can name identical bytes. GNU tar preserves hard links within the archive.
 libraries=()
 if [ "$os" = Linux ]; then
-  for tool in opt llc rust-lld; do
+  cp "$host_sysroot/$tools/llvm-link" "$root/sysroot/$tools/"
+  for tool in opt llc llvm-link rust-lld; do
     resolved=$(ldd "$host_sysroot/$tools/$tool" | awk '/libLLVM/ {print $3}')
     while read -r lib; do
       [ -n "$lib" ] || continue
@@ -152,7 +153,7 @@ if [ "$os" = Linux ]; then
       libraries+=("$dest")
     done <<< "$resolved"
   done
-  for tool in opt llc rust-lld; do
+  for tool in opt llc llvm-link rust-lld; do
     tool_libs=$(ldd "$root/sysroot/$tools/$tool")
     ! grep -q 'not found' <<< "$tool_libs" || { echo "release/build.sh: $tool misses a library" >&2; exit 1; }
   done

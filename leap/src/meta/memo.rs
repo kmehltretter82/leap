@@ -347,9 +347,34 @@ pub(crate) struct ImvMemo {
     base_uep: u64,
     min_ep: u32,
     max_ep: u32,
+    nested: NestedMemo,
+}
+
+/// The results of pass 1 that still have delayed assignments to resolve, all of one pair of epochs. They are apart from
+/// the slots, whose readers take a result for a whole instantiation.
+#[derive(Default)]
+struct NestedMemo {
+    map: rustc_hash::FxHashMap<u32, u32>,
+    epochs: (u64, u64),
 }
 
 impl ImvMemo {
+    /// Pass 1's result for `k` at these epochs, if it has delayed assignments to resolve.
+    #[inline]
+    pub(crate) fn nested_get(&self, k: u32, assign_epoch: u64, undo_epoch: u64) -> Option<u32> {
+        if self.nested.epochs != (assign_epoch, undo_epoch) { return None; }
+        self.nested.map.get(&k).copied()
+    }
+    pub(crate) fn nested_put(&mut self, k: u32, v: u32, assign_epoch: u64, undo_epoch: u64) {
+        if self.nested.epochs != (assign_epoch, undo_epoch) || self.nested.map.len() >= MAX_ENTRIES {
+            crate::shared::clear_map(&mut self.nested.map);
+            self.nested.epochs = (assign_epoch, undo_epoch);
+        }
+        self.nested.map.insert(k, v);
+    }
+    pub(crate) fn forget_nested(&mut self) {
+        crate::shared::clear_map(&mut self.nested.map);
+    }
     pub(crate) fn new() -> Self {
         ImvMemo {
             slots: Box::new([]),
@@ -359,6 +384,7 @@ impl ImvMemo {
             base_uep: 0,
             min_ep: 1,
             max_ep: 0,
+            nested: NestedMemo::default(),
         }
     }
     #[inline(always)]
@@ -380,6 +406,7 @@ impl ImvMemo {
     /// Forget every entry, invalidating in O(1) when `assign_epoch` advanced past every stored entry.
     #[inline]
     pub(crate) fn clear(&mut self, assign_epoch: u64, undo_epoch: u64) {
+        self.forget_nested();
         if self.slots.len() > 1 << IMV_KEEP_BITS {
             self.slots = Box::new([]);
             self.shift = 32;
@@ -652,6 +679,13 @@ mod tests {
         m.clear(11, 4);
         assert_eq!(m.slots_ptr(), ptr);
         assert_eq!(m.get(0), None);
+        m.nested_put(5, 6, 11, 4);
+        assert_eq!((m.nested_get(5, 11, 4), m.nested_get(5, 12, 4), m.nested_get(5, 11, 5)), (Some(6), None, None));
+        assert_eq!(m.get(5), None);
+        m.nested_put(7, 8, 12, 4);
+        assert_eq!((m.nested_get(5, 12, 4), m.nested_get(7, 12, 4)), (None, Some(8)));
+        m.clear(11, 4);
+        assert_eq!(m.nested_get(7, 12, 4), None);
         m.put(0, 99, 11, 4, true);
         assert_eq!(m.get(0), Some((99, 11, 4, true)));
         // Same-epoch clear falls back to zeroing slots.

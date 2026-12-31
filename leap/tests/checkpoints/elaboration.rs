@@ -1662,42 +1662,78 @@ fn elab_general_compat_matches_stock() {
     ]);
 }
 
-/// leap's output for the file `source` is stock's, which contains `expected`.
+/// leap's output for the file `source` and its exit status are stock's, but for the numbers of metavariables: these
+/// depend on how many an implementation makes. Stock's output contains `expected`, and its exit status is `status`.
 #[track_caller]
-fn check_output_is_stocks(name: &'static str, source: &str, expected: &str) {
+fn check_output_is_stocks(name: &'static str, source: &str, expected: &str, status: i32) {
     let fixture = Project::temporary(name);
     let root = &fixture.0;
     let (leap, home, elan) = leap_install(root);
     std::fs::write(root.join("Test.lean"), source).unwrap();
-    let messages = |command: &mut Command| {
+    let run = |command: &mut Command| {
         let out = run_fixture_command(command.current_dir(root).arg("Test.lean").env("ELAN_HOME", &elan).env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1")
             .env_remove("LEAP_BUILD_CACHE").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
-        assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        String::from_utf8(out.stdout).unwrap()
+        let mut text = String::new();
+        let mut number = false;
+        for c in String::from_utf8(out.stdout).unwrap().chars() {
+            if number && (c.is_ascii_digit() || c == '.') { continue; }
+            text.push(c);
+            number = ["?m.", "?u.", "_fvar."].iter().any(|prefix| text.ends_with(prefix));
+        }
+        (text, out.status.code())
     };
-    let stock = messages(&mut Command::new(elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lean")));
-    assert!(stock.contains(expected), "{stock}");
-    assert_eq!(messages(Command::new(&leap).args(["env", "lean"]).env("HOME", &home)), stock);
+    let stock = run(&mut Command::new(elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lean")));
+    assert!(stock.0.contains(expected) && stock.1 == Some(status), "{:?}: {}", stock.1, stock.0);
+    let leap = run(Command::new(&leap).args(["env", "lean"]).env("HOME", &home));
+    assert_eq!(leap.0, stock.0);
+    assert_eq!(leap.1, stock.1);
 }
 
 /// The identifiers and projections of a pattern have the info that stock gives them, which linters and the editor read: functions with their
 /// arguments, projections in inaccessible terms, and what binds a variable (#1243).
 #[test]
 fn terms_of_patterns_have_stocks_info() {
-    check_output_is_stocks("pattern_terms", include_str!("../fixtures/pattern_terms.lean"), "2: Bar.b false");
+    check_output_is_stocks("pattern_terms", include_str!("../fixtures/pattern_terms.lean"), "2: Bar.b false", 0);
+}
+
+/// The body of an `elab`, `macro`, `macro_rules` or `elab_rules` command that fails has stock's errors at their places,
+/// and no others (#1460).
+#[test]
+fn bodies_of_syntax_commands_have_stocks_errors() {
+    check_output_is_stocks("syntax_command_errors", include_str!("../fixtures/syntax_command_errors.lean"), "failed to infer `let` declaration type", 1);
+}
+
+/// A declaration that the kernel refuses has stock's errors, and leaves in the environment what stock leaves: a structure's default value, an
+/// opaque constant, a mutual block (#1460).
+#[test]
+fn refused_declarations_are_stocks() {
+    check_output_is_stocks("refused_declarations", include_str!("../fixtures/refused_declarations.lean"), "declaration has free variables 'OpenDefault.y._default'", 1);
+}
+
+/// A `match` and what its elaboration expands to have stock's info: types, elaborators and positions, and the types a
+/// linter infers once the declaration is over, an `example`'s too (#1439).
+#[test]
+fn matches_have_stocks_info() {
+    check_output_is_stocks("match_info", include_str!("../fixtures/match_info.lean"), "Lean.Elab.Term.elabMatch : Option Nat", 0);
 }
 
 /// A function in an inaccessible pattern doesn't hide a number's offset: the equations, values and binder names of definitions with
 /// `succ _` in a pattern are stock's.
 #[test]
 fn terms_of_functions_in_patterns_are_stocks() {
-    check_output_is_stocks("pattern_offsets", include_str!("../fixtures/pattern_offsets.lean"), "truncate.eq_def");
+    check_output_is_stocks("pattern_offsets", include_str!("../fixtures/pattern_offsets.lean"), "truncate.eq_def", 0);
 }
 
 /// The info of an identifier's parts has the syntax that stock gives them, also when a macro made the identifier.
 #[test]
 fn parts_of_identifiers_have_stocks_syntax() {
-    check_output_is_stocks("ident_info", include_str!("../fixtures/ident_info.lean"), "raw=alias width=5");
+    check_output_is_stocks("ident_info", include_str!("../fixtures/ident_info.lean"), "raw=alias width=5", 0);
+}
+
+/// A type mismatch names the sort that the elaborator has for a type: for an instance's output not the sort of its value (#1553).
+#[test]
+fn sorts_in_type_mismatches_are_stocks() {
+    check_output_is_stocks("mismatch_sorts", include_str!("../fixtures/mismatch_sorts.lean"), "fun P Q => P + Q", 0);
 }
 
 /// Restoring after a postponed synthetic metavariable re-postpones (`resumePostponed`,
@@ -2897,4 +2933,92 @@ unsafe instance instUsesUnsafe : P := u
         }
     }
     assert!(thm_count >= 1, "expected at least one theorem record (instSafe) in Pkg .oleap");
+}
+
+/// The proof of nested goals is instantiated once, also when many of its assignments are shorter in the engine than in
+/// the caller's context.
+#[test]
+fn instantiating_nested_goals_takes_time_linear_in_their_number() {
+    check_project(&[("Aeneas", include_str!("../fixtures/instantiate_nested_goals.lean"))]);
+}
+
+/// A syntax made of an imported parser adds that parser's tokens to its module, as in stock, also when the build read the
+/// parser from its built module: here the parser is scoped and leap runs its function in Lean, so that an importer of the
+/// syntax has the parser's symbol from the syntax alone. The modules before the parser get the build to use lanes. A function to
+/// parsers that leap runs in Lean gets its argument with the argument's tokens.
+#[test]
+fn a_syntax_has_the_tokens_of_an_imported_parser() {
+    let fixture = Project::temporary("imported_parser_tokens");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let dir = root.join("project");
+    std::fs::create_dir_all(dir.join("T")).unwrap();
+    let write = |path: &str, text: &str| std::fs::write(dir.join(path), text).unwrap();
+    write("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n"));
+    write("lakefile.toml", "name = \"t\"\ndefaultTargets = [\"T\"]\n[[lean_lib]]\nname = \"T\"\nglobs = [\"T.+\"]\n");
+    let mut before = String::new();
+    for i in 1..=16 {
+        write(&format!("T/Before{i}.lean"), &format!("module\npublic import Lean\npublic theorem before{i} : {i} = {i} := rfl\n"));
+        before += &format!("public import T.Before{i}\n");
+    }
+    write("T/Parser.lean", &include_str!("../fixtures/imported_parser_tokens.lean").replace("public import Lean\n", &format!("public import Lean\n{before}")));
+    write("T/Between.lean", "module\npublic import T.Parser\n");
+    write("T/Syntax.lean", include_str!("../fixtures/imported_parser_tokens_syntax.lean"));
+    write("T/Argument.lean", include_str!("../fixtures/imported_parser_tokens_argument.lean"));
+    write("T/Use.lean", "module\nimport T.Syntax\ntheorem use : (sub∘⊠⊠3) = 3 := rfl\n");
+    let mut command = Command::new(&leap);
+    command.args(["build", "--no-olean"]).current_dir(&dir).env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_LANES", "4")
+        .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAP_BUILD_CACHE");
+    let out = run_fixture_command(&mut command);
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
+
+/// A `variable` whose type is a notation for an earlier section variable is no error, and has no message where a declaration, an inductive
+/// type or an axiom elaborates it again (#1632).
+#[test]
+fn a_variable_can_have_a_notation_for_another_as_its_type() {
+    let project = check_project(&[("Aeneas", include_str!("../fixtures/section_variable_notation.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out/Aeneas.messages")).unwrap();
+    assert!(!messages.contains("Unknown constant"), "{messages}");
+    assert_eq!(messages.matches("declaration uses `sorry`").count(), 2, "{messages}");
+    for said in ["A : List sorry", "'used' depends on axioms: [sorryAx]", "ax : ∀ (x : List sorry), x = x", "i : Inhabited sorry"] {
+        assert!(messages.contains(said), "{said}: {messages}");
+    }
+}
+
+/// Of elaborating the section variables again for a declaration, only the messages are dropped: a snapshot task's error is reported, and an
+/// instance binder whose type is no class then refuses every kind of declaration.
+#[test]
+fn errors_of_section_variables_elaborated_again_refuse_a_declaration() {
+    let project = fixture_failing(&[("Aeneas", include_str!("../fixtures/section_variables_again_errors.lean"))]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "Aeneas", &[]);
+    let row = rows(&out).into_iter().find(|r| r["module"] == "Aeneas").unwrap_or_else(|| panic!("{stderr}"));
+    assert_eq!(row["status"], "failed", "{row}\n{stderr}");
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
+    // An inductive type elaborates the section variables twice.
+    for (said, times) in [("from a snapshot", 6), ("Unknown constant `F✝`", 4), ("invalid binder annotation", 5)] {
+        assert_eq!(messages.matches(said).count(), times, "{said}: {messages}");
+    }
+    for refused in ["four", "five", "Six", "Seven", "eight", "nine", "Ten", "Eleven"] {
+        assert!(messages.contains(&format!("Unknown identifier `{refused}`")), "{refused}: {messages}");
+    }
+}
+
+/// The section variables of every kind of declaration are elaborated outside its `withDeclName`.
+#[test]
+fn section_variables_are_elaborated_outside_the_declaration() {
+    check_project(&[("Aeneas", include_str!("../fixtures/section_variables_outside_declaration.lean"))]);
+}
+
+/// A declaration elaborates the section variables in its command's visibility and with the scope's universe names.
+#[test]
+fn section_variables_are_elaborated_in_the_visibility_of_the_command() {
+    let project = check_project(&[("Aeneas", include_str!("../fixtures/section_variables_visibility.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out/Aeneas.messages")).unwrap();
+    let said: Vec<&str> = messages.lines().filter_map(|line| line.strip_suffix(" [w]")?.split_whitespace().last()).collect();
+    // Two of each inductive type and structure, in the order of the fixture's commands.
+    let public_section = ["true", "true", "false", "false", "true"];
+    let expected = ["true", "true", "false", "false", "true", "true", "false", "false", "false", "false", "true", "false", "false", "false", "false"];
+    assert_eq!(said, [&expected[..], &public_section[..]].concat(), "{messages}");
 }

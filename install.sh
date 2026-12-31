@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/zksecurity/leap/main/install.sh | sh -s -- 4.36-0.8
 # A release is a leap toolchain for one Lean version, published as the GitHub Release TAG of zksecurity/leap. The
 # repository's release/tags.txt lists each release and its Lean version (LEAN, e.g. 4.36.0), and release/versions.txt
-# names the latest release, the newest of the active Lean version. It downloads
+# names the latest release, that of the default Lean version. It downloads
 # the release's tarball, checks it against the release's SHA256SUMS, unpacks it into $LEAP_HOME/toolchains/LEAN/TAG, makes
 # it $LEAP_HOME/current when LEAN is the newest line installed, and links its toolchain set where leap reads it
 # (~/.cache/leap/toolchains/leanprover--lean4---vLEAN). It installs the version-free front (leap-launch) as
@@ -94,7 +94,7 @@ if [ -n "${1:-}" ]; then
   tag=$1
 else
   versions=$(get "$repo/release/versions.txt" - -sS) || fail "could not read the list of Lean versions, $repo/release/versions.txt"
-  tag=$(printf '%s\n' "$versions" | awk '$3 == "active" {print $2}')
+  tag=$(printf '%s\n' "$versions" | awk '$3 == "default" || $3 == "active" {print $2}')
 fi
 case $tag in v[0-9]* | [0-9]*.*-[0-9]*.*) ;; *) fail "not a release tag: $tag" ;; esac
 leans=$(printf '%s\n' "$tags" | awk -v t="$tag" '$1 == t {print $2}' | sort -V)

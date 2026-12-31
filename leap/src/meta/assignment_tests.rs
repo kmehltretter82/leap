@@ -413,6 +413,33 @@ fn goto_a_snapshot_brings_back_its_metavariables() {
     assert!(m.undone.0.contains(first) && m.undone.0.contains(dropped) && m.undone.0.contains(later));
 }
 
+/// Going on to a snapshot undoes nothing, but can bring a longer assignment back to a pending goal.
+#[test]
+fn a_replayed_longer_assignment_is_normalized_again() {
+    let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
+    let prop = m.st.prop();
+    let unary = m.st.pi(Name::ANON, BI::Default, prop, prop);
+    let x = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let y = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let (a, d, p) = (m.new_mvar(prop, MKind::Natural), m.new_mvar(unary, MKind::SyntheticOpaque), m.new_mvar(prop, MKind::SyntheticOpaque));
+    let (E::MVar(a_id), E::MVar(d_id), E::MVar(p_id)) = (m.st.get(a), m.st.get(d), m.st.get(p)) else { unreachable!() };
+    m.assign(a_id, x);
+    m.assign_delayed(d_id, vec![m.fvar_id(x)], p_id);
+    m.assign(p_id, x);
+    let e = m.st.app(d, y);
+    let base = m.save();
+    m.reassign_given(p_id, a);
+    let longer = m.snapshot(&base);
+    m.restore(base.clone());
+    assert_eq!(m.instantiate_direct_pass1(e), (e, true));
+    m.goto(&base, &longer);
+    assert_eq!(m.assignment(p_id), Some(a));
+    // Within another term: the instantiation of a term doesn't read the memo at its root.
+    let outer = m.st.pi(Name::ANON, BI::Default, e, prop);
+    let expected = m.st.pi(Name::ANON, BI::Default, y, prop);
+    assert_eq!(m.instantiate_mvars(outer), expected);
+}
+
 /// Setting the undone IDs of a span keeps the ranges outside it and joins those that touch it.
 #[test]
 fn undone_span_replaces_only_its_ids() {
@@ -942,6 +969,119 @@ fn pass2_tracks_aliases_through_shadowing_and_sibling_scopes() {
     let result = m.st.apps(pair, &[g0, inner]);
     let expected = m.st.pi(Name::ANON, BI::Default, prop, result);
     assert_eq!(m.instantiate_mvars(input), expected);
+}
+
+/// Random nested delayed assignments among direct ones, against a substitution that keeps nothing between its visits:
+/// many instantiations in one state, some of pass 1 alone and some undone.
+#[test]
+fn pass2_equals_plain_substitution() {
+    type Subst = Vec<(u32, Expr, u32)>;
+    fn plain(m: &mut Meta, e: Expr, subst: &Subst, depth: u32) -> Expr {
+        match m.st.get(e) {
+            E::FVar(x) => match subst.iter().rev().find(|s| s.0 == x) {
+                Some(&(_, value, at)) => m.st.lift_loose(value, 0, depth - at),
+                None => e,
+            },
+            E::MVar(x) => {
+                let value = m.assignment(x).unwrap();
+                plain(m, value, subst, depth)
+            }
+            E::Pi(x, bi, t, b) => {
+                let (t, b) = (plain(m, t, subst, depth), plain(m, b, subst, depth + 1));
+                m.st.pi(x, bi, t, b)
+            }
+            E::App(f, a) => {
+                let a = plain(m, a, subst, depth);
+                if let E::MVar(d) = m.st.get(f) {
+                    let d = m.dassign.get(&d).unwrap().clone();
+                    let mut inner = subst.clone();
+                    inner.push((d.fvars[0], a, depth));
+                    let value = m.assignment(d.pending).unwrap();
+                    return plain(m, value, &inner, depth);
+                }
+                let f = plain(m, f, subst, depth);
+                m.st.app(f, a)
+            }
+            _ => e,
+        }
+    }
+    /// The size of the result as a tree, which `plain` walks.
+    fn size(m: &mut Meta, e: Expr, memo: &mut rustc_hash::FxHashMap<Expr, u64>) -> u64 {
+        if let Some(&n) = memo.get(&e) { return n; }
+        let n = match m.st.get(e) {
+            E::Pi(_, _, a, b) | E::App(a, b) => size(m, a, memo).saturating_add(size(m, b, memo)),
+            E::MVar(x) => {
+                let x = m.dassign.get(&x).map_or(x, |d| d.pending);
+                let value = m.assignment(x).unwrap();
+                size(m, value, memo)
+            }
+            _ => 1,
+        };
+        memo.insert(e, n);
+        n
+    }
+    let mut compared = 0;
+    for seed in 0..200u64 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut pick = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 20) as usize % n
+        };
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
+        let prop = m.st.prop();
+        let unary = m.st.pi(Name::ANON, BI::Default, prop, prop);
+        let binary = m.st.pi(Name::ANON, BI::Default, prop, unary);
+        let pair = m.push_local_raw(Name::ANON, binary, None, BI::Default);
+        let vars: Vec<Expr> = (0..6).map(|_| m.push_local_raw(Name::ANON, prop, None, BI::Default)).collect();
+        // Closed but for free variables. Later terms are made of earlier ones, so they share a lot.
+        let mut terms = vars.clone();
+        for _ in 0..60 {
+            let (a, b) = (terms[pick(terms.len())], terms[pick(terms.len())]);
+            let e = match pick(6) {
+                0 | 1 => m.st.apps(pair, &[a, b]),
+                2 => {
+                    // A binder, whose variable goes into a delayed assignment or stands beside a term.
+                    let v = m.st.bvar(0);
+                    let body = match m.st.get(a) {
+                        E::App(f, _) if matches!(m.st.get(f), E::MVar(_)) => m.st.app(f, v),
+                        _ => m.st.apps(pair, &[v, a]),
+                    };
+                    m.st.pi(Name::ANON, BI::Default, prop, body)
+                }
+                3 => {
+                    let x = m.new_mvar(prop, MKind::Natural);
+                    let E::MVar(id) = m.st.get(x) else { unreachable!() };
+                    m.assign(id, a);
+                    m.st.apps(pair, &[x, b])
+                }
+                _ => {
+                    let (d, p) = (m.new_mvar(unary, MKind::SyntheticOpaque), m.new_mvar(prop, MKind::SyntheticOpaque));
+                    let (E::MVar(id), E::MVar(pending)) = (m.st.get(d), m.st.get(p)) else { unreachable!() };
+                    m.assign_delayed(id, vec![m.fvar_id(vars[pick(vars.len())])], pending);
+                    m.assign(pending, a);
+                    m.st.app(d, b)
+                }
+            };
+            terms.push(e);
+        }
+        // One result for each term, in one instantiation, so that its caches serve all of them.
+        let all = terms[50..].iter().fold(prop, |l, &r| m.st.apps(pair, &[l, r]));
+        if size(&mut m, all, &mut Default::default()) > 100_000 { continue; }
+        compared += 1;
+        let expected = plain(&mut m, all, &Vec::new(), 0);
+        for _ in 0..20 {
+            let e = terms[pick(terms.len())];
+            let one = plain(&mut m, e, &Vec::new(), 0);
+            let saved = m.save();
+            if pick(2) == 0 { m.instantiate_direct_pass1(e); }
+            if pick(2) == 0 { assert_eq!(m.instantiate_mvars(e), one, "seed {seed}"); }
+            if pick(3) == 0 { m.restore(saved); }
+        }
+        assert_eq!(m.instantiate_mvars(all), expected, "seed {seed}");
+    }
+    assert!(compared > 100, "{compared}");
 }
 
 #[test]
