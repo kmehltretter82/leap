@@ -191,6 +191,7 @@ enum Term<'a> {
     /// Its digits, from the lowest.
     Nat(&'a [u8]),
     Str(&'a [u8]),
+    ByteArray(&'a [u8]),
 }
 
 struct Declared {
@@ -303,6 +304,7 @@ impl<'a> Reader<'a> {
                 Term::Nat(self.bytes(digits.checked_mul(4).ok_or(CUT)?)?)
             }
             9 => Term::Str(self.blob()?),
+            10 => Term::ByteArray(self.blob()?),
             _ => return Err(LAYOUT.into()),
         })
     }
@@ -311,7 +313,7 @@ impl<'a> Reader<'a> {
 /// The kernel section `bytes`.
 fn read<'a>(bytes: &'a [u8], names: &mut Names<'a>) -> Result<KernelSection<'a>, String> {
     let mut r = Reader(bytes);
-    if r.bytes(19)? != b"leap-kernel-section" || r.u32()? != 2 { return Err(LAYOUT.into()); }
+    if r.bytes(19)? != b"leap-kernel-section" || r.u32()? != 4 { return Err(LAYOUT.into()); }
     r.bytes(32 + 1)?;
     let module = std::str::from_utf8(r.blob()?).map_err(|_| LAYOUT)?;
     let mut referenced = Vec::new();
@@ -432,7 +434,7 @@ fn read<'a>(bytes: &'a [u8], names: &mut Names<'a>) -> Result<KernelSection<'a>,
             (3, kind @ Kind::Inductive { .. }) => {
                 r.bytes(8)?;
                 for _constructors_then_all in 0..2 { for row in r.rows()? { declaration(row)?; } }
-                r.bytes(7)?;
+                r.bytes(11)?;
                 kind
             }
             (4, kind @ Kind::Constructor { .. }) => {

@@ -1855,6 +1855,9 @@ impl<'a> ConstSection<'a> {
     /// The bytes of the string literal `id`.
     pub(crate) fn str_lit(&self, id: u32) -> &'a [u8] { self.pooled(2, id) }
 
+    /// The bytes of the byte-array literal `id`.
+    pub(crate) fn byte_array_lit(&self, id: u32) -> &'a [u8] { self.pooled(6, id) }
+
     /// Entry `id` of the pool whose offsets are at `slot` and whose bytes follow them.
     fn pooled(&self, slot: usize, id: u32) -> &'a [u8] {
         let offset = self.u32_at(self.pool_base(slot), id as usize) as usize;

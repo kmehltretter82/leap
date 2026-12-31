@@ -563,7 +563,7 @@ impl<C: Core> Elab<C> {
         };
         for t in ["Int8", "Int16", "Int32", "Int64"] {
             if let Some((n, _)) = self.of_nat_lit_value(inner, t)? {
-                let low = (n % (BigUint::from(1u32) << 64)).to_u64_digits().first().copied().unwrap_or(0);
+                let low = n.to_u64_digits().first().copied().unwrap_or(0);
                 let raw = if neg { low.wrapping_neg() } else { low };
                 let wrapped = match t {
                     "Int8" => (raw as i8) as i64,

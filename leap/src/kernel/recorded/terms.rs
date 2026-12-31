@@ -143,6 +143,7 @@ impl<'a, 's, F: Fn(u32) -> (u32, Part<'a>)> Walk<'a, 's, F> {
                 (E::Nat(n), Term::Nat(digits)) => same_number(&n.to_le_bytes(), digits),
                 (E::BigNat(n), Term::Nat(digits)) => same_number(self.listing.bignat(n), digits),
                 (E::Str(s), Term::Str(bytes)) => self.listing.str_lit(s) == *bytes,
+                (E::ByteArray(b), Term::ByteArray(bytes)) => self.listing.byte_array_lit(b) == *bytes,
                 _ => false,
             };
             if !same { return Ok(false); }

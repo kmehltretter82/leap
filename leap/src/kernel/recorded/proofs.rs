@@ -186,6 +186,7 @@ pub(super) fn fingerprints(listing: &ConstSection<'_>, levels: &[u128], places: 
             E::Nat(n) => (absorb_number(tagged(19), &n.to_le_bytes()), Doubt::Sure),
             E::BigNat(n) => (absorb_number(tagged(19), listing.bignat(n)), Doubt::Sure),
             E::Str(s) => (absorb_bytes(tagged(20), listing.str_lit(s)), Doubt::Sure),
+            E::ByteArray(b) => (absorb_bytes(tagged(21), listing.byte_array_lit(b)), Doubt::Sure),
             E::MData(_, a) => of(a),
             E::Proj(_, ProjIndex::Big(_), _) | E::FVar(_) | E::MVar(_) => NOTHING,
         }
