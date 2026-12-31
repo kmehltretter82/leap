@@ -405,7 +405,7 @@ impl State {
             let job = name.split_once('-').filter(|(head, export)| is_part(head) && is_part(export));
             let is_done = path == done || job.is_some_and(|(of, _)| of != head) || name == EXPORT || name == OPEN;
             if !is_done { continue; }
-            super::machine::tell_of_folders(&path);
+            for line in super::machine::left_on_machines(&path) { eprintln!("{line}"); }
             if path.is_dir() && !path.is_symlink() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) }.map_err(at(&path))?;
         }
         Ok(())
@@ -600,7 +600,9 @@ impl Job<'_> {
                 let extension = self.prove_on(machine, &plan.from)?;
                 // It can have taken long, so it stays when a later step fails for another reason. Without the folder, the job also
                 // has a new name on the machine, and gets nothing that is still there.
-                proof.advice = Some(format!("The proof that came from the machine is kept. To have it proved again, delete {}.", self.dir.display()));
+                let mut advice = vec![format!("The proof that came from the machine is kept. To have it proved again, delete {}.", self.dir.display())];
+                advice.extend(super::machine::left_on_machines(&self.dir));
+                proof.advice = Some(advice.join("\n"));
                 extension
             }
             None => {
@@ -622,15 +624,16 @@ impl Job<'_> {
         Ok(proof)
     }
 
-    /// Have `machine` prove what is new on top of `from`. The extension, which is here once all of it has arrived.
+    /// Have `machine` prove what is new on top of `from`. The extension, which is here once all of it has arrived. If it is here
+    /// already, from whatever machine, none is asked, and work that one still has stays.
     fn prove_on(&self, machine: &Machine, from: &Path) -> Result<PathBuf, Refusal> {
         let extension = self.dir.join("gpu.vlean");
         if !extension.is_file() {
             let layers = self.state.layers.borrow();
             let bases: Vec<&Path> = layers.iter().map(PathBuf::as_path).filter(|layer| *layer != from).collect();
             machine.prove(&self.dir, self.export, Some(from).filter(|from| *from != self.tools.library), &bases, &extension)?;
+            machine.forget(&self.dir)?;
         }
-        machine.forget(&self.dir)?;
         Ok(extension)
     }
 

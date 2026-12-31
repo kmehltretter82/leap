@@ -70,11 +70,13 @@ fn write_folders(dir: &Path, all: &BTreeMap<String, String>) -> Result<(), Refus
     write_atomic(&path, serde_json::to_string(all).expect("names as JSON").as_bytes()).map_err(at(&path))
 }
 
-/// Tell of the folders that the job in `dir`, which goes, still has on machines. Those are not asked.
-pub(super) fn tell_of_folders(dir: &Path) {
-    for (host, name) in folders(dir).unwrap_or_default() {
-        eprintln!("{host} still has work that nobody needs any more. To delete it: ssh {host} '{PROVE} --stop {JOBS}/{name}/work; rm -r {JOBS}/{name}'");
-    }
+/// The folders that the job in `dir` still has on machines, a line for each, with the command that deletes it. Work that cannot be
+/// stopped keeps its folder.
+pub(super) fn left_on_machines(dir: &Path) -> Vec<String> {
+    folders(dir).unwrap_or_default().into_iter().map(|(host, name)| {
+        let there = format!("{JOBS}/{name}");
+        format!("{host} still has work of this job. To delete it: ssh {host} '[ ! -d {there}/work ] || {PROVE} --stop {there}/work && rm -rf {there}'")
+    }).collect()
 }
 
 /// The last lines of what a command said.
@@ -170,10 +172,10 @@ impl Machine {
         let names: Vec<String> = files.iter().zip(&sums).map(|((kind, _), sum)| format!("{there}/{kind}-{}", &sum[..16])).collect();
         let mut left = Vec::new();
         for (((_, file), name), sum) in files.iter().zip(&names).zip(&sums) {
-            // A file that has been damaged since goes, with what has been made of it.
+            // A file that has been damaged since goes, with what has been made of it, once nothing works on that any more.
             let has = self.must("looking for files", &format!("mkdir -p {there} && if [ -f {name} ]; then \
                 if [ \"$(sha256sum < {name})\" = \"{sum}  -\" ]; then echo whole; else \
-                [ ! -d {work} ] || {PROVE} --stop {work} >&2; rm -rf {work} {extension} {name} && echo 0; fi; \
+                [ ! -d {work} ] || {PROVE} --stop {work} >&2 || exit 1; rm -rf {work} {extension} {name} && echo 0; fi; \
                 elif [ -f {name}.part ]; then wc -c < {name}.part; else echo 0; fi"), Stdio::null(), None)?;
             if has.trim() == "whole" { continue; }
             let size = file.metadata().map_err(at(file))?.len();
@@ -242,8 +244,8 @@ impl Machine {
         Ok(format!("{JOBS}/{}", all[&self.host]))
     }
 
-    /// Drop the work of the job in `dir` on this machine, if it has any. The proof is here. Without a connection the name stays
-    /// here, for [`tell_of_folders`].
+    /// Drop the work of the job in `dir` on this machine, which has ended: the proof is here. Without a connection the name
+    /// stays here, for [`left_on_machines`].
     pub fn forget(&self, dir: &Path) -> Result<(), Refusal> {
         let mut all = folders(dir)?;
         let Some(name) = all.remove(&self.host) else { return Ok(()) };

@@ -82,6 +82,9 @@ echo damage > "$out/drop"; refused gpu prove "${job[@]}"; problem "was damaged o
 damage() { printf x | dd of="$(ls "$machine"/vlean-gpu/jobs/*/export-*)" bs=1 seek=1000 conv=notrunc status=none; }
 lost start "${job[@]}"; damage; sent=$(calls "cat >" asked)
 lost prove "${job[@]}"; damage
+# But not while something still works on it.
+touch "$machine/vlean-gpu/stuck"; refused gpu prove "${job[@]}"; problem "cannot stop"; rm "$machine/vlean-gpu/stuck"
+[ -d "$(echo "$machine"/vlean-gpu/jobs/*/work)" ] && [ "$(calls prove proved)" = 1 ] || fail "work that could not be stopped"
 [ "$(calls "cat >" asked)" = $((sent + 1)) ] || fail "a damaged file was not sent again"
 lost fetch "${job[@]}"
 [ "$(calls "cat >" asked)" = $((sent + 2)) ] && [ "$(calls prove proved)" = 2 ] || fail "what was made of a damaged file was used"
@@ -132,12 +135,16 @@ others=$second/vlean-gpu/jobs/$(basename "$(dirname "$extension")"); mkdir -p "$
 prove --theorem only_simp --gpu second -o proofs/simp.vclaim
 [ "$(calls prove proved)" = "$proved" ] && [ "$(wc -l < "$out/asked-second")" = 1 ] && [ -d "$others" ] || { cat "$out/asked-second" >&2; fail "a proof from another machine"; }
 apply; build
-# Work on a machine that is not used any more: nobody asks it, and leap says how to delete that.
-lost start --theorem em_used --gpu box -o proofs/em.vclaim
-asked=$(wc -l < "$out/asked")
-prove --theorem em_used --gpu second -o proofs/em.vclaim
+# From box to second and back, once the proof is here: box is not asked, keeps its work, and leap says how to delete that.
+job=(--theorem em_used -o proofs/em.vclaim)
+lost prove --gpu box "${job[@]}"; asked=$(wc -l < "$out/asked")
+WRONG=aggregate refused prover prove --gpu second "${job[@]}"; problem "box still has work"
 [ "$(wc -l < "$out/asked")" = "$asked" ] && [ "$(ls "$second/vlean-gpu/jobs")" = "$(basename "$others")" ] || fail "the work on two machines"
+prove --gpu box "${job[@]}"
+[ "$(wc -l < "$out/asked")" = $((asked + 1)) ] && [ -d "$(echo "$machine"/vlean-gpu/jobs/*/work)" ] || { tail -n 5 "$out/asked" >&2; fail "work on box that this did not need"; }
 delete=$(sed -n 's/^box still has work.* To delete it: //p' "$out/prove.log"); [ -n "$delete" ] || { cat "$out/prove.log" >&2; fail "work that is left"; }
+touch "$machine/vlean-gpu/stuck"; if bash -c "$delete" 2> /dev/null; then fail "deleted while something works on it"; fi; rm "$machine/vlean-gpu/stuck"
+[ -d "$(echo "$machine"/vlean-gpu/jobs/*/work)" ] || fail "deleted while something works on it"
 bash -c "$delete" || fail "$delete"
 [ -z "$(ls "$machine/vlean-gpu/jobs")" ] || fail "the work is still there"
 apply; build
