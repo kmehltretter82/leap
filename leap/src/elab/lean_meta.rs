@@ -4661,16 +4661,17 @@ pub fn save_learned(dir: &std::path::Path, module: &str, misses: Vec<(u32, crate
     let raw_learned = meta.rt.learned();
     let slots = meta.rt.learned_slots();
     let tables = meta.rt.learned_tables();
-    if raw_learned.is_empty() && slots.is_empty() && tables.is_empty() && misses.is_empty() { return Ok(()); }
+    let code = env::lane_module_ir(&meta.rt);
+    if raw_learned.is_empty() && slots.is_empty() && tables.is_empty() && misses.is_empty() && code.is_empty() { return Ok(()); }
     // Only a declaration in an image or build region present at the fork is the zygote's object at the same address.
     let (images, regions) = INHERITED.get();
     let region_bounds: Vec<(usize, usize)> = meta.rt.host.exts.mapped_build_regions()[..regions].iter().map(|r| (r.begin, r.size)).collect();
     let ranges = inherited_ranges(&meta.rt.host.im.modules()[..images], &region_bounds);
-    let learned: Vec<_> = raw_learned.into_iter()
+    let functions = raw_learned.into_iter()
         .filter(|(n, _, _)| !env::is_multi_owner_encoded(&meta.rt, n))
         .map(|(n, a, c)| (n, inherited_address(&ranges, a), c))
         .collect();
-    let bytes = bincode::serialize(&(learned, slots, tables, misses)).expect("encode what a process learned");
+    let bytes = bincode::serialize(&Learned { functions, slots, tables, constants: misses, code }).expect("encode what a process learned");
     std::fs::create_dir_all(dir)?;
     let path = dir.join(format!("{module}.bin"));
     let tmp = dir.join(format!("{module}.tmp"));
@@ -4679,10 +4680,29 @@ pub fn save_learned(dir: &std::path::Path, module: &str, misses: Vec<(u32, crate
     result
 }
 
-/// What a forked process learned ([`save_learned`]): its functions, the native slots it resolved,
-/// the inherited native module descriptors whose tables it initialized, and the
-/// inherited constant sections it mapped locally.
-pub type Learned = (Vec<lean_rt::learned::Learned>, Vec<(usize, u32, u32)>, Vec<usize>, Vec<(u32, crate::artifact::Hash)>);
+/// What a forked process learned ([`save_learned`]).
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Learned {
+    pub functions: Vec<lean_rt::learned::Learned>,
+    /// The native slots it resolved.
+    pub slots: Vec<(usize, u32, u32)>,
+    /// The inherited native module descriptors whose tables it initialized.
+    pub tables: Vec<usize>,
+    /// The inherited modules whose section of constants it mapped itself, by number and artifact.
+    pub constants: Vec<(u32, crate::artifact::Hash)>,
+    /// The inherited modules whose compiled code (`Section::Ir`) it mapped itself, by number and section.
+    pub code: Vec<(u32, crate::artifact::Hash)>,
+}
+
+/// Map the compiled code of the modules that `demand` counts as wanted by a second lane with those of `code` ([`Learned::code`]), before
+/// the next lane forks.
+pub fn share_module_code<C: Core>(e: &mut Elab<C>, demand: &mut rustc_hash::FxHashSet<(u32, crate::artifact::Hash)>, code: Vec<(u32, crate::artifact::Hash)>) {
+    if code.is_empty() || region_packs_off() { return; }
+    let Some(mut meta) = Meta::enter(e) else { return };
+    for wanted in code {
+        if !demand.insert(wanted) { env::share_module_ir(&mut meta.rt, wanted.0, &wanted.1); }
+    }
+}
 
 /// Filter the lanes' reports against the zygote's function directory before absorption.
 pub fn retain_new_learned(set: &mut lean_rt::learned::LearnedSet, rows: &mut Vec<lean_rt::learned::Learned>) {

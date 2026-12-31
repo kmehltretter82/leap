@@ -985,10 +985,10 @@ impl LspBase {
             if path.extension().is_none_or(|x| x != "bin") { continue; }
             let Ok(bytes) = std::fs::read(&path) else { continue };
             let _ = std::fs::remove_file(&path);
-            let Ok((rows, resolved, init_tables, _)) = bincode::deserialize::<lean_meta::Learned>(&bytes) else { continue };
-            learned.extend(rows);
-            slots.extend(resolved);
-            tables.extend(init_tables);
+            let Ok(of) = bincode::deserialize::<lean_meta::Learned>(&bytes) else { continue };
+            learned.extend(of.functions);
+            slots.extend(of.slots);
+            tables.extend(of.tables);
         }
         if learned.is_empty() && slots.is_empty() && tables.is_empty() { return; }
         let persisted: Vec<(Vec<u8>, bool)> = learned.iter().map(|(n, _, c)| (n.clone(), *c)).collect();

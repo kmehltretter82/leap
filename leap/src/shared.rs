@@ -235,6 +235,12 @@ impl<K, V> Default for LaneMap<K, V> {
 }
 
 impl<K: Clone + Eq + std::hash::Hash, V: Clone> LaneMap<K, V> {
+    /// The keys a lane inserted since its fork, in no order.
+    pub fn own_keys(&self) -> impl Iterator<Item = &K> { self.own.keys() }
+
+    /// The value the zygote had for `key` at the fork.
+    pub fn inherited<Q: Eq + std::hash::Hash + ?Sized>(&self, key: &Q) -> Option<&V> where K: std::borrow::Borrow<Q> { self.zygote.get(key) }
+
     #[inline]
     pub fn get<Q: Eq + std::hash::Hash + ?Sized>(&self, key: &Q) -> Option<&V>
     where

@@ -14778,6 +14778,19 @@ pub(super) fn ensure_module_ir_by_id<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId) {
     rt.host.exts.artifacts.module_ir_entries.insert(id, part);
 }
 
+/// The modules installed before this lane's fork whose `Section::Ir` it mapped itself, each by its number and the section's hash.
+pub(super) fn lane_module_ir<C: Core>(rt: &Rt<H<C>>) -> Vec<(u32, crate::artifact::Hash)> {
+    let artifacts = &rt.host.exts.artifacts;
+    artifacts.module_ir_entries.own_keys().filter_map(|id| Some((id.0, artifacts.pending_module_ir.inherited(id)?.hash))).collect()
+}
+
+/// Map the `Section::Ir` of module `id` for the lanes forked next, when it is the section `hash` and not mapped yet: what a lane
+/// declares from it afterwards lies at an address of the zygote's, which takes it ([`super::absorb_learned`]).
+pub(super) fn share_module_ir<C: Core>(rt: &mut Rt<H<C>>, id: u32, hash: &crate::artifact::Hash) {
+    let id = ModuleId(id);
+    if rt.host.exts.artifacts.pending_module_ir.get(&id).is_some_and(|pending| pending.hash == *hash) { ensure_module_ir_by_id(rt, id); }
+}
+
 /// Fallback for legacy artifacts without `ModuleData.ir_decls`: map pending unknown modules until `key` is found.
 fn ensure_ir_for_name<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>, key: IrNameKey, only_module: Option<Name>) {
     if !rt.host.exts.has_unresolved_ir_unknown() { return; }
