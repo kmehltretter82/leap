@@ -3339,3 +3339,33 @@ fn random_bytes_differ_between_calls_and_runs() {
         assert!(of.iter().all(|f| f[3].trim() != "0"), "{what}: {lines:?}");
     }
 }
+
+/// Behavioral checks preserved from Lean 4.39 tests whose stock files assert on internal cache maps,
+/// `.olean` region paths, unchecked `partial`/`unsafe` mutual bodies, or stock `#17207`.
+#[test]
+fn lean_439_deviated_behavioral_checks() {
+    use std::fs;
+    let fixture = Project::temporary("lean-439-deviated-behavioral-checks");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    for (name, src) in [
+        ("MetaChecks.lean", include_str!("../fixtures/deviated_439_meta_checks.lean")),
+        ("ElabChecks.lean", include_str!("../fixtures/deviated_439_elab_checks.lean")),
+    ] {
+        let path = root.join(name);
+        fs::write(&path, src).unwrap();
+        let mut command = Command::new(&leap);
+        command
+            .args(["env", "lean", name])
+            .current_dir(root)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_TOOLCHAIN", toolchain_set())
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE");
+        let out = run_fixture_command(&mut command);
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{name} failed:\n{text}");
+    }
+}

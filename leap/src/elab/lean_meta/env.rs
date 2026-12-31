@@ -18748,7 +18748,11 @@ fn add_decl_here<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, d: Ref<'_>, check: bo
                     return Ok(Obj::ctor(0, [ex], 0));
                 }
                 match nparams {
-                    InductParams::Index(nparams) => rt.elab().add_lean_inductive(lparams, nparams, types, unsafe_),
+                    InductParams::Index(nparams) => {
+                        let induct_names = inductive_decl_names(rt.elab(), &types);
+                        super::supersede_hidden(rt, &induct_names).map_err(lean_rt::interp::Trap)?;
+                        rt.elab().add_lean_inductive(lparams, nparams, types, unsafe_)
+                    }
                     InductParams::Wide { small } => {
                         let text = rt.elab().wide_inductive_refusal(small, &types);
                         let ex = super::kernel_exception::exception_object(rt, None, &text)?;
@@ -18786,6 +18790,32 @@ fn add_decl_here<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, d: Ref<'_>, check: bo
     result
 }
 
+fn inductive_decl_names<C: Core>(
+    elab: &mut crate::elab::Elab<C>,
+    types: &[(Name, crate::expr::Expr, Vec<(Name, crate::expr::Expr)>, crate::env::InductFlags)],
+) -> Vec<Name> {
+    let mut names = Vec::new();
+    for (tn, _, ctors, _) in types {
+        names.push(*tn);
+        names.push(elab.m.st().names.str(*tn, "rec"));
+        for &(cn, _) in ctors {
+            names.push(cn);
+        }
+    }
+    if let Some((first, _, _, _)) = types.first() {
+        let mut i = 1usize;
+        loop {
+            let rec_i = elab.m.st().names.str(*first, &format!("rec_{i}"));
+            if !elab.m.branch_hides(rec_i) {
+                break;
+            }
+            names.push(rec_i);
+            i += 1;
+        }
+    }
+    names
+}
+
 fn add_inductive_decl<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, nested_frontend: bool) -> R<Obj<lean_rt::view::IoResult<Any>>> {
     if !(rt.host.command && rt.host.realizing.is_empty() || nested_frontend) {
         return super::boundary::meta_error(rt, "addDecl from Lean code: an inductive type outside a command elaborator");
@@ -18814,6 +18844,8 @@ fn add_inductive_decl<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, nested_fron
     if let Err(e) = super::boundary::commit_command_aux(rt, call.ctx, call.state)? {
         return super::boundary::ex_error(rt, e);
     }
+    let induct_names = inductive_decl_names(rt.elab(), &types);
+    super::supersede_hidden(rt, &induct_names).map_err(lean_rt::interp::Trap)?;
     drop(rt.elab().m.take_kernel_report());
     match rt.elab().add_lean_inductive(lparams, nparams, types, unsafe_) {
         Ok(names) => {
