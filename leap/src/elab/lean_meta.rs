@@ -4001,10 +4001,9 @@ impl<C: Core> Meta<C> {
         let generation = self.rt.elab().reset_generation;
         let caller = self.rt.host.sync.suspend();
         let result = self.run_lean_command_framed(frame, run, complete);
+        // In a task, the caller's declaration can end meanwhile, and its contexts' terms with it.
         if self.rt.elab().reset_generation == generation {
             state::resume(&mut self.rt, caller);
-        } else {
-            assert!(caller.is_empty(), "a declaration ended while Lean code waited for a tactic or term of it");
         }
         result
     }

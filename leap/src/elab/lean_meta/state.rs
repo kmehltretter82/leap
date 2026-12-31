@@ -341,11 +341,6 @@ pub(super) struct FrameVersions<P> {
     floors: Vec<CallFloor>,
 }
 
-impl<P> FrameVersions<P> {
-    /// Whether no Lean code waits for the engine.
-    pub(super) fn is_empty(&self) -> bool { self.versions.is_empty() }
-}
-
 /// Projections of local contexts for one command. Both directions own Lean objects:
 /// the reverse index uses their addresses as keys, and prefixes share their declarations.
 #[derive(Default)]
