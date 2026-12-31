@@ -2266,6 +2266,17 @@ impl Env {
         (!exact).then_some((parent, i))
     }
 
+    /// Whether the pending proof of a public theorem can declare `n` made private, a name that the store may not have yet
+    /// (`proof_parent`): one of the module's constants is a prefix of `n`.
+    pub(crate) fn public_proof_may_declare(&self, st: &Store, mut n: Name) -> bool {
+        if self.consts.pending.is_empty() { return false; }
+        while !n.is_anon() {
+            if self.index_of(n).is_some_and(|i| i >= self.imported_len()) { return true; }
+            n = st.names.prefix(n);
+        }
+        false
+    }
+
     pub(crate) fn nested_constant(&self, st: &Store, index: usize, n: Name, public: bool) -> Option<&Const> {
         let local = index - self.imported_len();
         let pending = self.consts.pending.get(&local)?;

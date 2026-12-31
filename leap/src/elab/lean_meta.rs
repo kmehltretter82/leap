@@ -251,12 +251,20 @@ pub struct MetaHost<C: Core> {
     pub(in crate::elab) linter_time: [std::time::Duration; 2],
     /// Macros and tactic elaborators by syntax kind, in import order, with the namespace scoped ones need (loaded lazily on first access).
     macros: KeyedTable,
-    /// The macro and tactic attributes' environment extensions, the states used for cached lookups,
-    /// and a monotonic version bumped whenever either state changes.
+    /// The macro, tactic and term elaborator attributes' environment extensions, the states used for cached lookups,
+    /// and a monotonic version bumped whenever one of the first two states changes.
     macro_extension: Option<env::State>,
     macro_state: Option<env::State>,
     tactic_extension: Option<env::State>,
     tactic_state: Option<env::State>,
+    term_extension: Option<env::State>,
+    /// The innermost scope's state of the term elaborators' extension, as last read: only a new entry replaces it, or the end of
+    /// a scope that had one. A new scope shares it.
+    term_entries: Option<Obj>,
+    /// Whether the environment now has no built state of the term elaborators' extension, and with it no `local` entry.
+    lacks_term_state: bool,
+    /// What [`env::live_state_mark`] gave when `term_entries` was read.
+    term_mark: Option<env::LiveStateMark>,
     handler_state_version: u64,
     do_builtins: Option<Obj<DoBuiltins>>,
     /// Syntax kinds without a build entry in this state or a non-core entry in the images.
@@ -1232,6 +1240,15 @@ pub(in crate::elab) fn restore_environment<C: Core>(saved: &EnvironmentCheckpoin
     }
 }
 
+/// What is known of the term elaborators that dependencies and the module add for a syntax kind: some have records, or only the
+/// module's state has one, as a `local` attribute adds it.
+#[derive(Clone, Copy, PartialEq)]
+enum AddedElabs {
+    None,
+    Recorded,
+    Local,
+}
+
 thread_local! {
     /// The modules a file build's meta layer imports (its dependencies' roots), given before the meta layer loads.
     static IMPORTS: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
@@ -1273,7 +1290,7 @@ thread_local! {
     /// Whether `TERM_ELAB_KINDS` has already been populated from the loaded meta layer's `terms` table (or installed by a realization snapshot).
     static TERM_ELAB_KINDS_READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// `TERM_ELAB_KINDS`'s answers by kind, until the set changes.
-    static TERM_ELAB_KIND_CACHE: std::cell::RefCell<rustc_hash::FxHashMap<crate::name::Name, bool>> = std::cell::RefCell::new(Default::default());
+    static TERM_ELAB_KIND_CACHE: std::cell::RefCell<rustc_hash::FxHashMap<crate::name::Name, AddedElabs>> = std::cell::RefCell::new(Default::default());
 }
 
 /// Note a record of the current module's: a `[term_elab]` entry's syntax kind, whose elaborators run before the
@@ -3098,6 +3115,10 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         macro_state: None,
         tactic_extension: None,
         tactic_state: None,
+        term_extension: None,
+        term_entries: None,
+        lacks_term_state: true,
+        term_mark: None,
         handler_state_version: 1,
         do_builtins: None,
         core_macro_kinds: rustc_hash::FxHashSet::default(),
@@ -3645,9 +3666,11 @@ impl<C: Core> Meta<C> {
         log_meta("resolve_and_inits");
         let macro_attr = lean_rt::calls::macro_attribute(&mut rt).expect("the macro attribute");
         let tactic_attr = lean_rt::calls::tactic_elab_attribute(&mut rt).expect("a builtin elaborator attribute");
+        let term_attr = lean_rt::calls::term_elab_attribute(&mut rt).expect("a builtin elaborator attribute");
         if file_build() {
             rt.host.macro_extension = Some(env::State::of(macro_attr.borrow().ext().ext().to_env_extension().erase()));
             rt.host.tactic_extension = Some(env::State::of(tactic_attr.borrow().ext().ext().to_env_extension().erase()));
+            rt.host.term_extension = Some(env::State::of(term_attr.borrow().ext().ext().to_env_extension().erase()));
             let decls = lean_rt::calls::get_option_decls(&mut rt, lean_rt::typed::Erased).expect("frontend option declarations");
             rt.host.frontend_option_decls = Some(io_value(&mut rt, decls, "frontend option declarations").expect("frontend option declarations"));
         }
@@ -3656,7 +3679,7 @@ impl<C: Core> Meta<C> {
         rt.host.keyed_attrs[Table::Macros as usize] = Some(macro_attr);
         rt.host.keyed_attrs[Table::Tactics as usize] = Some(tactic_attr);
         rt.host.keyed_attrs[Table::Commands as usize] = Some(lean_rt::calls::command_elab_attribute(&mut rt).expect("a builtin elaborator attribute"));
-        rt.host.keyed_attrs[Table::Terms as usize] = Some(lean_rt::calls::term_elab_attribute(&mut rt).expect("a builtin elaborator attribute"));
+        rt.host.keyed_attrs[Table::Terms as usize] = Some(term_attr);
         rt.trace = std::env::var_os("LEAP_TRACE_META_IR").is_some();
         rt.check_ownership = std::env::var_os("LEAP_CHECK_OWNERSHIP").is_some();
         rt.trace_frames = std::env::var_os("LEAP_TRACE_META").is_some();
@@ -3860,19 +3883,38 @@ impl<C: Core> Meta<C> {
         ms
     }
 
-    /// Synchronize cached lookups for `which` (`Table::Macros` or `Table::Tactics`) against the
-    /// environment's extension state, bumping `handler_state_version` when it changed.
+    /// Synchronize cached lookups for `which` (`Table::Macros`, `Table::Tactics` or `Table::Terms`) against the
+    /// environment's extension state, bumping `handler_state_version` when one of the first two changed.
     fn sync_keyed_state(&mut self, which: Table) {
         let ext = match which {
             Table::Macros => self.rt.host.macro_extension.clone(),
             Table::Tactics => self.rt.host.tactic_extension.clone(),
-            _ => None,
+            Table::Terms => self.rt.host.term_extension.clone(),
+            Table::Commands => None,
         };
         let Some(ext) = ext else { return };
         let rt = &mut self.rt;
+        if matches!(which, Table::Terms) {
+            let mark = env::live_state_mark(rt, ext.ref_handle());
+            if mark.is_some() && mark == rt.host.term_mark { return; }
+            rt.host.term_mark = mark;
+        }
         let module = rt.host.elab_ref().module;
         let state = env::live_built_state(rt, ext.ref_handle(), module)
             .unwrap_or_else(|e| panic!("meta layer: keyed attribute state: {e:?}"));
+        if matches!(which, Table::Terms) {
+            use lean_rt::views::{PersistentEnvExtensionState, ScopedStateStack};
+            rt.host.lacks_term_state = state.is_none();
+            let Some(state) = state else { return };
+            let state: lean_rt::obj::Ref<'_, PersistentEnvExtensionState<Any, ScopedStateStack<Any, Any, Any>>> =
+                state.ref_handle().downcast().expect("a scoped extension's state");
+            let entries = state.state().state_stack().uncons().map(|(top, _)| top.state());
+            if entries.map(|e| e.addr()) != rt.host.term_entries.as_ref().map(|e| e.borrow().addr()) {
+                rt.host.term_entries = entries.map(|e| e.to_owned());
+                TERM_ELAB_KIND_CACHE.with(|c| c.borrow_mut().clear());
+            }
+            return;
+        }
         let (cached, core_kinds) = match which {
             Table::Macros => (&mut rt.host.macro_state, &mut rt.host.core_macro_kinds),
             Table::Tactics => (&mut rt.host.tactic_state, &mut rt.host.core_tactic_kinds),
@@ -3887,11 +3929,12 @@ impl<C: Core> Meta<C> {
         }
     }
 
-    /// Synchronize cached lookups for both `macroAttribute` and `tacticElabAttribute` and return
-    /// their shared monotonic version.
+    /// Synchronize cached lookups for `macroAttribute`, `tacticElabAttribute` and `termElabAttribute` and return
+    /// the shared monotonic version of the first two.
     fn sync_handler_states(&mut self) -> u64 {
         self.sync_keyed_state(Table::Macros);
         self.sync_keyed_state(Table::Tactics);
+        self.sync_keyed_state(Table::Terms);
         self.rt.host.handler_state_version
     }
 
@@ -9254,6 +9297,7 @@ impl<C: Core> Elab<C> {
                     elab.messages = messages;
                     elab.task_logs = task_logs;
                     elab.rendered_early = rendered;
+                    elab.message_form.clone_from(&outer.message_form);
                     elab.decl_kernel = decl_kernel;
                     elab.set_command_output(output);
                     elab.linter_realized = linter_realized;
@@ -9368,10 +9412,7 @@ impl<C: Core> Elab<C> {
         let Some(mut meta) = Meta::enter(self) else {
             return Err("meta layer unavailable".into());
         };
-        if let Some(lm) = &msg.lean {
-            return lsp_server::msg_to_interactive_diag(&mut meta.rt, file_map, lm.message(), has_widgets);
-        }
-        // Materialize a `Lean.Message` for native-only diagnostics (parse errors, kernel refusals, etc.).
+        // Materialize a `Lean.Message`: Lean's own are written with their texts (`messages::render_texts`).
         let rt = &mut meta.rt;
         let opts = options::caller(rt).map_err(|Trap(t)| t)?;
         let (pos, sev) = (Obj::<lean_rt::view::Nat>::small(start_byte), Obj::<lean_rt::view::Nat>::small(msg.severity as usize));
@@ -10216,7 +10257,7 @@ impl<C: Core> Elab<C> {
             } else { severity };
             let text = msg.formatted().expect("without the meta layer every message is native").to_owned();
             let flags = super::log::MessageFlags { keep_full_range, ..Default::default() };
-            self.messages.push(Message { line, column, end: None, name: None, kind: None, caption: None, severity, silent: false, flags, text: text.into(), lean: None, reported: false });
+            self.messages.push(Message { line, column, end: None, name: None, kind: None, caption: None, severity, silent: false, flags, text: text.into(), interactive: Default::default(), lean: None, reported: false });
             return Ok(());
         };
         let rt = &mut meta.rt;
@@ -11078,7 +11119,8 @@ impl<C: Core> Elab<C> {
         self.handler_meta_epoch = lend::meta_epoch();
     }
 
-    /// Invalidate `lean_handlers` / `macro_candidates_of` whenever `macroAttribute` or `tacticElabAttribute` changed.
+    /// Invalidate `lean_handlers` / `macro_candidates_of` whenever `macroAttribute` or `tacticElabAttribute` changed, and what
+    /// [`Self::added_term_elabs`] keeps when `termElabAttribute` did.
     fn sync_handler_caches(&mut self) {
         let epoch = lend::meta_epoch();
         if self.handler_meta_epoch == epoch {
@@ -11766,6 +11808,23 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
+    /// Whether one of Lean's macros takes the term `stx`, which `elabTermAux` asks before any elaborator of its kind: it expands it
+    /// or throws. They are tried on a copy of the quotation state. Where the file or a dependency has a macro for the kind,
+    /// all of the kind were tried already (`lean_meta_expand_dependency_macro`), and declined.
+    pub(in crate::elab) fn is_taken_by_macro(&mut self, stx: &Stx) -> bool {
+        let kind = self.syntax_kind(stx);
+        let candidates = self.macro_candidates(kind);
+        if candidates.is_empty() || self.has_dependency_macro_of(stx) { return false; }
+        self.without_modifying_quot(|me| {
+            let Some(mut meta) = Meta::enter(me) else { return false };
+            let lstx = syntax::to_lean_owned(&mut meta.rt.host, stx);
+            let outer = std::mem::take(&mut meta.rt.host.expanded_macro_decls);
+            let is_taken = candidates.iter().any(|&(f, _, _)| !matches!(meta.expand_one(f, lstx.clone()), Ok(None)));
+            meta.rt.host.expanded_macro_decls = outer;
+            is_taken
+        })
+    }
+
     /// The first of `candidates` whose expansion of `stx` succeeds, with whether it is builtin; none when all reject
     /// it or one throws.
     fn first_expanding_macro(&mut self, stx: &Stx, candidates: &[(u32, bool, crate::name::Name)]) -> Option<(bool, crate::name::Name)> {
@@ -12042,6 +12101,15 @@ impl<C: Core> Elab<C> {
         out
     }
 
+    /// Whether `termElabAttribute`'s state in the environment has an elaborator for `kind` that isn't Lean's own; `None` when the
+    /// environment has no state of it.
+    fn has_term_elab_in_state(&mut self, kind: crate::name::Name) -> Option<bool> {
+        let mut meta = Meta::enter(self)?;
+        if meta.rt.host.lacks_term_state { return None; }
+        let key = NameRef(syntax::lean_name_ref(&mut meta.rt.host, kind));
+        Some(!meta.imported(Table::Terms, key).is_empty())
+    }
+
     /// The term elaborators of `stx`'s kind that Lean's `elabUsingElabFns` tries before the builtin one (the native one
     /// standing in for it), those of a dependency outside Lean's core or of a module of the build, the latest first.
     /// `None` when there are none.
@@ -12051,21 +12119,30 @@ impl<C: Core> Elab<C> {
                 ensure_term_elab_kinds(&mut meta.rt);
             }
         }
+        self.sync_handler_caches();
         let k = self.syntax_kind(stx);
         let known = TERM_ELAB_KIND_CACHE.with(|c| c.borrow().get(&k).copied());
         let has = match known {
-            Some(b) => b,
+            Some(has) => has,
             None => {
                 let kind = self.m.st_ref().names.display(k);
-                let b = TERM_ELAB_KINDS.with(|t| t.borrow().contains(&kind));
-                TERM_ELAB_KIND_CACHE.with(|c| c.borrow_mut().insert(k, b));
-                b
+                let has = if TERM_ELAB_KINDS.with(|t| t.borrow().contains(&kind)) { AddedElabs::Recorded } else {
+                    // The answers belong to the entries last read, and this environment has none.
+                    let Some(is_local) = self.has_term_elab_in_state(k) else { return Ok(None) };
+                    if is_local { AddedElabs::Local } else { AddedElabs::None }
+                };
+                TERM_ELAB_KIND_CACHE.with(|c| c.borrow_mut().insert(k, has));
+                has
             }
         };
-        if !has {
+        if has == AddedElabs::None {
             return Ok(None);
         }
         let Some(mut meta) = Meta::enter(self) else { return Ok(None) };
+        // A realization works for the declaration it was asked for, which has no part in the scope that asks.
+        if has == AddedElabs::Local && (meta.rt.host.lacks_term_state || !meta.rt.host.realizing.is_empty()) {
+            return Ok(None);
+        }
         let key = NameRef(syntax::lean_name_ref(&mut meta.rt.host, k));
         let fs = meta.imported(Table::Terms, key);
         if fs.is_empty() {

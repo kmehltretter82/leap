@@ -422,6 +422,15 @@ pub enum Postpone {
     Partial,
 }
 
+/// What the macros for a term came to, which `elabTermAux` asks before its elaborators.
+enum TermMacro {
+    Expansion(Syntax),
+    /// The module or a dependency has some for the kind. All of the kind were asked, and declined.
+    Declined,
+    /// Only Lean has some for the kind, if any. The native elaborator takes the term itself, and none was asked.
+    Native,
+}
+
 /// `useImplicitLambda`'s outcome, with the elaborated lambda when it applied.
 enum ImplicitLambda {
     No,
@@ -612,6 +621,9 @@ pub struct Elab<C: Core> {
     task_logs: Vec<TaskLog>,
     /// The task messages of the command that were rendered when its elaboration ended ([`lean_meta::PendingCommandLint`]).
     rendered_early: Vec<std::rc::Rc<log::Message>>,
+    /// The language server's: the document's `Lean.FileMap` and whether the client shows widgets. Its messages are written
+    /// for the info view, once, and their texts made of that, as in stock's server.
+    pub(crate) message_form: Option<(lean_rt::obj::Obj, bool)>,
     /// Whether any native snapshot task in the current command logged an unreported error or `sorry`.
     task_had_err_or_sorry: bool,
     /// Nesting depth of active `in_task_log_of` scopes.
@@ -1154,6 +1166,7 @@ impl<C: Core> Elab<C> {
             defer_task_logs: false,
             task_logs: Vec::new(),
             rendered_early: Vec::new(),
+            message_form: None,
             task_had_err_or_sorry: false,
             task_log_depth: 0,
             core_msg_base: 0,
@@ -2619,7 +2632,8 @@ impl<C: Core> Elab<C> {
         let me = self;
         {
             // `elabTermAux`'s `expandMacroImpl?`, before implicit lambdas and elaborators: the expansion elaborated in turn.
-            if let Some(x) = me.term_macro_expansion(stx)? {
+            let dispatched = me.term_macro_expansion(stx)?;
+            if let TermMacro::Expansion(x) = dispatched {
                 let el = if me.info.enabled {
                     let kind = me.syntax_kind(stx);
                     match *me.macro_candidates(kind) {
@@ -2639,7 +2653,7 @@ impl<C: Core> Elab<C> {
                 );
             }
             // A macro of the kind Lean would expand the term with is recorded, the native elaborator taking the term itself.
-            me.record_term_macro(stx)?;
+            if matches!(dispatched, TermMacro::Native) { me.record_term_macro(stx)?; }
             me.elab_term_scoped(stx, expected, catch_postpone, implicit_lambda)
         }
     }
@@ -2656,36 +2670,37 @@ impl<C: Core> Elab<C> {
     }
 
     /// The expansion of the term `stx` by the latest macro of its kind that applies when the module or a dependency
-    /// declares one for it (Lean's own macros of a kind are the native elaborator's fallback); `None` for `by`
-    /// blocks and the kinds the native elaborator takes as written (parentheses and type ascriptions).
-    fn term_macro_expansion(&mut self, stx: &Syntax) -> R<Option<Syntax>> {
+    /// declares one for it (Lean's own macros of a kind are the native elaborator's fallback); [`TermMacro::Native`] for `by`
+    /// blocks, parentheses and type ascriptions without one, which the native elaborator takes as written.
+    fn term_macro_expansion(&mut self, stx: &Syntax) -> R<TermMacro> {
         let kind = self.syntax_kind(stx);
+        let native = |x: Option<Syntax>| x.map_or(TermMacro::Native, TermMacro::Expansion);
+        if let Some(result) = self.lean_meta_expand_dependency_macro(stx) {
+            return Ok(result?.map_or(TermMacro::Declined, TermMacro::Expansion));
+        }
         if kind == self.k.by_tactic || kind == self.k.by_tactic_ {
-            return Ok(None);
+            return Ok(TermMacro::Native);
         }
         if kind == self.k.paren || kind == self.k.type_ascription {
             self.fresh_macro_scope();
-            return Ok(None);
-        }
-        if let Some(result) = self.lean_meta_expand_dependency_macro(stx) {
-            return result;
+            return Ok(TermMacro::Native);
         }
         if !matches!(&*stx.0, crate::syntax::Node::Node(..)) {
-            return Ok(None);
+            return Ok(TermMacro::Native);
         }
 
         // A builtin macro that rewrites a binder or a show term must surround elaboration
         // of the result, including postponed terms and tactics, with its macro stack entry.
         if let Some(result) = self.builtin_term_macro(stx) {
-            return result;
+            return result.map(native);
         }
         match kind {
-            kind if kind == self.k.assumption_term || kind == self.k.tuple => self.lean_meta_expand_imported_macro(stx).transpose(),
+            kind if kind == self.k.assumption_term || kind == self.k.tuple => self.lean_meta_expand_imported_macro(stx).transpose().map(native),
             kind if kind == self.k.show_term => {
                 let term = Syntax::node(self.k.show_term_impl, stx.args().to_vec());
-                Ok(Some(Syntax::node(self.k.no_implicit_lambda, vec![Syntax::atom("no_implicit_lambda%"), term])))
+                Ok(TermMacro::Expansion(Syntax::node(self.k.no_implicit_lambda, vec![Syntax::atom("no_implicit_lambda%"), term])))
             }
-            _ => Ok(None),
+            _ => Ok(TermMacro::Native),
         }
     }
 
@@ -2736,7 +2751,8 @@ impl<C: Core> Elab<C> {
         if !is_macro {
             // The kind's added elaborators first: each has its info node, a partial one when it declines.
             let elabs = match self.added_term_elabs(stx) {
-                Ok(elabs) => elabs,
+                // What Lean has as a macro is native here, and an added elaborator never sees it.
+                Ok(elabs) => elabs.filter(|_| !self.is_taken_by_macro(stx)),
                 Err(ex) => {
                     self.depth -= 1;
                     return self.recover_elab_fn(Err(ex), expected);
