@@ -9,6 +9,14 @@ theorem one : 1 = 1 := rfl
 def two (n : Nat) : Nat := n
 end Inner
 
+open Lean Elab Tactic in
+elab "throws " t:term : tactic => withMainContext do throwError "no {← Term.elabTerm t none}"
+
+open Lean Elab Tactic in
+/-- What a tactic throws, in a message of the tactic around it and as text by itself. -/
+elab "catches " t:tacticSeq : tactic => do
+  try evalTactic t catch e => logInfo m!"{e.toMessageData}\n{← e.toMessageData.toString}"
+
 /--
 error: Type mismatch
   Inner.one
@@ -80,5 +88,33 @@ error: unsolved goals
 #guard_msgs in
 theorem left_over : Inner.two 1 = 2 := by
   open Inner in skip
+
+/-- error: no Inner.two 1 -/
+#guard_msgs in
+theorem by_lean_code : True := by
+  open Inner in throws two 1
+
+/--
+info: no Inner.two 1
+no Leap.NamesAfterOpenIn.Inner.two 1
+---
+info: Type mismatch
+  Inner.one
+has type
+  1 = 1
+but is expected to have type
+  p
+Type mismatch
+  Leap.NamesAfterOpenIn.Inner.one
+has type
+  1 = 1
+but is expected to have type
+  p
+-/
+#guard_msgs in
+theorem caught (p : Prop) (h : p) : p := by
+  catches open Inner in throws two 1
+  catches open Inner in exact one
+  exact h
 
 end Leap.NamesAfterOpenIn
