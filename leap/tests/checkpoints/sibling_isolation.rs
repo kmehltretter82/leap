@@ -1436,3 +1436,35 @@ fn sibling_isolation_absorb_ownership_check() {
         );
     }
 }
+
+/// Modules that import one with an initializer each run it in a process of their own, from that module's compiled code. The build maps this
+/// code for the processes it forks once a second one has mapped it for itself, and takes over what later ones declare from it. Each module
+/// still runs the initializer itself, once.
+#[test]
+fn the_code_of_an_initializer_is_mapped_once_for_its_importers() {
+    let fixture = Project::temporary("shared_module_code");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+    let mut files = vec![("S/Counter.lean".to_owned(),
+        "import Lean\ninitialize runs : IO.Ref Nat ← do\n  let r ← IO.mkRef 0\n  r.modify (· + 1)\n  return r\n".to_owned())];
+    // As many as make the build keep the code it maps in one file (`is_multi_module_build`).
+    for i in 0..18 {
+        files.push((format!("S/User{i:02}.lean"),
+            "import S.Counter\n#eval show IO Unit from do\n  runs.modify (· + 1)\n  let n ← runs.get\n  unless n == 2 do throw (IO.userError s!\"{n}\")\n".to_owned()));
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
+    let ws = root.join("ws");
+    write_sibling_workspace(&ws, &files, false);
+    let mut cmd = Command::new(&leap);
+    cmd.current_dir(&ws).args(["build"]).env("HOME", &home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1")
+        .env("LEAP_CACHE_URL", "http://127.0.0.1:9").env("LEAP_BUILD_LANES", "1")
+        .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAP_BUILD_CACHE");
+    let out = run_fixture_command(&mut cmd);
+    let log = std::fs::read_to_string(ws.join(".lake/leap/build.log")).unwrap_or_default();
+    assert!(out.status.success(), "{}\n{}\n{log}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let number = |line: &str, before: &str| line.split(before).next().and_then(|l| l.rsplit(' ').next()).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
+    let learned: Vec<&str> = log.lines().filter(|l| l.starts_with("[learned] ")).collect();
+    let mapped = learned.iter().position(|l| number(l, " modules mapped") > 0).unwrap_or_else(|| panic!("no code was mapped:\n{log}"));
+    assert_eq!(learned.iter().map(|l| number(l, " modules mapped")).sum::<usize>(), 1, "{log}");
+    assert!(learned[mapped + 1..].iter().any(|l| number(l, " declarations, ") > 0), "nothing of it was taken over:\n{log}");
+}

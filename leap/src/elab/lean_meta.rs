@@ -4695,13 +4695,11 @@ pub struct Learned {
 }
 
 /// Map the compiled code of the modules that `demand` counts as wanted by a second lane with those of `code` ([`Learned::code`]), before
-/// the next lane forks.
-pub fn share_module_code<C: Core>(e: &mut Elab<C>, demand: &mut rustc_hash::FxHashSet<(u32, crate::artifact::Hash)>, code: Vec<(u32, crate::artifact::Hash)>) {
-    if code.is_empty() || region_packs_off() { return; }
-    let Some(mut meta) = Meta::enter(e) else { return };
-    for wanted in code {
-        if !demand.insert(wanted) { env::share_module_ir(&mut meta.rt, wanted.0, &wanted.1); }
-    }
+/// the next lane forks. Returns how many it mapped.
+pub fn share_module_code<C: Core>(e: &mut Elab<C>, demand: &mut rustc_hash::FxHashSet<(u32, crate::artifact::Hash)>, code: Vec<(u32, crate::artifact::Hash)>) -> usize {
+    if code.is_empty() || region_packs_off() { return 0; }
+    let Some(mut meta) = Meta::enter(e) else { return 0 };
+    code.into_iter().filter(|wanted| !demand.insert(*wanted) && env::share_module_ir(&mut meta.rt, wanted.0, &wanted.1)).count()
 }
 
 /// Filter the lanes' reports against the zygote's function directory before absorption.

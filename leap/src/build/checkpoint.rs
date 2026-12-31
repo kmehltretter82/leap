@@ -4589,7 +4589,7 @@ impl<'a> Zygote<'a> {
     /// next inherit their declarations and prepared code instead of each resolving and preparing them again.
     fn absorb_learned(&mut self, files: &[PathBuf]) {
         let mut modules = Vec::new();
-        let (mut learned, mut slots, mut tables) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut learned, mut slots, mut tables, mut code) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for path in files {
             let Some(m) = path.file_stem().and_then(|s| s.to_str()).filter(|_| path.extension().is_some_and(|x| x == "bin")) else { continue };
             if self.learned.contains(m) { continue; }
@@ -4599,12 +4599,13 @@ impl<'a> Zygote<'a> {
             slots.extend(of.slots);
             tables.extend(of.tables);
             self.constant_demand.absorb(&self.cx.e.m.env, of.constants);
-            crate::elab::lean_meta::share_module_code(&mut self.cx.e, &mut self.code_demand, of.code);
+            code.extend(of.code);
             self.learned.insert(m.to_string());
             modules.push(m.to_string());
         }
         if modules.is_empty() { return; }
         let start = (crate::instr::count_with_workers(), crate::instr::cycles_with_workers());
+        let shared = crate::elab::lean_meta::share_module_code(&mut self.cx.e, &mut self.code_demand, code);
         // Even a duplicate probes the mapped function directory and its signature's name.
         self.learned_since_ir_release += learned.len();
         crate::elab::lean_meta::retain_new_learned(&mut self.persisted_learned, &mut learned);
@@ -4614,14 +4615,14 @@ impl<'a> Zygote<'a> {
             self.learned_since_ir_release = 0;
             crate::elab::lean_meta::release_ir_pages(&mut self.cx.e);
         }
-        if added > 0 || prepared > 0 || resolved > 0 || tables_added > 0 {
+        if added > 0 || prepared > 0 || resolved > 0 || tables_added > 0 || shared > 0 {
             if let Some(trace) = &mut self.trace {
                 let unit = serde_json::json!({"unit": format!("learned-{}", self.learned.len()), "module": null, "stage": "restore",
                     "instructions": delta(crate::instr::count_with_workers(), start.0), "cycles": delta(crate::instr::cycles_with_workers(), start.1),
                     "after": modules.iter().map(|m| format!("{m}/write")).collect::<Vec<_>>(), "resource": "zygote"});
                 std::io::Write::write_all(trace, output::trace_line(unit).as_bytes()).required("write", || self.root.join("zygote.jsonl"));
             }
-            eprintln!("[learned] {} modules' processes: {added} declarations, {prepared} functions prepared, {resolved} slots resolved, {tables_added} tables initialized", modules.len());
+            eprintln!("[learned] {} modules' processes: {added} declarations, {prepared} functions prepared, {resolved} slots resolved, {tables_added} tables initialized, the code of {shared} modules mapped", modules.len());
         }
     }
 

@@ -14785,10 +14785,12 @@ pub(super) fn lane_module_ir<C: Core>(rt: &Rt<H<C>>) -> Vec<(u32, crate::artifac
 }
 
 /// Map the `Section::Ir` of module `id` for the lanes forked next, when it is the section `hash` and not mapped yet: what a lane
-/// declares from it afterwards lies at an address of the zygote's, which takes it ([`super::absorb_learned`]).
-pub(super) fn share_module_ir<C: Core>(rt: &mut Rt<H<C>>, id: u32, hash: &crate::artifact::Hash) {
-    let id = ModuleId(id);
-    if rt.host.exts.artifacts.pending_module_ir.get(&id).is_some_and(|pending| pending.hash == *hash) { ensure_module_ir_by_id(rt, id); }
+/// declares from it afterwards lies at an address of the zygote's, which takes it ([`super::absorb_learned`]). Whether it did.
+pub(super) fn share_module_ir<C: Core>(rt: &mut Rt<H<C>>, id: u32, hash: &crate::artifact::Hash) -> bool {
+    let (id, artifacts) = (ModuleId(id), &rt.host.exts.artifacts);
+    let wanted = artifacts.module_ir_entries.get(&id).is_none() && artifacts.pending_module_ir.get(&id).is_some_and(|pending| pending.hash == *hash);
+    if wanted { ensure_module_ir_by_id(rt, id); }
+    wanted
 }
 
 /// Fallback for legacy artifacts without `ModuleData.ir_decls`: map pending unknown modules until `key` is found.
