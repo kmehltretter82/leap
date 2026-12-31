@@ -1244,7 +1244,7 @@ impl Core for Meta {
                 if let Some(copies) = self.meta.env.copies(c) {
                     return self.resolve_slots(c, copies);
                 }
-                let Some(idx) = self.meta.env.index_of(c) else {
+                let Some(idx) = self.meta.env.unseen_index_of(c) else {
                     return Ok(None);
                 };
                 if !in_closure(self.modules, self.loaded_bits, idx) {

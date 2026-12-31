@@ -1539,7 +1539,7 @@ impl Meta {
             let Some(i) = best else { return false };
             i
         } else {
-            let Some(i) = self.env.index_of(n) else { return false };
+            let Some(i) = self.env.unseen_index_of(n) else { return false };
             let owner = modules.of_const(i);
             let ok = in_loaded(owner)
                 || (modules.has_adopted(i) && modules.holders(None, i).any(|h| in_loaded(h)));
