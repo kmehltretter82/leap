@@ -6712,13 +6712,15 @@ lean_rt::prim! {
 }
 
 lean_rt::prim! {
-    /// `resolvePrivateName (env) (opts) (declName)`, whose own code tries `declName` as a private name of the module and of each
-    /// `import all` one. There is none when the table of names has no private name of these modules that begins as `declName`
-    /// does, and nothing else can answer: a reserved name, a constant that a proof or Lean's own state holds, another header.
-    fn resolve_private_name[C: Core](rt: H<C>, env: Obj, opts: Ref, name: Obj) -> Obj {
+    /// `resolvePrivateName (env) (opts) (mayBeReserved) (declName)`, whose own code tries `declName` as a private name
+    /// of the module and of each `import all` one. There is none when the table of names has no private name of these
+    /// modules that begins as `declName` does, and nothing else can answer: a reserved name (when `mayBeReserved`), a
+    /// constant that a proof or Lean's own state holds, another header.
+    fn resolve_private_name[C: Core](rt: H<C>, env: Obj, opts: Ref, may_be_reserved: u8, name: Obj) -> Obj {
         let checked_env = Env::of(env.borrow())?;
+        let reserved = may_be_reserved & 1 != 0;
         if checked_env.engine() && !checked_env.exporting() && !has_lean_async(checked_env)
-            && !super::reserved::could_match_builtin_reserved_name(name.borrow().downcast().map_err(Trap)?)
+            && (!reserved || !super::reserved::could_match_builtin_reserved_name(name.borrow().downcast().map_err(Trap)?))
         {
             let module = rt.elab().module;
             let own_header = header(rt, module)?.ref_handle().same(checked_env.header().erase());
@@ -6733,12 +6735,12 @@ lean_rt::prim! {
                     !names.begins_private(prefix, n)
                 })
                 && !e.m.env().public_proof_may_declare(e.m.st_ref(), n)
-                && super::reserved::only_builtin_reserved_predicates(rt, env.borrow())?
+                && (!reserved || super::reserved::only_builtin_reserved_predicates(rt, env.borrow())?)
             {
                 return Ok(Obj::scalar(0));
             }
         }
-        rt.fallback_fn((env, opts, name))
+        rt.fallback_fn((env, opts, may_be_reserved, name))
     }
 }
 
