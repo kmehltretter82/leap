@@ -474,14 +474,15 @@ fn apply_size_opt_attrs(ll_src: &str, attr: &str) -> String {
 /// Compile in-memory LLVM IR text directly to a relocatable object file `obj` via bundled `opt`/`llc`,
 /// writing atomically through a temporary file next to `obj`.
 pub fn compile_ll_str_to_obj(ll_src: &str, obj: &Path, flags: &ExeCompileFlags) -> Result<(), String> {
-    compile_ll_str_with_bc_to_obj(ll_src, None, obj, flags)
+    compile_ll_str_with_bc_to_obj(ll_src.to_owned(), None, obj, flags)
 }
 
 /// Compile in-memory LLVM IR text, optionally linked with companion LLVM bitcode `extra_bc` via
 /// bundled `llvm-link` (so `@[extern c inline]` shims inline directly into their callers), to a
-/// relocatable object file `obj` via bundled `opt`/`llc`.
+/// relocatable object file `obj` via bundled `opt`/`llc`. Takes ownership of `ll_src` so the IR
+/// string is freed as soon as it is written to disk, before `llvm-link`/`opt`/`llc` run.
 pub fn compile_ll_str_with_bc_to_obj(
-    ll_src: &str,
+    ll_src: String,
     extra_bc: Option<&Path>,
     obj: &Path,
     flags: &ExeCompileFlags,
@@ -492,10 +493,12 @@ pub fn compile_ll_str_with_bc_to_obj(
     }
     let ll = obj.with_extension(format!("ll.tmp.{}", leap_sys::fs::unique_name()));
     if let Some(attr) = flags.size_opt_attr() {
-        let patched = apply_size_opt_attrs(ll_src, attr);
+        let patched = apply_size_opt_attrs(&ll_src, attr);
+        drop(ll_src);
         std::fs::write(&ll, &patched).map_err(|e| format!("{}: {e}", ll.display()))?;
     } else {
-        std::fs::write(&ll, ll_src).map_err(|e| format!("{}: {e}", ll.display()))?;
+        std::fs::write(&ll, &ll_src).map_err(|e| format!("{}: {e}", ll.display()))?;
+        drop(ll_src);
     }
     let linked = if let Some(shim_bc) = extra_bc {
         let linked_bc = obj.with_extension(format!("linked.{}.bc", leap_sys::fs::unique_name()));

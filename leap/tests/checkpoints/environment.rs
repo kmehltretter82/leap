@@ -549,7 +549,7 @@ fn incompatible_module_is_stood_in() {
     let root = row("CompPoly");
     assert_eq!((&root["status"], &root["onStandIns"]), (&"built".into(), &true.into()), "{root}");
     let imports = leap_elab::artifact::Artifact::open(&out.join("artifacts"), &leap_elab::artifact::of_hex(root["artifact"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(imports.manifest().unwrap().iter().find(|i| i.module == "CompPoly.Data.Classes.LawfulBEq").map(|i| (i.hash, i.stand_in)), Some((hash, true)));
+    assert_eq!(imports.imports().unwrap().direct().iter().find(|i| i.module == "CompPoly.Data.Classes.LawfulBEq").map(|i| (i.hash, i.stand_in)), Some((hash, true)));
 }
 
 /// A project module that imports only Lean sees Lean's notations alone, as stock does, though modules of its project
@@ -11157,8 +11157,8 @@ fn instances_of_a_variable_declared_again_follow_its_value() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/redeclared_let_instances.lean"))]);
 }
 
-/// `leanchecker` takes modules of the toolchain as stock Lean wrote them, as stock's does, and refuses damaged ones. (`leanchecker-regress.sh`
-/// compares the two on projects.)
+/// `leanchecker` takes modules of the toolchain as stock Lean wrote them, and refuses damaged ones. (`leanchecker-regress.sh` compares it with
+/// stock's on projects.)
 #[test]
 fn leanchecker_reads_stock_modules_and_refuses_damaged_ones() {
     use std::fs;
@@ -11166,18 +11166,17 @@ fn leanchecker_reads_stock_modules_and_refuses_damaged_ones() {
     let root = &fixture.0;
     let (leap, leap_home, elan) = leap_install(root);
     let toolchain = elan.join("toolchains").join(env!("LEAN_ELAN"));
-    let (stock, ours, lib) = (toolchain.join("bin/leanchecker"), leap.with_file_name("leanchecker"), toolchain.join("lib/lean"));
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_leap-elab"), &ours).unwrap();
+    let (checker, lib) = (leap.with_file_name("leanchecker"), toolchain.join("lib/lean"));
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_leap-elab"), &checker).unwrap();
     let copy = root.join("copy");
-    let run = |bin: &std::path::Path, args: &[&str]| {
-        // Stock's checker asks the `lean` on the path where its library is.
-        let path = format!("{}:{}", toolchain.join("bin").display(), std::env::var("PATH").unwrap());
-        let out = run_fixture_command(Command::new(bin).current_dir(root).args(args).env("HOME", &leap_home).env("ELAN_HOME", &elan).env("PATH", path)
+    let run = |args: &[&str]| {
+        let out = run_fixture_command(Command::new(&checker).current_dir(root).args(args).env("HOME", &leap_home).env("ELAN_HOME", &elan)
             .env("LEAN_PATH", format!("{}:{}", copy.display(), lib.display())).env_remove("LEAP_LEAN_PATH").env_remove("LEAP_TOOLCHAIN"));
         (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
     };
     for args in [&["--fresh", "Init.Prelude"][..], &["Init.Data.Nat.Basic", "Std.Data.HashMap.Basic"]] {
-        for bin in [&stock, &ours] { let (accepted, text) = run(bin, args); assert!(accepted, "{bin:?} {args:?}: {text}"); }
+        let (accepted, text) = run(args);
+        assert!(accepted, "{args:?}: {text}");
     }
     let name = "Init/Data/Nat/Basic.olean";
     fs::create_dir_all(copy.join(name).parent().unwrap()).unwrap();
@@ -11189,8 +11188,8 @@ fn leanchecker_reads_stock_modules_and_refuses_damaged_ones() {
     for (data, refused) in [(whole.clone(), false), (half, true), (other(5, &[9]), true), (other(45, b"?"), true), (other(88, &[16; 16]), true)] {
         fs::write(copy.join(name), &data).unwrap();
         for args in [&["Init.Data.Nat.Basic"][..], &["--fresh", "Init.Data.Nat.Basic"]] {
-            let (accepted, text) = run(&ours, args);
-            assert!(accepted != refused && (accepted || text.contains("error: ")), "{:?} {args:?}: {text}", &data[..104]);
+            let (accepted, text) = run(args);
+            assert!(accepted != refused && (accepted || text.contains("error: ") && !text.contains("panic")), "{:?} {args:?}: {text}", &data[..104]);
         }
     }
 }
