@@ -6041,6 +6041,7 @@ Layered.Theorem	import	LeapRefinement.Statement.BuildPremises	-
 Layered.Theorem	import	LeapRefinement.Statement.Runs	-
 Layered.Theorem	import	LeapRefinement.Statement.Soundness	-
 Layered.Theorem	theorem	Leap.Statement.kernel_consistent	public
+Layered.Theorem	theorem	Leap.Statement.kernel_constant_prefix_typing	public
 Layered.Theorem	theorem	Leap.Statement.kernel_sound	public
 LeapRefinement.Decode	def	Leap.EndStatement.UniverseArgs.toList	public
 LeapRefinement.Decode	def	Leap.EndStatement.strToUTF8?	public
@@ -8921,6 +8922,8 @@ LeapRefinement.Statement.Soundness	constructor	Leap.Statement.ValidHandleInterp.
 LeapRefinement.Statement.Soundness	def	Leap.Statement.AdmitsAcceptingAndRejectingRuns	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.Consistent	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.ConsistentTranscript	public
+LeapRefinement.Statement.Soundness	def	Leap.Statement.ConstantPrefixTyping	public
+LeapRefinement.Statement.Soundness	def	Leap.Statement.ConstantTypedBefore	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.Decl.declaresRec	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.DependencyClosed	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.Event.IsOkRollback	public
@@ -8932,6 +8935,7 @@ LeapRefinement.Statement.Soundness	def	Leap.Statement.SettledState.empty	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.SoundTranscript	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.StandardAxioms	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.SubenvConsistent	public
+LeapRefinement.Statement.Soundness	def	Leap.Statement.TypedBefore	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.app2	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.app3	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.cTerm	public

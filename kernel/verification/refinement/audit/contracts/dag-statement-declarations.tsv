@@ -7005,6 +7005,7 @@ Layered.MultiProcessTheorem	import	Layered.Stateful.DagSim	-
 Layered.MultiProcessTheorem	import	LeapRefinement.Statement.BuildPremises	-
 Layered.MultiProcessTheorem	import	LeapRefinement.Statement.MultiProcessSoundness	-
 Layered.MultiProcessTheorem	theorem	Leap.Statement.MultiProcess.kernel_consistent	public
+Layered.MultiProcessTheorem	theorem	Leap.Statement.MultiProcess.kernel_constant_prefix_typing	public
 Layered.MultiProcessTheorem	theorem	Leap.Statement.MultiProcess.kernel_sound	public
 LeapRefinement.Decode	def	Leap.EndStatement.UniverseArgs.toList	public
 LeapRefinement.Decode	def	Leap.EndStatement.strToUTF8?	public
@@ -10503,11 +10504,14 @@ LeapRefinement.Statement.Runs	def	Leap.Statement.Runs	public
 LeapRefinement.Statement.Soundness	constructor	Leap.Statement.InterpretedEnv.mk	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.AdmitsAcceptingAndRejectingRuns	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.Consistent	public
+LeapRefinement.Statement.Soundness	def	Leap.Statement.ConstantPrefixTyping	public
+LeapRefinement.Statement.Soundness	def	Leap.Statement.ConstantTypedBefore	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.Decl.declaresRec	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.DependencyClosed	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.HasSetModel	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.StandardAxioms	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.SubenvConsistent	public
+LeapRefinement.Statement.Soundness	def	Leap.Statement.TypedBefore	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.app2	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.app3	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.cTerm	public
