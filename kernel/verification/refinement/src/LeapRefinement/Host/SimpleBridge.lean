@@ -737,7 +737,7 @@ theorem leave_preserves_input {st st' : HostState} {c : Call} {args : SessionArg
       · split at h <;> cases h; dsimp only; exact setKey_ne' hji
       · cases h
     · cases h; dsimp only; exact setKey_ne' hji
-  | mkStrName j _ _ | mkNumName j _ _ | level j _ | node j _ | declare j _ | flush j
+  | mkStrName j _ _ | mkNumName j _ _ | level j _ | node j _ | appendNode j _ | declare j _ | flush j
   | whnfUnder j _ _ _ | inferUnder j _ _ _ | defEqUnder j _ _ _ _ | viewOp j _
   | releaseCheckingMemory j | takeRelease j =>
     have hji : iid ≠ j := fun heq => hne (by simp [receiverAccess, heq])
@@ -778,7 +778,7 @@ theorem leave_preserves_token {st st' : HostState} {c : Call} {args : SessionArg
       · split at h <;> cases h; dsimp only; exact setKey_ne' htt
       · cases h
     · cases h; dsimp only; exact setKey_ne' htt
-  | mkStrName j _ _ | mkNumName j _ _ | level j _ | node j _ | declare j _ | flush j
+  | mkStrName j _ _ | mkNumName j _ _ | level j _ | node j _ | appendNode j _ | declare j _ | flush j
   | whnfUnder j _ _ _ | inferUnder j _ _ _ | defEqUnder j _ _ _ _ | viewOp j _
   | releaseCheckingMemory j | takeRelease j =>
     cases h; rfl

@@ -18,14 +18,14 @@ def SessionArgs : Leap.Statement.Call → Type
   | .whnfUnder _ ps _ _ | .inferUnder _ ps _ _ | .defEqUnder _ ps _ _ _ =>
     Subtype (fun _ : parse.Input => ps.length ≤ Usize.max)
   | .commitCheckpoint .. | .rollbackCheckpoint .. => parse.Input × parse.transaction.Checkpoint
-  | .mkNumName .. | .level .. | .node .. | .declare .. | .flush .. | .checkpoint ..
+  | .mkNumName .. | .level .. | .node .. | .appendNode .. | .declare .. | .flush .. | .checkpoint ..
     | .inspect .. | .viewOp .. | .releaseCheckingMemory .. | .takeRelease .. => parse.Input
 
 def SessionWriteback (c : Leap.Statement.Call) (_args : SessionArgs c) (_ret : Leap.Statement.CallReturn c) : Type :=
   match c with
   | .inspect .. => Unit
   | .checkpoint .. => parse.Input × core.result.Result parse.transaction.Checkpoint Leap.Statement.KernelError
-  | .newInput .. | .mkStrName .. | .mkNumName .. | .level .. | .node .. | .declare ..
+  | .newInput .. | .mkStrName .. | .mkNumName .. | .level .. | .node .. | .appendNode .. | .declare ..
     | .flush .. | .commitCheckpoint .. | .rollbackCheckpoint .. | .whnfUnder .. | .inferUnder ..
     | .defEqUnder .. | .viewOp .. | .releaseCheckingMemory .. | .takeRelease .. => parse.Input
 
@@ -40,7 +40,7 @@ def sessionArmWitness : (c : Leap.Statement.Call) → (a : SessionArgs c) → (r
   | .rollbackCheckpoint .., (input, token), _, x => (input, x, token)
   | .checkpoint .., input, _, (x, raw) => (input, x, raw)
   | .inspect .., input, _, _ => input
-  | .mkNumName .., a, _, x | .level .., a, _, x | .node .., a, _, x
+  | .mkNumName .., a, _, x | .level .., a, _, x | .node .., a, _, x | .appendNode .., a, _, x
     | .declare .., a, _, x | .flush .., a, _, x | .viewOp .., a, _, x
     | .releaseCheckingMemory .., a, _, x | .takeRelease .., a, _, x => (a, x)
 
@@ -74,7 +74,7 @@ noncomputable def sessionArgsAt (st : Leap.Statement.HostState) : (c : Leap.Stat
     let x ← st.inputs i
     let token ← st.tokens t
     some (x, token)
-  | .mkNumName i .. | .level i .. | .node i .. | .declare i .. | .flush i
+  | .mkNumName i .. | .level i .. | .node i .. | .appendNode i .. | .declare i .. | .flush i
     | .checkpoint i | .inspect i .. | .viewOp i .. | .releaseCheckingMemory i | .takeRelease i => st.inputs i
 
 theorem RetainedFrame.sessionArgsAt {ev : CallEvent} (args : SessionArgs ev.call)

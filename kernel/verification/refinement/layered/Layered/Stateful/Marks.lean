@@ -607,23 +607,21 @@ theorem rep_phys_level {s s' : parse.Input} {rows : U32 → Option env.Decl}
   refine ⟨hpf, hext, rfl, hlt, fun hr => ?_⟩
   reframe hr using [@Nat.lt_of_lt_of_le] with [hpf, hlen]
 
-/-- `node` preserves `RepPhysFailed`/`RepPhys` and grows `s.t` monotonically. -/
+/-- The two node builders preserve the live and failed representations. -/
 theorem rep_phys_node {s s' : parse.Input} {rows : U32 → Option env.Decl}
-    {nd : expr_ast.Node} {res : U32}
+    {nd : expr_ast.Node} {res : U32} {hints : Bool}
     (hp : RepPhysFailed s rows) (hnd : NodeNamesIn (arenaLen s.env.names) nd)
-    (hcall : parse.Input.node s nd = .ok (res, s')) :
+    (ht : NodeWrite s.t nd res s'.t hints) (shape : s' = { s with t := s'.t }) :
     RepPhysFailed s' rows ∧ ArenasExtend s s' ∧ s'.env = s.env ∧
     res.val < termLen s'.t.scope ∧
     (RepPhys s rows → RepPhys s' rows) := by
-  obtain ⟨t', ht, rfl, hu', hbk⟩ := input_node_frame hcall
-  obtain ⟨hpo, hnm, hpre, hlt⟩ := terms_node_phys_frame hp.terms hp.termNames hnd ht
-  obtain ⟨-, hx, -, -⟩ := terms_node_store_ok hp.terms.store ht
-  obtain ⟨sc, rfl⟩ : ∃ sc, t' = { s.t with scope := sc } := by
-    unfold term.Terms.node at ht
-    obtain ⟨⟨o, sc⟩, -, ht⟩ := Leap.Refinement.Fixpoint.bind_eq_ok ht
-    obtain ⟨_, _, ht⟩ := Leap.Refinement.Fixpoint.bind_eq_ok ht
-    obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective ht)
-    exact ⟨sc, rfl⟩
+  obtain ⟨hpo, hnm, hpre, hlt⟩ := node_write_phys_frame hp.terms hp.termNames hnd ht
+  obtain ⟨_, _, _, hx, _, _⟩ := ht.store hp.terms.store
+  have hbk := (node_write_backing ht).1
+  have scope := ht.1
+  generalize he : s'.t.scope = sc at scope
+  rw [scope] at shape hpo hnm hpre hlt hx hbk
+  rw [shape]
   have hlen : termLen s.t.scope ≤ termLen sc :=
     termLen_le_of_prefix hp.terms.store.terms.store hpo.store.terms.store hpre
   have hcells : ∀ i x, termCell s.t.scope i = some x → termCell sc i = some x := hx.cells

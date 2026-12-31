@@ -14,6 +14,7 @@ meta import LeapRefinement.Host.SameCores
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.parse.views.ModuleViews.select
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.scope_backend.Storage.construct
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.scope_backend.Storage.construct_artifact
+derive_same_for LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.scope_backend.Storage.import
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.scope_backend.Storage.intern_binary
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.scope_backend.Storage.intern_bound
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.snapshot.load_bootstrap_mapped_root

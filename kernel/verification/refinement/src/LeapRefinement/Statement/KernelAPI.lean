@@ -80,6 +80,7 @@ inductive Call where
   | mkNumName (iid : InputId) («prefix» : U32) (k : BigUint)
   | level (iid : InputId) (u : Kernel.level_ast.Univ)
   | node (iid : InputId) (e : Kernel.expr_ast.Node)
+  | appendNode (iid : InputId) (e : Kernel.expr_ast.Node)
   | declare (iid : InputId) (d : Kernel.declaration.Declaration)
   | flush (iid : InputId)
   -- Tier 2: transactional checkpoints
@@ -103,6 +104,7 @@ abbrev CallReturn : Call → Type
   | .mkNumName _ _ _       => U32
   | .level _ _           => U32
   | .node _ _            => U32
+  | .appendNode _ _      => U32
   | .declare _ _         => core.result.Result Unit KernelError
   | .flush _             => core.result.Result Unit KernelError
   | .checkpoint _        => core.result.Result TokenId KernelError
@@ -129,7 +131,7 @@ abbrev Transcript := List Event
 /-- The input targeted by a call (`none` for `newInput`, whose created `InputId` is its return). -/
 def Call.targetInput : Call → Option InputId
   | .newInput _ => none
-  | .mkStrName iid _ _ | .mkNumName iid _ _ | .level iid _ | .node iid _
+  | .mkStrName iid _ _ | .mkNumName iid _ _ | .level iid _ | .node iid _ | .appendNode iid _
   | .declare iid _ | .flush iid
   | .checkpoint iid | .commitCheckpoint iid _ | .rollbackCheckpoint iid _
   | .whnfUnder iid _ _ _ | .inferUnder iid _ _ _ | .defEqUnder iid _ _ _ _
