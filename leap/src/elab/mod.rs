@@ -769,6 +769,9 @@ pub struct Elab<C: Core> {
     pub omega_heads: rustc_hash::FxHashMap<Name, std::rc::Rc<str>>,
     pub trace_omega: bool,
     pub module: Name,
+    /// The Lean `EnvironmentHeader.mainModule` when it differs from `module` (import roots use an internal
+    /// `_leap_import_root_N` key for `module`, while `mainModule` is `Name::ANON` or what `setMainModule` set).
+    pub main_module: Option<Name>,
     /// Errors raised while resuming postponed problems with `postponeOnError` off.
     pub errors: Vec<String>,
     pub trace: bool,
@@ -1207,6 +1210,7 @@ impl<C: Core> Elab<C> {
             omega_heads: Default::default(),
             trace_omega: std::env::var_os("LEAP_TRACE_OMEGA").is_some(),
             module: Name::ANON,
+            main_module: None,
             errors: Vec::new(),
             trace: std::env::var_os("LEAP_TRACE").is_some(),
             discarding_errors: 0,
@@ -1303,6 +1307,26 @@ impl<C: Core> Elab<C> {
             grind_norm_cache: None,
             grind_prio_cache: None,
         }
+    }
+
+    /// The Lean `EnvironmentHeader.mainModule` for private names, quotation contexts, anonymous instances, `panic!`,
+    /// and `sorry` labels.
+    #[inline]
+    pub fn main_module(&self) -> Name {
+        self.main_module.unwrap_or(self.module)
+    }
+
+    /// Source text for the current command: the parser view's when parsed natively, else `file_text`
+    /// (populated for Lean-parsed `IO.processCommands` runs).
+    #[inline]
+    pub(crate) fn source_text(&self) -> &str {
+        self.parser_view.as_ref().map_or(&self.file_text, |v| &v.src)
+    }
+
+    /// Owned handle to [`Self::source_text`].
+    #[inline]
+    pub(crate) fn source_arc(&self) -> std::sync::Arc<str> {
+        self.parser_view.as_ref().map_or_else(|| self.file_text.clone(), |v| v.src.clone())
     }
 
     /// The registrations of the auxiliary declarations registered since the `aux_restore` entry `from`, as they are

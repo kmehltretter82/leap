@@ -1649,7 +1649,7 @@ impl<C: Core> Elab<C> {
             return false;
         }
         let base_parts = names.parts(self.aux_name_base);
-        let mod_parts = names.parts(self.module);
+        let mod_parts = names.parts(self.main_module());
         base_parts.len() == mod_parts.len() + 2
             && base_parts[1..1 + mod_parts.len()] == mod_parts[..]
             && base_parts.last() == Some(&crate::name::Part::Num(0))

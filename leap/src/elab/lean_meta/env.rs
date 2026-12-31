@@ -1628,6 +1628,9 @@ pub struct Exts {
     forwarded_prefix: Option<usize>,
     /// The explicit extension states of the current forwarded command's Lean environment.
     forwarded_exts: Option<State>,
+    /// The `EnvironmentHeader` of the current forwarded command inside an import-root `run_in_command_scope`,
+    /// preserving `setMainModule` changes across callbacks and back to `Command.State.env`.
+    forwarded_header: Option<State>,
     /// The epoch at which Lean code, or a command it elaborated natively, added each constant.
     added_at: BoundConstants,
     retired_bindings: RuntimeValues<(), RetiredConstant>,
@@ -2400,10 +2403,20 @@ pub(super) fn cap_env_to_lsp_snapshot<C: Core>(
 /// initialized via `realize::active_environment`).
 fn build_module_environment<C: Core>(rt: &mut Rt<H<C>>, module: Name, with_async_consts: bool) -> R<(State, bool)> {
     if let Some(mut env) = realize::active_environment(rt, module) {
-        if let Some(states) = rt.host.exts.forwarded_exts.clone()
-            && !Env::of(env.ref_handle()).map(|e| e.exts())?.same(states.ref_handle())
-        {
-            env = State::from(with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env.ref_handle(), |kernel| replace_field(kernel, 3, states.into_obj())));
+        let checked = Env::of(env.ref_handle())?;
+        let states = rt.host.exts.forwarded_exts.clone().filter(|s| !checked.exts().same(s.ref_handle()));
+        let header = rt.host.exts.forwarded_header.clone().filter(|h| !checked.kernel().field(7).same(h.ref_handle()));
+        if states.is_some() || header.is_some() {
+            env = State::from(with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env.ref_handle(), |kernel| {
+                let mut kernel = kernel.copy_ctor();
+                if let Some(states) = states {
+                    kernel.set(3, states.into_obj());
+                }
+                if let Some(header) = header {
+                    kernel.set(7, header.into_obj());
+                }
+                kernel
+            }));
         }
         return Ok((env, false));
     }
@@ -3690,6 +3703,10 @@ impl<'a> Env<'a> {
     pub(super) fn is_module(self) -> bool {
         self.kernel.downcast::<lean::KernelEnvironment>().expect("resolved kernel environment").header().is_module()
     }
+    /// The Lean `EnvironmentHeader.mainModule` name of this environment.
+    pub(super) fn main_module(self) -> Ref<'a, lean::Name> {
+        self.kernel.downcast::<lean::KernelEnvironment>().expect("resolved kernel environment").header().main_module()
+    }
 }
 
 /// The extension states of the checked kernel environment of `env` (borrowed), waiting for it.
@@ -3739,11 +3756,20 @@ pub(super) fn completed_environment<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, e
 }
 
 
+/// Whether the active `run_in_command_scope` is an import root (`IO.processCommands` / `importModules`).
+pub(super) fn in_active_import_root<C: Core>(rt: &Rt<H<C>>) -> bool {
+    let id = rt.host.exts.realizations.command_scope();
+    id != 0 && realize::in_import_root(rt, id)
+}
+
 /// Whether Lean code's elaboration in `env` (borrowed) runs on the native elaborator: in an environment of the build's
-/// own, not of an import root a running program's `importModules` made, which its own Lean frontend elaborates in, and
-/// not one that keeps constants of a discarded branch (an `example`'s matcher), which the engine does not have.
+/// own, or in an active import-root `run_in_command_scope` with extensions loaded, and not one that keeps constants of
+/// a discarded branch (an `example`'s matcher), which the engine does not have.
 pub(super) fn elaborates_natively<C: Core>(rt: &Rt<H<C>>, env: Env<'_>) -> bool {
-    env.engine() && !realize::in_import_root(rt, env.scope()) && !rt.host.exts.sees_discarded(env)
+    env.engine()
+        && (!realize::in_import_root(rt, env.scope())
+            || (rt.host.exts.realizations.command_scope() == env.scope() && realize::extensions_loaded(rt)))
+        && !rt.host.exts.sees_discarded(env)
 }
 
 
@@ -4571,7 +4597,7 @@ fn sync_forwarded_declarations<C: Core>(rt: &mut Rt<H<C>>) {
 /// `names`, starting from the module's extension states `before`: a new constants epoch, at which the caller's
 /// environment sees them, what Lean code added under the command and the extension states it left; an earlier
 /// environment sees none of it ([`end_forwarded`]).
-pub fn forwarded_effects<C: Core>(rt: &mut Rt<H<C>>, before: ForwardedStart, names: &[Name], states: State,
+pub fn forwarded_effects<C: Core>(rt: &mut Rt<H<C>>, before: ForwardedStart, names: &[Name], states: State, header: Option<State>,
     state: Ref<'_, lean_rt::view::StRef<lean_rt::views::CommandState>>) -> R<usize> {
     let parent = state.with_value(rt, |st| Env::lean(st.env()).epoch());
     let module = rt.elab().module;
@@ -4585,6 +4611,9 @@ pub fn forwarded_effects<C: Core>(rt: &mut Rt<H<C>>, before: ForwardedStart, nam
         with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env, |kernel| {
             let mut kernel = replace_field(kernel, 0, consts);
             kernel.set(3, states.into_obj());
+            if let Some(header) = header {
+                kernel.set(7, header.into_obj());
+            }
             kernel
         })
     })?;
@@ -4592,16 +4621,36 @@ pub fn forwarded_effects<C: Core>(rt: &mut Rt<H<C>>, before: ForwardedStart, nam
     Ok(epoch)
 }
 
-/// Use the caller's explicit extension states when a forwarded command runs Lean code.
+/// Record a changed `EnvironmentHeader` (such as `setMainModule`) from Lean code inside an active
+/// import-root forwarded command so subsequent native operations, callbacks, and `Command.State.env` see it.
+pub(super) fn carry_forwarded_header<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>) {
+    let Some(cur) = &rt.host.exts.forwarded_header else { return };
+    let new_header = env.kernel().field(7);
+    if new_header.same(cur.ref_handle()) {
+        return;
+    }
+    rt.host.exts.forwarded_header = Some(State::of(new_header));
+    rt.host.exts.clear_envs();
+    let main_mod = super::syntax::native_name_ref(&mut rt.host, env.main_module());
+    let is_mod = env.is_module();
+    let el = rt.elab();
+    el.main_module = Some(main_mod);
+    el.module_file = is_mod;
+}
+
+/// Use the caller's explicit extension states (and header in an import-root command scope) when a forwarded
+/// command runs Lean code.
 pub(super) fn with_forwarded_extensions<C: Core, T>(
-    rt: &mut Rt<H<C>>, states: State, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
-) -> R<(T, State)> {
+    rt: &mut Rt<H<C>>, states: State, header: Option<State>, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
+) -> R<(T, State, Option<State>)> {
     let outer = rt.host.exts.forwarded_exts.replace(states);
+    let outer_header = std::mem::replace(&mut rt.host.exts.forwarded_header, header);
     rt.host.exts.clear_envs();
     let result = f(rt);
     let states = std::mem::replace(&mut rt.host.exts.forwarded_exts, outer).expect("forwarded extension states");
+    let header = std::mem::replace(&mut rt.host.exts.forwarded_header, outer_header);
     rt.host.exts.clear_envs();
-    result.map(|value| (value, states))
+    result.map(|value| (value, states, header))
 }
 
 /// Run native elaboration in the caller's Core state reference `state`. Nested Lean code reads the caller's
@@ -4610,12 +4659,28 @@ pub(super) fn with_forwarded_extensions<C: Core, T>(
 pub(super) fn with_caller_extensions<C: Core, T>(
     rt: &mut Rt<H<C>>, state: CoreRef<'_>, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
 ) -> R<T> {
-    let states = state.with_value(rt, |st| Env::of(st.env()).map(|e| State::of(e.exts())))?;
-    let (value, states) = with_forwarded_extensions(rt, states, f)?;
-    let changed = state.with_value(rt, |st| Env::of(st.env()).map(|e| e.exts()).map(|exts| !exts.same(states.ref_handle())))?;
-    if changed {
+    let (states, header) = state.with_value(rt, |st| {
+        Env::of(st.env()).map(|e| (State::of(e.exts()), in_active_import_root(rt).then(|| State::of(e.kernel().field(7)))))
+    })?;
+    let (value, states, header) = with_forwarded_extensions(rt, states, header, f)?;
+    let (exts_changed, header_changed) = state.with_value(rt, |st| {
+        Env::of(st.env()).map(|e| (
+            !e.exts().same(states.ref_handle()),
+            header.as_ref().is_some_and(|h| !e.kernel().field(7).same(h.ref_handle())),
+        ))
+    })?;
+    if exts_changed || header_changed {
         let owner = rt.tasks.owner_id();
-        update_state_environment(rt, state, |rt, env| with_env_kernel(&mut rt.host.exts, owner, env, |kernel| replace_field(kernel, 3, states.into_obj())))?;
+        update_state_environment(rt, state, |rt, env| with_env_kernel(&mut rt.host.exts, owner, env, |kernel| {
+            let mut kernel = kernel.copy_ctor();
+            if exts_changed {
+                kernel.set(3, states.into_obj());
+            }
+            if header_changed && let Some(header) = header {
+                kernel.set(7, header.into_obj());
+            }
+            kernel
+        }))?;
     }
     Ok(value)
 }
@@ -18201,6 +18266,9 @@ fn invalidate_after_initializers<C: Core>(
                 rt.host.exts.dependency_states.retain(|&(_, j), _| j != i && Some(j) != parser_i);
             }
             rt.host.exts.imported_states.retain(|&(_, j), _| j != i && Some(j) != parser_i);
+            if realize::in_import_root(rt, rt.host.exts.realizations.active()) {
+                super::invalidate_keyed_tables(rt);
+            }
         }
         InitInvalidation::All => {
             rt.host.exts.scoped_imports.clear();
@@ -18215,6 +18283,7 @@ fn invalidate_after_initializers<C: Core>(
             rt.host.exts.registries.clear();
             rt.host.exts.envs.clear();
             rt.host.exts.resolve_env = None;
+            super::invalidate_keyed_tables(rt);
         }
     }
     forget_states(rt);
@@ -19414,11 +19483,13 @@ lean_rt::prim! {
     fn process_commands_incrementally[C: Core](rt: H<C>, input: Obj, parser_state: Obj, command_state: Obj, old: Obj,
         w: Erased) -> Obj {
         if old.borrow().is_scalar() {
-            return realize::run_in_command_scope(rt, command_state, |rt, command_state| {
+            return realize::run_in_command_scope(rt, input, command_state, |rt, input, command_state| {
                 rt.fallback_fn((input, parser_state, command_state, old, w))
             });
         }
-        super::state::isolated(rt, |rt| rt.fallback_fn((input, parser_state, command_state, old, w)))
+        realize::without_command_scope(rt, |rt| {
+            super::state::isolated(rt, |rt| rt.fallback_fn((input, parser_state, command_state, old, w)))
+        })
     }
 }
 

@@ -65,7 +65,7 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
     let opts = super::options::caller(rt)?;
     let module_n = rt.elab().module;
     // Lean code's `mainModule` is its quotation context.
-    let qctx = crate::elab::hygiene::quot_context(module_n);
+    let qctx = crate::elab::hygiene::quot_context(rt.elab().main_module());
     let main_module = syntax::lean_name_owned(&mut rt.host, qctx);
     let ns = rt.elab().command.scope.ns;
     let ns = syntax::lean_name_owned(&mut rt.host, ns);
