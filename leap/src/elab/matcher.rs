@@ -509,11 +509,7 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `getBitVecValue?`: `BitVec.ofNat w k`, `BitVec.ofNatLT w k _` or `OfNat.ofNat (BitVec w) k _` with `w`
     /// reducing to a literal, as `(w, k mod 2^w)`. Returns `None` if `w` is not safe to evaluate (`isSafeBitVecWidth`).
-<<<<<<< HEAD
-    pub(super) fn bitvec_value(&mut self, e: Expr) -> R<Option<(u64, u64)>> {
-=======
-    fn bitvec_value(&mut self, e: Expr) -> R<Option<(u32, BigUint)>> {
->>>>>>> origin/pr-1676
+    pub(super) fn bitvec_value(&mut self, e: Expr) -> R<Option<(u32, BigUint)>> {
         let e = self.m.st().strip_mdata(e);
         let (f, args) = self.m.st_ref().app_args(e);
         let head = self.m.st_ref().const_name(f);
@@ -567,7 +563,8 @@ impl<C: Core> Elab<C> {
         };
         for t in ["Int8", "Int16", "Int32", "Int64"] {
             if let Some((n, _)) = self.of_nat_lit_value(inner, t)? {
-                let raw = if neg { -(n as i128) } else { n as i128 };
+                let low = (n % (BigUint::from(1u32) << 64)).to_u64_digits().first().copied().unwrap_or(0);
+                let raw = if neg { low.wrapping_neg() } else { low };
                 let wrapped = match t {
                     "Int8" => (raw as i8) as i64,
                     "Int16" => (raw as i16) as i64,
@@ -1621,8 +1618,9 @@ impl<C: Core> Elab<C> {
                 let pred = self.m.st().nat_lit(k - 1);
                 self.mk_const_app("Nat.succ", &[], &[pred])
             }
-            E::BigNat(k) => {
-                let pred = self.m.mk_nat_big(k.as_ref() - 1u32);
+            E::BigNat(i) => {
+                let k = self.m.st_ref().ex.bignats[i as usize].clone();
+                let pred = self.m.mk_nat_big(k - 1u32);
                 self.mk_const_app("Nat.succ", &[], &[pred])
             }
             _ => e,
