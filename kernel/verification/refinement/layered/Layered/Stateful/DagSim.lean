@@ -16585,4 +16585,38 @@ theorem kernel_consistent_multi_process_assembled (b : BuildIdentity) (host : St
   fun _ W hruns =>
     pure_kernel_consistent_multi_process host.toStdLibraryLaws W (runsM6_to_simpleSystem W hruns)
 
+/-- One valid family interpretation and one set of import renamings give the
+predecessor typings for the whole family, subject to the same collision alternative. -/
+theorem kernel_constant_prefix_typing_multi_process_assembled
+    (b : BuildIdentity) (host : StdLibAndImagePremises b) :
+    ∀ (F : List MultiProcess.Transcript) (W : MultiProcess.ArtifactProvenance F),
+      (∀ (k : Nat) (tr : MultiProcess.Transcript), F[k]? = some tr → MultiProcess.Runs b (MultiProcess.UsedSnapshotWrite W k) tr) →
+      MultiProcess.HasBlake3Collision F ∨
+      ∃ (ms : Nat → Nat → InputId → HandleInterp) (importRen : Model.EventPos → Model.Renaming),
+        MultiProcess.ValidFamilyInterp F W ms ∧
+        ∀ (k : Nat) (tr : MultiProcess.Transcript), F[k]? = some tr →
+          ∀ i, i ≤ tr.length → ∀ iid, ConstantPrefixTyping (MultiProcess.settledDecls F W ms importRen k i iid) := by
+  intro F W hruns
+  rcases dag_trace_sim W host.toStdLibraryLaws (runsM6_to_simpleSystem W hruns) with
+    hcoll | ⟨ms, importRen, kAt, hread, hsim⟩
+  · exact .inl hcoll
+  refine .inr ⟨ms, importRen, hread, ?_⟩
+  intro k tr hk i hi iid
+  obtain ⟨hI, -, -, hs, -, -⟩ := (hsim k tr hk).2.2 i iid hi
+  let m := settledCount (MultiProcess.settledDeclsState F W ms importRen k i iid).decls
+  let es := (kAt k i iid).toK.entries.take m
+  have inv : Model.Inv ⟨es, List.nil, false⟩ := inv_take (inv_entries hI.base) m
+  have checked : ∀ e ∈ es, e.checked = true := by
+    intro e he
+    dsimp only [es, m] at he
+    rw [← checkedPrefix_take hs.settledLeChecked] at he
+    exact pred_of_mem_takeWhile he
+  have hacc : MultiProcess.settledDecls F W ms importRen k i iid = es.map (·.decl) :=
+    hs.accepted_eq
+  rw [hacc]
+  obtain ⟨ch, hchain, len⟩ := canonChain es.length es rfl inv checked
+  have h := hchain.constantPrefixTyping (m := es.length) inv (by omega)
+    (fun e he => checked e (List.mem_of_mem_take he))
+  simpa only [List.take_length] using h
+
 end Layered.Stateful
