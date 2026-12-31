@@ -2716,6 +2716,32 @@ impl Modules {
         }
         rank
     }
+    /// The `header_modules` position of each module in the private import closure of `imports`
+    /// (`u32::MAX` for modules outside it), matching `import_rank` for a non-module root importing `imports`.
+    pub fn import_rank_of(&self, imports: &[u32]) -> Vec<u32> {
+        let mut rank = vec![u32::MAX; self.imports.len()];
+        let mut next = 0u32;
+        fn visit(
+            lists: &crate::shared::AppendVec<crate::shared::Shared<Vec<Import>>>,
+            m: u32,
+            rank: &mut [u32],
+            next: &mut u32,
+        ) {
+            if rank[m as usize] != u32::MAX {
+                return;
+            }
+            rank[m as usize] = u32::MAX - 1;
+            for i in lists[m as usize].iter() {
+                visit(lists, i.module, rank, next);
+            }
+            rank[m as usize] = *next;
+            *next += 1;
+        }
+        for &m in imports {
+            visit(&self.imports, m, &mut rank, &mut next);
+        }
+        rank
+    }
     /// Whether a declaration seeing `v` sees an entry module `m` added; `private_only` says whether Lean exports the
     /// entry only at the private level, which takes `m`'s private part.
     #[inline]

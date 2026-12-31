@@ -16,7 +16,7 @@ impl crate::info::SeesEntry for Meta {
 /// Deterministic ordering of two candidate copies of a constant: higher import rank wins, breaking equal-rank
 /// ties between distinct modules by component-wise module name (`level::name_cmp_root`, zero allocations), and
 /// within the same module by later declaration index.
-fn cmp_copy_rank(names: &crate::name::Names, modules: &Modules, rank: &[u32], a: usize, b: usize) -> std::cmp::Ordering {
+pub(crate) fn cmp_copy_rank(names: &crate::name::Names, modules: &Modules, rank: &[u32], a: usize, b: usize) -> std::cmp::Ordering {
     let ra = rank.get(modules.of_const(a) as usize).map_or(0, |&r| r.wrapping_add(1));
     let rb = rank.get(modules.of_const(b) as usize).map_or(0, |&r| r.wrapping_add(1));
     ra.cmp(&rb).then_with(|| {

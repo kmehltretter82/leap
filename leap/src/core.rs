@@ -111,6 +111,14 @@ pub trait Core: 'static {
     /// The modules that importing `imports` loads but the build's current module's own imports don't. An import not
     /// among the modules is left out: it is refused ([`Core::import_root`]).
     fn imported_outside(&self, imports: &[Name]) -> Vec<String>;
+    /// Resolve transitive axioms of `requested` constants in the private view of `imports` directly from the
+    /// loaded environment, caching finalized axiom lists in `seen` without opening a new import root or kernel.
+    fn resolve_imported_axioms(
+        &self,
+        imports: &[Name],
+        requested: &[Name],
+        seen: &mut rustc_hash::FxHashMap<Name, Vec<Name>>,
+    ) -> Result<(), ImportRootError>;
     /// The engine itself.
     fn engine(&mut self) -> &mut Meta;
     /// An engine of `of`'s names and known constants holding nothing else, to hold another engine's data while that
@@ -1049,6 +1057,233 @@ impl Core for Meta {
         }
         outside.into_iter().filter(|&j| !own.as_ref().is_some_and(|own| own.contains(j)))
             .map(|j| self.st.names.module_text(modules.name(j))).collect()
+    }
+    fn resolve_imported_axioms(
+        &self,
+        imports: &[Name],
+        requested: &[Name],
+        seen: &mut rustc_hash::FxHashMap<Name, Vec<Name>>,
+    ) -> Result<(), ImportRootError> {
+        let modules = self.installed_modules().expect("resolveImported without the build's modules");
+        let imports: Vec<u32> = imports.iter()
+            .map(|&m| modules.index(m).ok_or(ImportRootError::Unknown(m)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let current = modules.current;
+        if let Some(current) = current && imports.iter().any(|&i| modules.loaded(i).contains(current)) {
+            return Err(ImportRootError::Current(modules.name(current)));
+        }
+        let current_loaded = current.map(|c| modules.loaded(c));
+        let workspace_start = self.root_kernels.sources.workspace_start;
+        let baseline_overridden = &self.root_kernels.sources.baseline_overridden;
+        let image_present: Option<Vec<u64>> = self.root_kernels.sources.image.as_ref().map(|(_, sections)| {
+            let max_id = sections.iter().map(|&(k, _)| k as usize).max().unwrap_or(0);
+            let mut bits = vec![0u64; max_id / 64 + 1];
+            for &(k, _) in sections {
+                bits[k as usize >> 6] |= 1u64 << (k & 63);
+            }
+            bits
+        });
+        let imported_set: Option<rustc_hash::FxHashSet<u32>> = self.root_kernels.sources.image.as_ref().map(|_| {
+            self.root_kernels.sources.imported.iter().map(|(m, _, _)| m.index).collect()
+        });
+        let mut loaded_bits = vec![0u64; modules.len() / 64 + 1];
+        let mut touches_baseline = false;
+        let mut check_and_mark = |j: u32| -> Result<(), ImportRootError> {
+            if Some(j) == current {
+                return Err(ImportRootError::Current(modules.name(j)));
+            }
+            let word = &mut loaded_bits[j as usize >> 6];
+            let bit = 1u64 << (j & 63);
+            if *word & bit != 0 {
+                return Ok(());
+            }
+            if workspace_start.is_some_and(|ws| j >= ws)
+                && !current_loaded.as_ref().is_some_and(|cl| cl.contains(j))
+            {
+                return Err(ImportRootError::NotLoaded(modules.name(j)));
+            }
+            if baseline_overridden.contains(&j) {
+                touches_baseline = true;
+            }
+            if let Some(ref img_bits) = image_present {
+                let mapped = self.root_kernels.sources.image_index(j) as usize;
+                let in_img = img_bits.get(mapped >> 6).is_some_and(|&w| w & (1u64 << (mapped & 63)) != 0);
+                let in_imp = imported_set.as_ref().is_some_and(|s| s.contains(&j));
+                if !in_img && !in_imp {
+                    return Err(ImportRootError::NotLoaded(modules.name(j)));
+                }
+            }
+            *word |= bit;
+            Ok(())
+        };
+        for &i in &imports {
+            check_and_mark(i)?;
+        }
+        for &i in &imports {
+            for j in modules.loaded(i).iter() {
+                check_and_mark(j)?;
+            }
+        }
+        if touches_baseline {
+            let cur = current.map(|c| self.st.names.module_text(modules.name(c))).unwrap_or_default();
+            crate::build::partial::restart_without_baselines(&cur);
+        }
+
+        struct Walk<'a> {
+            meta: &'a Meta,
+            modules: &'a crate::modules::Modules,
+            imports: &'a [u32],
+            loaded_bits: &'a [u64],
+            rank: Option<Vec<u32>>,
+            seen: &'a mut rustc_hash::FxHashMap<Name, Vec<Name>>,
+            index: rustc_hash::FxHashMap<Name, usize>,
+            stack: Vec<Name>,
+        }
+        #[inline]
+        fn in_loaded(loaded_bits: &[u64], m: u32) -> bool {
+            loaded_bits.get(m as usize >> 6).is_some_and(|&w| w & (1u64 << (m & 63)) != 0)
+        }
+        #[inline]
+        fn in_closure(modules: &crate::modules::Modules, loaded_bits: &[u64], idx: usize) -> bool {
+            let owner = modules.of_const(idx);
+            in_loaded(loaded_bits, owner)
+                || (modules.has_adopted(idx)
+                    && modules.holders(None, idx).any(|m| in_loaded(loaded_bits, m)))
+        }
+        impl<'a> Walk<'a> {
+            fn find_private(&mut self, c: Name) -> Option<&'a crate::env::Const> {
+                if let Some(copies) = self.meta.env.copies(c) {
+                    let modules = self.modules;
+                    let loaded_bits = self.loaded_bits;
+                    let names = &self.meta.st.names;
+                    let rank = self.rank.get_or_insert_with(|| modules.import_rank_of(self.imports));
+                    let mut best: Option<usize> = None;
+                    for &raw in copies {
+                        let i = raw as usize;
+                        if !in_closure(modules, loaded_bits, i) {
+                            continue;
+                        }
+                        if best.is_none_or(|bi| {
+                            crate::meta::cmp_copy_rank(names, modules, rank, i, bi).is_gt()
+                        }) {
+                            best = Some(i);
+                        }
+                    }
+                    return best.map(|i| self.meta.env.at(&self.meta.st, i));
+                }
+                let idx = self.meta.env.index_of(c)?;
+                in_closure(self.modules, self.loaded_bits, idx).then(|| self.meta.env.at(&self.meta.st, idx))
+            }
+            fn collect_expr(&mut self, root: Expr, acc: &mut rustc_hash::FxHashSet<Name>, lowlink: &mut usize) {
+                use crate::expr::E;
+                let mut expr_seen = rustc_hash::FxHashSet::default();
+                let mut work = vec![root];
+                let mut consts = Vec::new();
+                while let Some(e) = work.pop() {
+                    if !expr_seen.insert(e) {
+                        continue;
+                    }
+                    match self.meta.st.get(e) {
+                        E::Const(n, _) => consts.push(n),
+                        E::App(f, a) => {
+                            work.push(a);
+                            work.push(f);
+                        }
+                        E::Lam(_, _, d, b) | E::Pi(_, _, d, b) => {
+                            work.push(b);
+                            work.push(d);
+                        }
+                        E::Let(_, t, v, b, _) => {
+                            work.push(b);
+                            work.push(v);
+                            work.push(t);
+                        }
+                        E::MData(_, inner) | E::Proj(_, _, inner) => work.push(inner),
+                        E::BVar(_) | E::Sort(_) | E::FVar(_) | E::MVar(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => {}
+                    }
+                }
+                for n in consts {
+                    self.collect(n, acc, lowlink);
+                }
+            }
+            fn collect(&mut self, c: Name, acc: &mut rustc_hash::FxHashSet<Name>, lowlink: &mut usize) {
+                if let Some(axs) = self.seen.get(&c) {
+                    acc.extend(axs.iter().copied());
+                    return;
+                }
+                if let Some(&i) = self.index.get(&c) {
+                    *lowlink = (*lowlink).min(i);
+                    return;
+                }
+                let idx = self.stack.len();
+                self.index.insert(c, idx);
+                self.stack.push(c);
+                let mut local_axs = rustc_hash::FxHashSet::default();
+                let mut local_lowlink = idx;
+                if let Some(k) = self.find_private(c) {
+                    match &k.kind {
+                        crate::env::Kind::Axiom => {
+                            local_axs.insert(c);
+                            let ty = k.ty;
+                            self.collect_expr(ty, &mut local_axs, &mut local_lowlink);
+                        }
+                        crate::env::Kind::Def { value, .. } | crate::env::Kind::Opaque { value, .. } => {
+                            let (ty, val) = (k.ty, *value);
+                            self.collect_expr(ty, &mut local_axs, &mut local_lowlink);
+                            self.collect_expr(val, &mut local_axs, &mut local_lowlink);
+                        }
+                        crate::env::Kind::Thm { value, .. } => {
+                            let ty = k.ty;
+                            let val = self.meta.env.thm_value(&self.meta.st, value);
+                            self.collect_expr(ty, &mut local_axs, &mut local_lowlink);
+                            if let Some(val) = val {
+                                self.collect_expr(val, &mut local_axs, &mut local_lowlink);
+                            }
+                        }
+                        crate::env::Kind::Quot(_) => {}
+                        crate::env::Kind::Ctor { .. } | crate::env::Kind::Rec { .. } => {
+                            let ty = k.ty;
+                            self.collect_expr(ty, &mut local_axs, &mut local_lowlink);
+                        }
+                        crate::env::Kind::Induct { ctors, .. } => {
+                            let ty = k.ty;
+                            let ctors = ctors.to_vec();
+                            self.collect_expr(ty, &mut local_axs, &mut local_lowlink);
+                            for ctor in ctors {
+                                self.collect(ctor, &mut local_axs, &mut local_lowlink);
+                            }
+                        }
+                    }
+                }
+                let result: Vec<Name> = local_axs.into_iter().collect();
+                if local_lowlink == idx {
+                    let members: Vec<Name> = self.stack.drain(idx..).collect();
+                    for member in members {
+                        self.index.remove(&member);
+                        self.seen.insert(member, result.clone());
+                    }
+                }
+                acc.extend(result);
+                *lowlink = (*lowlink).min(local_lowlink);
+            }
+        }
+
+        let mut walk = Walk {
+            meta: self,
+            modules,
+            imports: &imports,
+            loaded_bits: &loaded_bits,
+            rank: None,
+            seen,
+            index: rustc_hash::FxHashMap::default(),
+            stack: Vec::new(),
+        };
+        for &c in requested {
+            let mut acc = rustc_hash::FxHashSet::default();
+            let mut lowlink = 0;
+            walk.collect(c, &mut acc, &mut lowlink);
+        }
+        Ok(())
     }
     fn engine(&mut self) -> &mut Meta { self }
     fn vacant(of: &Meta) -> Self { Meta::vacant(of) }
