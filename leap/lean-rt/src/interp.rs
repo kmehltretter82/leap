@@ -5385,7 +5385,13 @@ mod tests {
                 // SAFETY: isolated child process intentionally triggering a null-dereference SIGSEGV to test the handler.
                 "null" => unsafe { std::ptr::write_volatile(std::ptr::null_mut::<u64>(), 1) },
                 // SAFETY: isolated child process sending SIGSEGV to itself to test signal dispatch.
-                "kill" => unsafe { libc::kill(libc::getpid(), libc::SIGSEGV); },
+                "kill" | "pthread_kill" => unsafe {
+                    if scenario == "pthread_kill" {
+                        libc::pthread_kill(libc::pthread_self(), libc::SIGSEGV);
+                    } else {
+                        libc::kill(libc::getpid(), libc::SIGSEGV);
+                    }
+                },
                 "overflow" => { deep(0); }
                 "fiber guard" => {
                     let stack = crate::tasks::fiber::Stack::new();
@@ -5406,8 +5412,22 @@ mod tests {
     fn segmentation_faults_other_than_stack_overflows_take_their_default_action() {
         use std::os::unix::process::ExitStatusExt;
         if let Ok(s) = std::env::var("LEAN_RT_SEGV") { segv_scenario(&s); }
-        // Each scenario: whether it is an overflow, and whether the kernel raised it (and the handler reports it).
-        for (scenario, overflow, reported) in [("null", false, true), ("kill", false, false), ("overflow", true, true), ("fiber guard", true, true)] {
+        // Each scenario: whether it is an overflow, and whether `[segv]` reporting is expected (`Some(true)`),
+        // forbidden (`Some(false)`), or platform-dependent (`None`).
+        // On macOS arm64, XNU's `sendsig` (`bsd/dev/arm/unix_signal.c`) always delivers `SIGSEGV` with
+        // `si_code = SEGV_ACCERR`, `si_pid = 0`, and the receiving thread's last `es_esr`/`es_far`
+        // (`osfmk/arm64/status.c`), which are not cleared after a resolved VM page fault (e.g. a demand-zero
+        // allocation on the main thread). Process-directed `kill` can therefore look identical to a data abort
+        // in `SA_SIGINFO`, whereas `pthread_kill` to self runs straight from the syscall (`EC == 0x15`) and is
+        // filtered deterministically on both Linux and macOS.
+        let kill_reported = if cfg!(target_os = "macos") { None } else { Some(false) };
+        for (scenario, overflow, reported) in [
+            ("null", false, Some(true)),
+            ("pthread_kill", false, Some(false)),
+            ("kill", false, kill_reported),
+            ("overflow", true, Some(true)),
+            ("fiber guard", true, Some(true)),
+        ] {
             let out = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "interp::tests::segmentation_faults_other_than_stack_overflows_take_their_default_action", "--test-threads=1", "--nocapture"])
                 .env("LEAN_RT_SEGV", scenario).output().unwrap();
@@ -5415,8 +5435,10 @@ mod tests {
             let signal = if overflow { libc::SIGABRT } else { libc::SIGSEGV };
             assert_eq!(out.status.signal(), Some(signal), "{scenario}: {} {stderr}", out.status);
             assert_eq!(stderr.contains("Stack overflow detected. Aborting."), overflow, "{scenario}: {stderr}");
-            for line in ["[segv] fault at ", "[segv] ip 0x", "[segv] Lean frames: ", "[segv] backtrace:"] {
-                assert_eq!(stderr.contains(line), reported, "{scenario}: {line}: {stderr}");
+            if let Some(reported) = reported {
+                for line in ["[segv] fault at ", "[segv] ip 0x", "[segv] Lean frames: ", "[segv] backtrace:"] {
+                    assert_eq!(stderr.contains(line), reported, "{scenario}: {line}: {stderr}");
+                }
             }
             if scenario == "null" {
                 // On macOS arm64, `__PAGEZERO` maps address 0 with `PROT_NONE`, so a null deref

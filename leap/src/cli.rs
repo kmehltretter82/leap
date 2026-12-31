@@ -110,7 +110,7 @@ lean4export's NDJSON format 3.1.0: the NAMEs and their dependencies, or every co
 With NAMEs, the output is lean4export's for the same environment, byte for byte after the header; without, the same
 declarations in another order.
 
-The export is what .lake/leap/set holds, as the last builds left it; it carries no claim of leap's own about the
+The export is of the last builds, whatever the sources are by now; it carries no claim of leap's own about the
 proofs. A checker that replays it in Lean's kernel, as comparator does, is what makes it sound.
 
 Run as `lean4export` (the leap-elab binary under that name, not the installed launcher), it takes lean4export's
@@ -1358,6 +1358,25 @@ pub fn lake_main(args: &[String]) -> i32 {
     dispatch(args, true)
 }
 
+/// A set of the last builds of `modules` in the workspace at `dir` and of all they import ([`Workspace::over_builds`]), and the workspace whose
+/// command it goes with.
+fn over_last_builds(dir: &Path, modules: &[String]) -> Result<(Workspace, PathBuf), crate::build::export::Failure> {
+    let cfg = BuildCfg { output: OutputMode::RawLean, use_ansi: false, ..BuildCfg::new(LogStream::Other, &CliOptions::default()) };
+    let ws = Workspace::new(dir.to_path_buf());
+    ws.allow(ProjectWork::None);
+    if !has_manifest(dir) { ws.make_manifest(cfg); }
+    let imports = modules.iter().map(|m| Ok(crate::build::plan::Import {
+        module: crate::build::export::module_name(m)?, import_all: false, is_exported: true, is_meta: false,
+    })).collect::<Result<Vec<_>, String>>()?;
+    let set = ws.over_builds(&imports, crate::modules::OLeanLevel::Private, false, cfg).map_err(|e| match e {
+        NoBuilds::Missing(missing) => crate::build::export::unknown(&missing.import, &ws.set()),
+        NoBuilds::Own(message) => message,
+        NoBuilds::Failed => "the build of a module failed".to_owned(),
+        e => format!("{}; run `leap build` first", e.what().expect("a build that cannot be used")),
+    })?;
+    Ok((ws, set))
+}
+
 /// Phase 1 of `leap check` / `lake check`: resolve dependencies and record the workspace's
 /// default target root modules in `targets_file` (outside the build phase's writable paths).
 pub(crate) fn run_check_resolve(project_dir: &Path, targets_file: &Path) -> i32 {
@@ -1567,11 +1586,17 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
             if !std::fs::read_to_string(set.join("format")).is_ok_and(|f| f.trim() == crate::artifact::hex(&crate::artifact::toolchain())) {
                 fail(&format!("{}: no build of this leap's artifact format; run `leap build` first", set.display()));
             }
-            let stdout = std::io::stdout();
-            let mut lock = stdout.lock();
-            match crate::build::export::run(&set, &waiting_dir(&workspace.join(".lake/leap")), &modules, targets.as_deref(), export, &mut lock) {
+            let waiting = waiting_dir(&workspace.join(".lake/leap"));
+            use crate::build::export::Failure;
+            let run = |set: &Path| crate::build::export::run(set, &waiting, &modules, targets.as_deref(), export, &mut std::io::stdout().lock());
+            let done = match run(&set) {
+                // A build leaves out of the set what it keeps over another build of an import.
+                Err(Failure::Unknown(_)) if has_lakefile(&workspace) => over_last_builds(&workspace, &modules).and_then(|(_ws, set)| run(&set)),
+                done => done,
+            };
+            match done {
                 Ok(()) => 0,
-                Err(e) => {
+                Err(Failure::Unknown(e) | Failure::Other(e)) => {
                     eprintln!("uncaught exception: {e}");
                     1
                 }
@@ -3753,6 +3778,19 @@ enum NoBuilds {
     Failed,
 }
 
+impl NoBuilds {
+    /// What is wrong with the build that `lean` would find, when it finds one.
+    fn what(&self) -> Option<String> {
+        Some(match self {
+            NoBuilds::Lost(module) => format!("Lake's build of {module} is older than leap's, which leap no longer has"),
+            NoBuilds::Apart(module) => format!("leap's build of {module} is over a build that Lake has replaced since"),
+            NoBuilds::Waits(module) => format!("{module} has changed since leap's last build, which left it to be finished when something needs it"),
+            NoBuilds::Replaced(module) => format!("leap's build of {module} is over a build that leap has replaced since"),
+            NoBuilds::Missing(_) | NoBuilds::Own(_) | NoBuilds::Failed => return None,
+        })
+    }
+}
+
 /// `module`, whose build of leap's `lean` would find, had the set not lost it, has no such build now: `lean` may find an older one of stock's.
 fn replaced(found: &crate::build::found::FoundBuilds, module: String) -> NoBuilds {
     let is_superseded = found.stock(&module).is_some_and(|olean| is_stock_build(&olean) && found.is_superseded(&module, &olean));
@@ -5000,7 +5038,10 @@ impl Workspace {
             log_progress(cfg, "Resolving workspace...");
             *announced_resolving = true;
         }
-        self.update_without_manifest(cfg)?;
+        // Without a manifest the resolver makes it and goes on to the plan. Lake's output of the update is shown as it comes: a clone can take
+        // minutes.
+        let mut updating = self.lake_update().begin(&mut |line| log_progress(cfg, line)).unwrap_or_else(|e| fail(&e));
+        let shown = cfg.show_info() || cfg.is_raw_lean();
         let run_tag = leap_sys::fs::unique_name();
         // Under `--olean-only` or `--no-targets`, never prepare a native sysroot or trigger inline native builds in `LakeOptions meta`.
         let (natives_sysroot_arg, natives_search_opt, natives_out_opt) = if cfg.olean_only || is_no_targets {
@@ -5118,17 +5159,20 @@ impl Workspace {
             } else {
                 None
             };
-            args[0] = if source_lock.is_some() { "meta-sources" } else { "meta" }.into();
+            args[0] = if updating.is_some() { "meta-update" } else if source_lock.is_some() { "meta-sources" } else { "meta" }.into();
+            let updates = updating.is_some();
+            if updates && shown { clear_any_transient(); }
             let _root_guard = TempPath::new(root_out.clone());
             let _root_tmp_guard = TempPath::new(root_tmp);
             let mut root_handled = false;
             let mut fetch_error = None;
-            let (code, observed, output) = run_resolver_interactive(
+            let (code, observed, mut output) = run_resolver_interactive(
                 &resolver,
                 &args,
                 &leap,
                 &self.dir,
                 &run_env,
+                (updates && shown).then_some(cfg.stream),
                 |stdin| {
                     if source_lock.is_some() && !root_handled && root_out.is_file() {
                         root_handled = true;
@@ -5151,6 +5195,8 @@ impl Workspace {
                         return;
                     }
                     drop(source_lock.take());
+                    // What a target or library runs next can start `lake` in the workspace, which waits for the end of the update.
+                    drop(updating.take());
                     meta_handled = true;
                     let res = std::fs::read(&meta_out)
                         .map_err(|e| format!("{}: {e}", meta_out.display()))
@@ -5306,6 +5352,26 @@ impl Workspace {
             if let Some(e) = fetch_error { return Err(e.into_plan_error()); }
             let _ = std::fs::remove_file(&meta_out);
             if code == 0 { self.store_lake_configs(&githash); }
+            // What the update printed is no part of what the plan's errors are told by. It is shown already, or not shown at all.
+            let mut of_update = Vec::new();
+            if updates {
+                match memchr::memmem::find(&output, UPDATED) {
+                    Some(end) => of_update.extend(output.drain(..end + UPDATED.len())),
+                    None if code != 0 => return Err(PlanError::Update(output)),
+                    None => {}
+                }
+                if code == 0 && resolved.is_none() {
+                    let io = if shown { ProgramIo::Logged(cfg.stream) } else { ProgramIo::Captured };
+                    let (code, output) = self.lake_update().run("finish-update", &[], io).unwrap_or_else(|e| fail(&e));
+                    if code != 0 { return Err(PlanError::Update(if shown { Vec::new() } else { output })); }
+                    // Else the plan would begin with an update again.
+                    if !has_manifest(&self.dir) {
+                        return Err(PlanError::Update(b"error: the update left no lake-manifest.json: a post-update hook removed it\n".to_vec()));
+                    }
+                    drop(updating);
+                    return self.try_plan_inner(targets, cfg, announced_resolving, run_custom_targets_inline);
+                }
+            }
             if code != 0 {
                 let text = String::from_utf8_lossy(&output);
                 if !inline_custom_targets_sent && text.contains("unknown target `") {
@@ -5325,7 +5391,8 @@ impl Workspace {
             // Lake logs configuration diagnostics before the build monitor.
             // Quiet mode still displays materialization warnings.
             if !again && !cfg.show_info() && !cfg.is_raw_lean() && cfg.out_level <= LogLevel::Warning {
-                let text = String::from_utf8_lossy(&output);
+                of_update.extend_from_slice(&output);
+                let text = String::from_utf8_lossy(&of_update);
                 for (name, dir) in &plan.git_checkouts {
                     let warning = format!("warning: {name}: repository has local changes:\n  {}", dir.display());
                     if text.contains(&warning) { log_warn(cfg, &warning); }
@@ -5537,6 +5604,7 @@ impl Workspace {
                 let ctx_bg = plan_cache::context_key(&resolver, &leap, &self.dir, &self.prefix);
                 if !pkg_configs.is_empty()
                     && output.is_empty()
+                    && !updates
                     && !self.lake_config_dir().join("has-messages").exists()
                     && plan_cache::can_cache(&catalog_obs)
                 {
@@ -8762,7 +8830,7 @@ impl Workspace {
         let update = self.lake_update();
         let _lock = update.lock(true, &mut |line| log_progress(cfg, line)).unwrap_or_else(|e| fail(&e));
         self.prepared_resolver(cfg);
-        update.run(packages, ProgramIo::Followed).unwrap_or_else(|e| fail(&e)).0
+        update.run("update", packages, ProgramIo::Followed).unwrap_or_else(|e| fail(&e)).0
     }
 
     fn lake_update(&self) -> LakeUpdate<'_> {
@@ -8874,9 +8942,8 @@ impl Workspace {
         let base = load_set(&self.base);
         let toolchain: std::collections::HashSet<&str> = base.modules.iter().map(|m| m.header.module.as_str()).collect();
         let store = cache.join("artifacts");
-        // Each module's import closure outside the toolchain, as the set's positions of its modules.
         let index: std::collections::HashMap<&str, usize> = dependencies.iter().enumerate().map(|(k, m)| (m.name.as_str(), k)).collect();
-        let mut closures: Vec<Vec<u64>> = Vec::with_capacity(dependencies.len());
+        let mut own: Vec<(crate::artifact::Header, crate::artifact::Imports)> = Vec::with_capacity(dependencies.len());
         let mut hashes: Vec<crate::artifact::Hash> = Vec::with_capacity(dependencies.len());
         let mut modules = Vec::with_capacity(dependencies.len());
         let refuse = |m: &str, why: String| -> ! { fail(&format!("the baseline {id}: module {m}: {why}")) };
@@ -8887,25 +8954,24 @@ impl Workspace {
             if a.header.origin != crate::artifact::Origin::Built { refuse(&m.name, "an artifact not built from source".into()); }
             if a.header.base != producer_base { refuse(&m.name, "an artifact over another toolchain set than the producer's".into()); }
             if !direct_imports_are(&a.header.direct, &m.imports) { refuse(&m.name, "an artifact of other imports than the workspace's source".into()); }
-            let mut closure = vec![0u64; dependencies.len().div_ceil(64)];
             for d in &a.header.direct {
                 if toolchain.contains(d.module.as_str()) {
                     if d.module.starts_with("LeapMeta") { refuse(&m.name, format!("it imports {}, which is the producer's own", d.module)); }
-                } else if let Some(&j) = index.get(d.module.as_str()).filter(|&&j| j < k) {
-                    closure[j / 64] |= 1 << (j % 64);
-                    for (w, v) in closure.iter_mut().zip(&closures[j]) { *w |= v; }
-                } else {
+                } else if index.get(d.module.as_str()).is_none_or(|&j| j >= k) {
                     refuse(&m.name, format!("it imports {}, which is not before it in the set", d.module));
                 }
             }
-            let imports = a.manifest().unwrap_or_else(|e| refuse(&m.name, e));
-            if !manifest_is_closure(&imports, &closure, &index, &hashes) {
-                refuse(&m.name, "an artifact of another import closure than the set's".into());
-            }
-            closures.push(closure);
             hashes.push(hash);
             modules.push((m.name.clone(), hash));
+            let imports = a.imports().unwrap_or_else(|e| refuse(&m.name, e));
+            own.push((a.header, imports));
         }
+        match other_closure(&own, &hashes, |m| toolchain.contains(m)) {
+            Ok(None) => {}
+            Ok(Some(m)) => refuse(m, "an artifact of another import closure than the set's".into()),
+            Err(e) => fail(&format!("the baseline {id}: {e}")),
+        }
+        drop(own);
         // Whole, so that a build over the set fetches nothing.
         crate::build::partial::complete_all(&cache, &hashes).unwrap_or_else(|e| fail(&format!("the baseline {id}: {e}")));
         let name = baseline_set_name(&base, &hashes);
@@ -9728,13 +9794,7 @@ impl Workspace {
             }
             NoBuilds::Apart(_) | NoBuilds::Lost(_) | NoBuilds::Waits(_) | NoBuilds::Replaced(_) => {
                 let (line, col) = crate::build::plan::line_col(source, crate::parse::module::raw_header_start_pos(source));
-                let what = match error {
-                    NoBuilds::Lost(module) => format!("Lake's build of {module} is older than leap's, which leap no longer has"),
-                    NoBuilds::Apart(module) => format!("leap's build of {module} is over a build that Lake has replaced since"),
-                    NoBuilds::Waits(module) => format!("{module} has changed since leap's last build, which left it to be finished when something needs it"),
-                    NoBuilds::Replaced(module) => format!("leap's build of {module} is over a build that leap has replaced since"),
-                    _ => unreachable!(),
-                };
+                let what = error.what().expect("a build that cannot be used");
                 let msg = format!("{what}\n\nHint: `leap build` builds the workspace's modules.");
                 print_raw_lean_error(file, line, col, None, false, json, &msg);
                 1
@@ -10206,19 +10266,13 @@ fn direct_imports_are(direct: &[crate::artifact::DirectImport], planned: &[crate
     })
 }
 
-/// Whether an artifact's manifest `imports` is the import closure `closure` (positions in the set, a bit each, of the
-/// modules `index` names) with each module's artifact of `hashes`, each once, none a stand-in.
-fn manifest_is_closure(imports: &[crate::artifact::Import], closure: &[u64], index: &std::collections::HashMap<&str, usize>,
-    hashes: &[crate::artifact::Hash]) -> bool
-{
-    let mut seen = vec![0u64; closure.len()];
-    for i in imports {
-        let Some(&j) = index.get(i.module.as_str()) else { return false };
-        let (w, bit) = (j / 64, 1u64 << (j % 64));
-        if i.stand_in || closure[w] & bit == 0 || seen[w] & bit != 0 || hashes.get(j) != Some(&i.hash) { return false; }
-        seen[w] |= bit;
-    }
-    seen == closure
+/// The first of the modules `set`, each with what its artifact in `hashes` was built over, that was not built over its import closure among them
+/// (outside the toolchain, whose modules `in_toolchain` names) with these artifacts, none of them a stand-in.
+fn other_closure<'a>(set: &'a [(crate::artifact::Header, crate::artifact::Imports)], hashes: &[crate::artifact::Hash], in_toolchain: impl Fn(&str) -> bool) -> Result<Option<&'a str>, String> {
+    use crate::build::import_closure::{Closures, Node};
+    let nodes = set.iter().zip(hashes).map(|((h, _), &hash)| Node { module: &h.module, hash, stand_in: false, direct: &h.direct }).collect();
+    let closures = Closures::of(nodes, 0..set.len(), in_toolchain)?;
+    Ok(set.iter().enumerate().find(|(k, (_, imports))| *imports != closures.imports(*k)).map(|(_, (h, _))| h.module.as_str()))
 }
 
 /// Packed workspace dependency set directory together with the sparse non-empty diagnostic messages
@@ -13180,6 +13234,9 @@ pub fn bundle_programs_command(args: &[String]) -> i32 {
         copy_bundled_slots(&work_slots, &bundled_slots);
     }
     crate::build::startup_files::bundle(&base, &out, base_set.key(), &captures);
+    #[cfg(target_os = "linux")]
+    executable::llvm::bundle_base_world(&base, &base_set.key(), &out)
+        .unwrap_or_else(|e| fail(&format!("bundle-programs: {e}")));
     if let Some(mut guard) = cleanup { guard.disarm(); }
     0
 }
@@ -13772,16 +13829,26 @@ struct Follow {
     path: PathBuf,
     offset: u64,
     to: LogStream,
+    /// Whole lines are copied, up to this one.
+    until: Option<&'static [u8]>,
+    is_done: bool,
 }
 
 impl Follow {
     /// Copy what the file holds past what was copied: none while it does not exist yet.
     fn pump(&mut self) {
         use std::io::{Read, Seek, Write};
+        if self.is_done { return; }
         let Ok(mut file) = std::fs::File::open(&self.path) else { return };
         if file.seek(std::io::SeekFrom::Start(self.offset)).is_err() { return; }
         let mut new = Vec::new();
-        if file.read_to_end(&mut new).is_err() || new.is_empty() { return; }
+        if file.read_to_end(&mut new).is_err() { return; }
+        if let Some(until) = self.until {
+            let end = memchr::memmem::find(&new, until);
+            self.is_done = end.is_some();
+            new.truncate(end.or_else(|| memchr::memrchr(b'\n', &new).map(|at| at + 1)).unwrap_or(0));
+        }
+        if new.is_empty() { return; }
         self.offset += new.len() as u64;
         let mut out: Box<dyn Write> = match self.to {
             LogStream::Build => Box::new(std::io::stdout().lock()),
@@ -13795,7 +13862,7 @@ impl Follow {
 fn quiet_build_with_poll(
     build: &mut Command,
     log: &Path,
-    mut follow: Option<Follow>,
+    mut follow: Option<&mut Follow>,
     attached: bool,
     mut on_poll: impl FnMut(&mut Option<std::process::ChildStdin>),
 ) -> Result<std::process::ExitStatus, ProgramError> {
@@ -14107,7 +14174,7 @@ fn fetch_sources(
     let results = leap_sys::process::join_managed_children(|| {
         crate::build::par::map_with_threads(names, leap_sys::process::SOURCE_FETCHES, |name| {
             let args = [String::from("fetch-source"), prefix.display().to_string(), name.clone()];
-            run_program_core(set, "LakeOptions", &args, app, cwd, &env, ProgramIo::Captured, true, |_| {})
+            run_program_core(set, "LakeOptions", &args, app, cwd, &env, ProgramIo::Captured, true, None, |_| {})
                 .map(|(code, _, output)| (code, output))
         })
     });
@@ -14190,6 +14257,12 @@ impl UpdateError {
     }
 }
 
+/// The line that ends the update's output in LakeOptions' `meta-update`.
+const UPDATED: &[u8] = b"\0updated\0\n";
+
+/// An update of a workspace without a manifest: as long as it lives, other commands wait for the update's end.
+struct Updating { _lock: Option<std::fs::File> }
+
 impl LakeUpdate<'_> {
     fn state(&self) -> PathBuf { self.dir.join(".lake/leap") }
 
@@ -14232,25 +14305,29 @@ impl LakeUpdate<'_> {
         }
     }
 
+    /// The lock for an update of a workspace without a manifest. None when it has one, which another command can have made meanwhile.
+    fn begin(&self, progress: &mut dyn FnMut(&str)) -> Result<Option<Updating>, String> {
+        if self.wait(progress)? { return Ok(None); }
+        let lock = self.lock(true, progress)?;
+        Ok((!has_manifest(self.dir)).then_some(Updating { _lock: lock }))
+    }
+
     /// Update a workspace without a manifest, or wait for the command that does.
     fn make_manifest(&self, io: ProgramIo, progress: &mut dyn FnMut(&str)) -> Result<(), UpdateError> {
-        if self.wait(progress)? { return Ok(()); }
-        let _lock = self.lock(true, progress)?;
-        // Another command can have made it meanwhile.
-        if has_manifest(self.dir) { return Ok(()); }
-        match self.run(&[], io)? {
+        let Some(_updating) = self.begin(progress)? else { return Ok(()) };
+        match self.run("update", &[], io)? {
             (0, _) => Ok(()),
             (_, output) => Err(UpdateError::Lake(output)),
         }
     }
 
-    /// Lake's update of the dependencies `packages`, or of all, in the resolver (LakeOptions' `update`): the exit status
-    /// and Lake's output.
-    fn run(&self, packages: &[String], io: ProgramIo) -> Result<(i32, Vec<u8>), String> {
+    /// Lake's update of the dependencies `packages`, or of all, in the resolver (LakeOptions' `update`), or the one that `meta-update` left
+    /// (`finish-update`): the exit status and Lake's output.
+    fn run(&self, command: &str, packages: &[String], io: ProgramIo) -> Result<(i32, Vec<u8>), String> {
         let leap = leap_sys::process::current_exe().map_err(|e| e.to_string())?;
         let state = self.state();
         let (sysroot, search) = lake_sysroot(&state, &leap)?;
-        let args: Vec<String> = ["update".to_string(), self.prefix.display().to_string(), sysroot.display().to_string()]
+        let args: Vec<String> = [command.to_string(), self.prefix.display().to_string(), sysroot.display().to_string()]
             .into_iter().chain(packages.iter().cloned()).collect();
         let resolver = resolver(self.base);
         let mut env = resolver_given(&resolver, self.base).to_vec();
@@ -14278,24 +14355,26 @@ fn run_resolver_io(set: &Path, args: &[String], app: &Path, cwd: &Path, env: &[(
 {
     plan_cache::invalidate_query_cache();
     let env: Vec<(String, Option<String>)> = env.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))).collect();
-    let res = run_program_core(set, "LakeOptions", args, app, cwd, &env, io, true, |_| {}).unwrap_or_else(|e| e.exit());
+    let res = run_program_core(set, "LakeOptions", args, app, cwd, &env, io, true, None, |_| {}).unwrap_or_else(|e| e.exit());
     plan_cache::invalidate_query_cache();
     res
 }
 
 /// [`run_resolver`] with piped stdin and a poll callback so the parent can exchange data with the running resolver
-/// (`LakeOptions meta` writing metadata and then reading reached native libraries from stdin).
+/// (`LakeOptions meta` writing metadata and then reading reached native libraries from stdin). With `live`, what `meta-update` prints of the
+/// update is copied as it comes to where that build log goes. The result has the output that was not shown.
 fn run_resolver_interactive(
     set: &Path,
     args: &[String],
     app: &Path,
     cwd: &Path,
     env: &[(&str, String)],
+    live: Option<LogStream>,
     on_poll: impl FnMut(&mut Option<std::process::ChildStdin>),
 ) -> (i32, Option<lean_rt::prims::io::Observed>, Vec<u8>) {
     plan_cache::invalidate_query_cache();
     let env: Vec<(String, Option<String>)> = env.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))).collect();
-    let res = run_program_core(set, "LakeOptions", args, app, cwd, &env, ProgramIo::Piped, true, on_poll).unwrap_or_else(|e| e.exit());
+    let res = run_program_core(set, "LakeOptions", args, app, cwd, &env, ProgramIo::Piped, true, live, on_poll).unwrap_or_else(|e| e.exit());
     plan_cache::invalidate_query_cache();
     res
 }
@@ -14350,7 +14429,7 @@ impl ReplayNotice {
 fn run_program(set: &Path, module: &str, args: &[String], app: &Path, cwd: &Path, env: &[(String, Option<String>)], io: ProgramIo)
     -> (i32, Option<lean_rt::prims::io::Observed>, Vec<u8>)
 {
-    run_program_core(set, module, args, app, cwd, env, io, false, |_| {}).unwrap_or_else(|e| e.exit())
+    run_program_core(set, module, args, app, cwd, env, io, false, None, |_| {}).unwrap_or_else(|e| e.exit())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -14363,6 +14442,7 @@ fn run_program_core(
     env: &[(String, Option<String>)],
     io: ProgramIo,
     isolate_lake_config: bool,
+    live: Option<LogStream>,
     on_poll: impl FnMut(&mut Option<std::process::ChildStdin>),
 ) -> Result<(i32, Option<lean_rt::prims::io::Observed>, Vec<u8>), ProgramError> {
     let temp = TempDir::try_new("leap-run")?;
@@ -14414,9 +14494,9 @@ fn run_program_core(
     let to = match io {
         ProgramIo::Followed => Some(LogStream::Build),
         ProgramIo::Logged(stream) => Some(stream),
-        ProgramIo::Captured | ProgramIo::Piped | ProgramIo::Attached => None,
+        ProgramIo::Captured | ProgramIo::Piped | ProgramIo::Attached => live,
     };
-    let follow = to.map(|to| Follow { path: out.join(format!("{run_main}.run")), offset: 0, to });
+    let mut follow = to.map(|to| Follow { path: out.join(format!("{run_main}.run")), offset: 0, to, until: live.map(|_| UPDATED), is_done: false });
     let stdin = match io {
         ProgramIo::Captured | ProgramIo::Logged(_) => Stdio::null(),
         ProgramIo::Piped => Stdio::piped(),
@@ -14429,7 +14509,7 @@ fn run_program_core(
     let mut replay_notice = (attached.is_some() && std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .then(|| ReplayNotice::new(out.join(crate::build::driver::REPLAY_NOTICE_FILE)));
     let mut on_poll = on_poll;
-    let status = quiet_build_with_poll(build.current_dir(cwd).stdin(stdin), &log, follow, attached.is_some(), |stdin| {
+    let status = quiet_build_with_poll(build.current_dir(cwd).stdin(stdin), &log, follow.as_mut(), attached.is_some(), |stdin| {
         on_poll(stdin);
         if let Some(notice) = replay_notice.as_mut()
             && let Some(line) = notice.poll(std::time::Instant::now())
@@ -14449,7 +14529,8 @@ fn run_program_core(
             &log,
         ).into());
     }
-    let (code, output) = program_exit(&out, &run_main, &dir.join("build.log"), io);
+    let (code, mut output) = program_exit(&out, &run_main, &dir.join("build.log"), io);
+    if let Some(shown) = follow.filter(|_| live.is_some()) { output.drain(..(shown.offset as usize).min(output.len())); }
     let observed = std::fs::read(out.join(format!("{run_main}.observed"))).ok()
         .map(|o| serde_json::from_slice(&o)).transpose().map_err(|e| format!("parse {module} observations: {e}"))?;
     drop(temp);
@@ -17278,8 +17359,8 @@ mod tests {
         ]);
     }
 
-    /// A baseline artifact's direct imports are the plan's, in order, repeats and flags included; its manifest is the set's
-    /// closure, each module once with the set's artifact.
+    /// A baseline artifact's direct imports are the plan's, in order, repeats and flags included; it is built over the set's
+    /// closure, each module with the set's artifact.
     #[test]
     fn a_baseline_artifact_is_of_the_workspace_imports_and_the_set_closure() {
         use crate::artifact::{DirectImport, Import};
@@ -17289,16 +17370,29 @@ mod tests {
         assert!(!super::direct_imports_are(&[direct("Base", true), direct("Init", false)], &[planned("Init", false), planned("Base", true)]));
         assert!(!super::direct_imports_are(&[direct("Base", false)], &[planned("Base", true)]));
         assert!(!super::direct_imports_are(&[direct("Base", true), direct("Base", true)], &[planned("Base", true)]));
-        let index: std::collections::HashMap<&str, usize> = [("Base", 0), ("Dep.Basic", 1)].into();
-        let hashes = [[1u8; 32], [2u8; 32]];
         let import = |m: &str, h: u8| Import { module: m.into(), hash: [h; 32], stand_in: false };
-        let both = [0b11u64];
-        assert!(super::manifest_is_closure(&[import("Base", 1), import("Dep.Basic", 2)], &both, &index, &hashes));
-        assert!(!super::manifest_is_closure(&[import("Base", 1), import("Base", 1)], &both, &index, &hashes), "a module twice");
-        assert!(!super::manifest_is_closure(&[import("Base", 1)], &both, &index, &hashes), "a module missing");
-        assert!(!super::manifest_is_closure(&[import("Base", 1), import("Dep.Basic", 3)], &both, &index, &hashes), "another artifact");
-        assert!(!super::manifest_is_closure(&[Import { stand_in: true, ..import("Base", 1) }], &[0b1], &index, &hashes), "a stand-in");
-        assert!(!super::manifest_is_closure(&[import("Other", 1)], &[0b1], &index, &hashes), "a module not in the set");
+        let header = |m: &str, imports: &[&str]| crate::artifact::Header { module: m.into(), origin: crate::artifact::Origin::Built, base: [0; 32],
+            direct: imports.iter().map(|m| direct(m, true)).collect() };
+        // `Top` imports `Dep.Basic` alone, which imports `Base`.
+        let other = |had: &[Import], hashes: [u8; 3]| {
+            let over = |header: crate::artifact::Header, closure: &[Import]| {
+                let closure = closure.iter().map(|i| crate::artifact::ImportRef { module: &i.module, hash: i.hash, stand_in: i.stand_in }).collect();
+                let imports = crate::artifact::Imports::over_unsorted(&header.direct, closure);
+                (header, imports)
+            };
+            let set = [over(header("Base", &["Init"]), &[]), over(header("Dep.Basic", &["Base"]), &[import("Base", hashes[0])]), over(header("Top", &["Init", "Dep.Basic"]), had)];
+            super::other_closure(&set, &hashes.map(|h| [h; 32]), |m| m == "Init").unwrap().map(str::to_owned)
+        };
+        let both = [import("Base", 1), import("Dep.Basic", 2)];
+        assert_eq!(other(&both, [1, 2, 3]), None);
+        for (had, why) in [
+            (vec![import("Dep.Basic", 2)], "a module missing"),
+            (vec![import("Base", 1), import("Dep.Basic", 3)], "another artifact of a direct import"),
+            (vec![import("Base", 3), import("Dep.Basic", 2)], "another artifact below one"),
+            (vec![Import { stand_in: true, ..import("Base", 1) }, import("Dep.Basic", 2)], "a stand-in"),
+            (vec![import("Base", 1), import("Dep.Basic", 2), import("Other", 1)], "a module not in the set"),
+        ] { assert_eq!(other(&had, [1, 2, 3]).as_deref(), Some("Top"), "{why}"); }
+        assert_eq!(other(&both, [1, 3, 3]).as_deref(), Some("Top"), "another artifact in the set");
     }
 
     #[test]
@@ -18497,7 +18591,7 @@ package dep
             base: [0; 32],
             direct: Vec::new(),
         };
-        let hash = crate::artifact::store(&store, &header, &[], &[(crate::artifact::Section::Module, b"v1")]).unwrap();
+        let hash = crate::kernel::recorded::store_for_test(&store, &header, &[], &[(crate::artifact::Section::Module, b"v1")]).unwrap();
         let hex = crate::artifact::hex(&hash);
 
         let manifest = super::BundledProgramManifest {
@@ -19968,7 +20062,7 @@ package dep
 
         let make_art = |module: &str, payload: &[u8], origin: Origin| -> crate::artifact::Hash {
             let header = Header { module: module.into(), origin, base: [0; 32], direct: Vec::new() };
-            crate::artifact::store(&store, &header, &[], &[(Section::Module, payload)]).unwrap()
+            crate::kernel::recorded::store_for_test(&store, &header, &[], &[(Section::Module, payload)]).unwrap()
         };
         let mk_entry = |artifact: crate::artifact::Hash, sd: Option<SelfDigests>| Entry {
             artifact,
@@ -20170,7 +20264,7 @@ package dep
                 (Section::Records, &[][..]),
                 (Section::Module, &b"{\"renames\":[],\"recursion\":{},\"visibility\":{\"module\":false}}"[..]),
             ];
-            crate::artifact::store(&store, &header, &[], &secs).unwrap()
+            crate::kernel::recorded::store_for_test(&store, &header, &[], &secs).unwrap()
         };
         let mk_entry = |artifact: crate::artifact::Hash, msg: &str| crate::build::user_cache::Entry {
             artifact,
@@ -20589,7 +20683,7 @@ package dep
                 base: [0; 32],
                 direct: Vec::new(),
             };
-            crate::artifact::store(
+            crate::kernel::recorded::store_for_test(
                 cache.store(),
                 &hdr,
                 &[],
@@ -20754,7 +20848,7 @@ package dep
                     .map(|m| DirectImport { module: (*m).into(), public: true, all: false, meta: false })
                     .collect(),
             };
-            crate::artifact::store(cache.store(), &hdr, &[], &[(Section::Constants, tag)]).expect("store")
+            crate::kernel::recorded::store_for_test(cache.store(), &hdr, &[], &[(Section::Constants, tag)]).expect("store")
         };
 
         // Toolchain set (unlayered, layers == None): even an Origin::StandIn module in the toolchain must not
@@ -21147,7 +21241,7 @@ package dep
                 base: [0; 32],
                 direct: Vec::new(),
             };
-            crate::artifact::store(cache.store(), &hdr, &[], &[(crate::artifact::Section::Constants, payload)])
+            crate::kernel::recorded::store_for_test(cache.store(), &hdr, &[], &[(crate::artifact::Section::Constants, payload)])
                 .expect("store artifact")
         };
         let mk_mod = |name: &str, warnings: &[&str]| crate::build::plan::Module {
@@ -21886,7 +21980,7 @@ package dep
                 base: tc_set.key(),
                 direct: Vec::new(),
             };
-            crate::artifact::store(&build_artifacts, &hdr, &[], &[(Section::Constants, tag)]).unwrap()
+            crate::kernel::recorded::store_for_test(&build_artifacts, &hdr, &[], &[(Section::Constants, tag)]).unwrap()
         };
         let h_built = store_art(Origin::Built, b"built");
         let h_standin = store_art(Origin::StandIn, b"standin");

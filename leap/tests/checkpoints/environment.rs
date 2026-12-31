@@ -549,7 +549,7 @@ fn incompatible_module_is_stood_in() {
     let root = row("CompPoly");
     assert_eq!((&root["status"], &root["onStandIns"]), (&"built".into(), &true.into()), "{root}");
     let imports = leap_elab::artifact::Artifact::open(&out.join("artifacts"), &leap_elab::artifact::of_hex(root["artifact"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(imports.manifest().unwrap().iter().find(|i| i.module == "CompPoly.Data.Classes.LawfulBEq").map(|i| (i.hash, i.stand_in)), Some((hash, true)));
+    assert_eq!(imports.imports().unwrap().direct().iter().find(|i| i.module == "CompPoly.Data.Classes.LawfulBEq").map(|i| (i.hash, i.stand_in)), Some((hash, true)));
 }
 
 /// A project module that imports only Lean sees Lean's notations alone, as stock does, though modules of its project
@@ -1100,6 +1100,76 @@ fn a_failed_update_hook_fails_the_command() {
     std::fs::create_dir_all(dir.join(".lake/leap/update.lock")).unwrap();
     let (success, text) = run(&dir, std::path::Path::new("python3"), &server);
     assert!(success && text.contains("update.lock"), "{text}");
+}
+
+/// The first build of a workspace with a `lakefile.lean` and no manifest starts Lake's part of leap once, also with a dependency in a local folder:
+/// it makes the manifest, plans the build and runs the custom targets. A target can start `lake` in the workspace. With hooks or overrides of
+/// packages the plan is made after the update, of the workspace as Lake loads it then. What Lake says is printed once.
+#[test]
+fn the_first_build_starts_lake_once() {
+    let fixture = Project::temporary("first_build_once");
+    let root = &fixture.0;
+    let (_, leap_home, elan) = leap_install(root);
+    let lake = root.join("bin/lake");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_leap-elab"), &lake).unwrap();
+    const DEP: &str = "import Lake\nopen Lake DSL\n\npackage dep\n\nlean_lib Dep\n";
+    const SAYS: &str = "the configuration says this";
+    let run = |name: &str, args: &[&str], more: &[(&str, &str)]| {
+        let dir = root.join(name);
+        for (path, source) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.lean", include_str!("../fixtures/first_build_once.lean")),
+            ("Root.lean", "import Dep\nexample : dep = 1 := rfl\n"),
+            ("dep/lakefile.lean", DEP),
+            ("dep/Dep.lean", "def dep : Nat := 1\n"),
+        ].iter().chain(more) {
+            let file = dir.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, source).unwrap();
+        }
+        let mut command = Command::new(&lake);
+        command.current_dir(&dir).args(args).env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache())
+            .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+        let out = run_fixture_command(&mut command);
+        (dir, out.status.success(), [out.stdout, out.stderr].map(|bytes| String::from_utf8(bytes).unwrap()).concat())
+    };
+    let is_once = |text: &str, said: &str| assert_eq!(text.matches(said).count(), 1, "{said}: {text}");
+    let (dir, success, text) = run("build", &["build"], &[]);
+    assert!(success, "{text}");
+    for said in ["no previous manifest, creating one from scratch", SAYS] { is_once(&text, said); }
+    let ran = std::fs::read_to_string(dir.join("ran.txt")).unwrap();
+    assert!(ran.contains("\0--run-main\0meta-update\0") && ran.ends_with("nested\n"), "{ran:?}");
+    // An error after the update is the plan's.
+    let (dir, success, text) = run("unknown", &["build", "Nowhere"], &[]);
+    assert!(!success, "{text}");
+    for said in ["no previous manifest, creating one from scratch", SAYS, "unknown target `Nowhere`"] { is_once(&text, said); }
+    assert!(dir.join("lake-manifest.json").is_file());
+    // An override of a package counts, for the plan alone: the hook is that of the package that the update picked.
+    let hook = |name: &str| format!("{DEP}\npost_update pkg do\n  let root ← getRootPackage\n  IO.FS.withFile (root.dir / \"hook.txt\") .append (·.putStrLn \"{name}\")\n  \
+        IO.FS.withFile (root.dir / \"lakefile.lean\") .append (·.putStrLn \"#eval IO.eprintln \\\"said by the changed configuration\\\"\")\n");
+    let overrides = r#"{"schemaVersion":"1.3.0","packages":[{"name":"dep","type":"path","dir":"alt","inherited":false,"configFile":"lakefile.lean"}]}"#;
+    let (used, other) = (("Root.lean", "import Dep\nexample : dep = 2 := rfl\n"), ("alt/Dep.lean", "def dep : Nat := 2\n"));
+    let (_, success, text) = run("overrides", &["build"], &[used, other, ("alt/lakefile.lean", DEP), (".lake/package-overrides.json", overrides)]);
+    assert!(success, "{text}");
+    is_once(&text, SAYS);
+    let (dir, success, text) = run("hooks", &["build"], &[used, other, ("dep/lakefile.lean", &hook("dep")), ("alt/lakefile.lean", &hook("alt")),
+        (".lake/package-overrides.json", overrides)]);
+    assert!(success, "{text}");
+    // The hook changes the configuration, which the plan is made of.
+    assert_eq!(std::fs::read_to_string(dir.join("hook.txt")).unwrap(), "dep\n");
+    is_once(&text, "said by the changed configuration");
+    // The update runs once, whatever its hook does to the manifest.
+    let removes = format!("{DEP}\npost_update pkg do\n  let root ← getRootPackage\n  IO.FS.withFile (root.dir / \"hook.txt\") .append (·.putStrLn \"ran\")\n  \
+        IO.FS.removeFile (root.dir / \"lake-manifest.json\")\n");
+    let (dir, success, text) = run("removes", &["build"], &[("dep/lakefile.lean", &removes)]);
+    assert!(!success, "{text}");
+    is_once(&text, "a post-update hook removed it");
+    assert_eq!(std::fs::read_to_string(dir.join("hook.txt")).unwrap(), "ran\n");
+    // A message of the configuration is not taken for the plan's error, also where neither is shown as it comes.
+    let says = format!("{}\n#eval IO.eprintln \"unknown target `dummy`\"\n", include_str!("../fixtures/first_build_once.lean"));
+    let (_, success, text) = run("quiet", &["-q", "build", "Root:foo:bar"], &[("lakefile.lean", &says)]);
+    assert!(!success && !text.contains(SAYS) && !text.contains("unknown target"), "{text}");
+    is_once(&text, "invalid target specifier");
 }
 
 /// Commands that run at once in a workspace without a manifest update it once, and wait for its hook to end, also one that
@@ -1726,7 +1796,8 @@ fn settings_of_a_needed_target_are_inputs() {
     let linked = fs::read(&tool).unwrap();
     let out = run_fixture_command(run(&leap, &["build", "--olean-only", "+App"]).env("LEAP_EXACT_SET", "1"));
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    assert!(out.status.success() && !text.contains("Tool") && !text.contains("tool"), "{text}");
+    // A slow build says too that it loads the toolchain.
+    assert!(out.status.success() && !text.replace("toolchain", "").to_lowercase().contains("tool"), "{text}");
     assert!(fs::read(&tool).unwrap() == linked, "stock's program stays");
 }
 
@@ -11084,4 +11155,41 @@ fn staged_add_decl_rejects_already_declared_under_async() {
 #[test]
 fn instances_of_a_variable_declared_again_follow_its_value() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/redeclared_let_instances.lean"))]);
+}
+
+/// `leanchecker` takes modules of the toolchain as stock Lean wrote them, and refuses damaged ones. (`leanchecker-regress.sh` compares it with
+/// stock's on projects.)
+#[test]
+fn leanchecker_reads_stock_modules_and_refuses_damaged_ones() {
+    use std::fs;
+    let fixture = Project::temporary("leanchecker-stock");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = elan.join("toolchains").join(env!("LEAN_ELAN"));
+    let (checker, lib) = (leap.with_file_name("leanchecker"), toolchain.join("lib/lean"));
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_leap-elab"), &checker).unwrap();
+    let copy = root.join("copy");
+    let run = |args: &[&str]| {
+        let out = run_fixture_command(Command::new(&checker).current_dir(root).args(args).env("HOME", &leap_home).env("ELAN_HOME", &elan)
+            .env("LEAN_PATH", format!("{}:{}", copy.display(), lib.display())).env_remove("LEAP_LEAN_PATH").env_remove("LEAP_TOOLCHAIN"));
+        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    for args in [&["--fresh", "Init.Prelude"][..], &["Init.Data.Nat.Basic", "Std.Data.HashMap.Basic"]] {
+        let (accepted, text) = run(args);
+        assert!(accepted, "{args:?}: {text}");
+    }
+    let name = "Init/Data/Nat/Basic.olean";
+    fs::create_dir_all(copy.join(name).parent().unwrap()).unwrap();
+    for part in ["", ".server", ".private"] { fs::write(copy.join(format!("{name}{part}")), fs::read(lib.join(format!("{name}{part}"))).unwrap()).unwrap(); }
+    let whole = fs::read(copy.join(name)).unwrap();
+    let other = |at: usize, bytes: &[u8]| { let mut data = whole.clone(); data[at..at + bytes.len()].copy_from_slice(bytes); data };
+    let half = whole[..whole.len() / 16 * 8].to_vec();
+    // The header's format, its build of Lean, and the words after it.
+    for (data, refused) in [(whole.clone(), false), (half, true), (other(5, &[9]), true), (other(45, b"?"), true), (other(88, &[16; 16]), true)] {
+        fs::write(copy.join(name), &data).unwrap();
+        for args in [&["Init.Data.Nat.Basic"][..], &["--fresh", "Init.Data.Nat.Basic"]] {
+            let (accepted, text) = run(args);
+            assert!(accepted != refused && (accepted || text.contains("error: ") && !text.contains("panic")), "{:?} {args:?}: {text}", &data[..104]);
+        }
+    }
 }
