@@ -17,11 +17,13 @@ public import LeapRefinement.Host.Twin.Same.L005_5
 public import LeapRefinement.Host.Twin.Same.L005_7
 public import LeapRefinement.Host.Twin.Same.L010_0
 public import LeapRefinement.Host.Twin.Same.L011_0
+public import LeapRefinement.Host.Twin.Same.L011_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.parse.Input.node
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.parse.artifact.arena.read_terms
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.parse.artifact.decls.write_decl
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.parse.views.ModuleViews.select_all

@@ -73,8 +73,8 @@ structure KernelImage where
 
 /-- The kernel image `Kernel.Funs` is extracted from (`generated/Kernel/Generated.stamp`). -/
 def extractedImage : KernelImage where
-  sourceDigest := "bcbf22ed8b49271bf1183b1cbdc54788f8bb1c7a3abe5e4035e1238de782231e"
-  generatedDigest := "dede4d04bcda024a5a13b08ff776aaff4d73e7cf045896861fdf8f391e04dac6"
+  sourceDigest := "70d6146cd86a7ec57ff94fa5c853200347d4e0ad855c2e71cb6351b4d9fc1d9a"
+  generatedDigest := "bb7dfb55f35dccc490fed21a8078f4bf1a1bbb8f8ae557aaa76de28900f7779b"
   charon := "0.1.308 (90d3f8dc4cce1bfc0be93af508ead6afee833492)"
   aeneas := "9197b3f6"
   lean := "leanprover/lean4:v4.36.0"
@@ -101,7 +101,7 @@ structure ExecutableIdentity where
 
 /-- A kernel ABI operation, one per public Rust entry point a consumer can call. -/
 inductive AbiEntry where
-  | inputNew | strName | numName | level | node | declare | flush
+  | inputNew | strName | numName | level | node | appendNode | declare | flush
   | checkpoint | commitCheckpoint | rollback
   | whnfUnder | inferUnder | isDefEqUnder
   | inputNewRoot | nameNativeModule
@@ -139,6 +139,7 @@ def Call.entry : Call → AbiEntry
   | .mkNumName _ _ _ => .numName
   | .level _ _ => .level
   | .node _ _ => .node
+  | .appendNode _ _ => .appendNode
   | .declare _ _ => .declare
   | .flush _ => .flush
   | .checkpoint _ => .checkpoint

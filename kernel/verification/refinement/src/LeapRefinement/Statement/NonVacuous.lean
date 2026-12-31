@@ -3030,8 +3030,8 @@ theorem quietEval_storage_construct_type {p : Nat} {tls : ThreadLocal p} :
 theorem quietEval_node_prop_good {p : Nat} {tls : ThreadLocal p} :
     QuietEval tls (Body.Kernel.parse.Input.node witnessInp2 (.Sort 0#u32)) (0#u32, witnessInp3_good) := by
   unfold Body.Kernel.parse.Input.node
-  dsimp only
-  apply QuietEval.bind (a := Sum.inr (0#u32, witnessInp3_good))
+  apply QuietEval.bind (a := ())
+  · exact QuietEval.lift (by simp [Kernel.parse.Input.check_node_name])
   · apply QuietEval.bind (a := (0#u32, witnessInp3_good.t))
     · unfold Body.Kernel.term.Terms.node
       apply QuietEval.bind (quietEval_storage_construct_prop univArena2.tail
@@ -3039,25 +3039,23 @@ theorem quietEval_node_prop_good {p : Nat} {tls : ThreadLocal p} :
         (by simp [univArena2]))
       exact QuietEval.lift (by simp [core.option.Option.expect, witnessInp3_good])
     · exact QuietEval.lift rfl
-  · exact QuietEval.lift rfl
 
 theorem quietEval_node_type_good {p : Nat} {tls : ThreadLocal p} :
     QuietEval tls (Body.Kernel.parse.Input.node witnessInp3_good (.Sort 1#u32)) (1#u32, witnessInp4_good) := by
   unfold Body.Kernel.parse.Input.node
-  dsimp only
-  apply QuietEval.bind (a := Sum.inr (1#u32, witnessInp4_good))
+  apply QuietEval.bind (a := ())
+  · exact QuietEval.lift (by simp [Kernel.parse.Input.check_node_name])
   · apply QuietEval.bind (a := (1#u32, witnessInp4_good.t))
     · unfold Body.Kernel.term.Terms.node
       apply QuietEval.bind quietEval_storage_construct_type
       exact QuietEval.lift (by simp [core.option.Option.expect, witnessInp4_good])
     · exact QuietEval.lift rfl
-  · exact QuietEval.lift rfl
 
 theorem quietEval_node_prop_bad {p : Nat} {tls : ThreadLocal p} :
     QuietEval tls (Body.Kernel.parse.Input.node witnessInp1 (.Sort 0#u32)) (0#u32, witnessInp2_bad) := by
   unfold Body.Kernel.parse.Input.node
-  dsimp only
-  apply QuietEval.bind (a := Sum.inr (0#u32, witnessInp2_bad))
+  apply QuietEval.bind (a := ())
+  · exact QuietEval.lift (by simp [Kernel.parse.Input.check_node_name])
   · apply QuietEval.bind (a := (0#u32, witnessInp2_bad.t))
     · unfold Body.Kernel.term.Terms.node
       apply QuietEval.bind (quietEval_storage_construct_prop initUnivArena.tail
@@ -3065,7 +3063,6 @@ theorem quietEval_node_prop_bad {p : Nat} {tls : ThreadLocal p} :
         (by simp [initUnivArena]))
       exact QuietEval.lift (by simp [core.option.Option.expect, witnessInp2_bad])
     · exact QuietEval.lift rfl
-  · exact QuietEval.lift rfl
 
 
 

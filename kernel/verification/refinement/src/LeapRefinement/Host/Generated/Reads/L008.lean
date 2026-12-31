@@ -80,6 +80,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.pars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.ModuleViews.select
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.construct
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.construct_artifact
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.import
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.intern_binary
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.intern_bound
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.snapshot.load_bootstrap_mapped_root
@@ -94,6 +95,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.pars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.artifact.decls.write_decl_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.ModuleViews.select_all_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.Insts.Leap_kernelScope_storeStore.intern
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.import_node_with_hints
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.node
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.check.Checker.local
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.declaration.identical.Input.identical_block_loop0
@@ -108,6 +110,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nati
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.native.Verifier.prop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.Engine.congruent_chain
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.string_schema.supported
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.Input.append_node
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.Input.node
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.artifact.arena.read_terms
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.artifact.decls.write_decl
