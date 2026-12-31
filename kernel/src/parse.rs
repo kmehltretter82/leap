@@ -2845,20 +2845,25 @@ impl Input {
         }
         Ok(())
     }
-    /// `f` on this input with its declarations saved: restored when `f` returns `Ok`, kept as `f` left them when it
-    /// returns `Err`. The save is local to this call, out of `f`'s reach, and the input stands failed while `f` runs,
-    /// so that only an unwind out of `f` leaves it failed.
-    pub(crate) fn with_saved_decls<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+    /// Keep a private save while generation runs. Restore it for a completed
+    /// auxiliary block or a package that will be checked again. On a final
+    /// error leave the declarations available to the diagnostic.
+    pub(crate) fn with_saved_decls<T>(
+        &mut self,
+        restore: impl FnOnce(&Result<T>) -> bool,
+        f: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
         let saved = self.env.save_decls();
-        let r = self.guarded(f);
-        match r {
-            Ok(_) => {
-                self.env.restore_decls(saved);
-                self.refresh_context(false);
+        self.guarded(|input| {
+            let result = f(input);
+            if restore(&result) {
+                input.env.restore_decls(saved);
+                input.refresh_context(false);
+            } else {
+                input.env.discard_decls(saved);
             }
-            Err(_) => self.env.discard_decls(saved),
-        }
-        r
+            result
+        })
     }
     /// `f` with the input standing failed until it returns, `Ok` or `Err` alike, when the earlier state is back: an
     /// unwind out of `f` leaves the input failed, a return leaves the decision to the caller.
