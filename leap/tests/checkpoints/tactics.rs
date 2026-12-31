@@ -938,3 +938,9 @@ fn big_numbers_are_offsets() {
 fn big_numbers_are_literals() {
     check_project(&[("CompPoly", include_str!("../fixtures/big_nat_literals.lean"))]);
 }
+
+/// Nested stuck matches with metavariables are reduced once for each level, not twice.
+#[test]
+fn nested_stuck_matches_stay_within_the_heartbeats() {
+    check_project(&[("CompPoly", include_str!("../fixtures/nested_stuck_matches.lean"))]);
+}
