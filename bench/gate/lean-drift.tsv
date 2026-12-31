@@ -54,7 +54,7 @@ v4.37.0	v4.38.0-rc2	view	Lean.ReducibilityHints	6948a8194f67	657e319be325	0171f4
 v4.37.0	v4.38.0-rc2	port	Init/Data/Char/Basic.lean	08b2bfff3151	aa4fe2fc3156	649ceccbe3b1	deprecated alias renames only; scalar value range unchanged in parse/module.rs
 v4.37.0	v4.38.0-rc2	port	Init/Meta/Defs.lean	8f5f5c847c9b	b2aba7451222	72b84229e512	ported decodeByteStrLit in syntax_cmds/mod.rs
 v4.37.0	v4.38.0-rc2	port	Lean/AddDecl.lean	4081f4edd7a2	3307a489da94	5af74d0a4eee	ported trustEvalAsAxioms and nativeComputationRefExt in uses_sorry.rs and env.rs; #1452 duplicate-decl check matches 4.38 AddDecl.lean
-v4.37.0	v4.38.0-rc2	port	Lean/Attributes.lean	fdfef4342e42	841e10491900	a20d4fe231a7	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
+v4.37.0	v4.38.0-rc2	port	Lean/Attributes.lean	fdfef4342e42	841e10491900	f766868de8a0	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
 v4.37.0	v4.38.0-rc2	port	Lean/Compiler/IR/Checker.lean	4f5ea212c5b1	727f788a51e4	aac0fb35313d	4.38 IR.Expr.fap/pap mod field and byteArray lit handled in lcnf_worklists.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Compiler/LCNF/InferBorrow.lean	cca8976f5b33	e370abeec70f	8dbdd3178798	ported exported borrow isPossibleRef check and initParamsIfNotExported in lcnf_worklists.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Compiler/LCNF/ToLCNF.lean	2bdf19994099	88791e9e4791	eb480d28c1b1	ported ByteArray literal and exportBorrowAnnotation delegation in lcnf_to_lcnf.rs
@@ -109,7 +109,7 @@ v4.37.0	v4.38.0-rc2	port	Lean/ResolveName.lean	2409470bf201	a0213969585e	1fe8d43
 v4.37.0	v4.38.0-rc2	port	Lean/Server/FileWorker.lean	a421b9fa51d1	c51cdc3fe133	c8b2463f5731	meta.restrict wired per-module in lean_meta.rs; outputMutex is stock server process exit sync
 v4.37.0	v4.38.0-rc2	port	Lean/Server/Watchdog.lean	a7e4d18bcc8c	60a2b92e0be8	c3073644c699	meta.restrict wired per-module in lean_meta.rs; outputMutex is stock server process exit sync
 v4.37.0	v4.38.0-rc2	cited	Char.ofNat	e7b3a471c8f3	98b676152856	fef4b3973d94	Init/Prelude.lean Char.ofNat bit-validity refactor preserves value
-v4.37.0	v4.38.0-rc2	cited	Lean.CollectAxioms.collect	3660adee707e	ef270b21948b	6b665e5f904c	4.38 CollectAxioms export refactor audited in env.rs
+v4.37.0	v4.38.0-rc2	cited	Lean.CollectAxioms.collect	3660adee707e	ef270b21948b	aabf7c9cf0ba	4.38 CollectAxioms export refactor audited in env.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Compiler.LCNF.Specialize.mkKey	330abcc02fba	1e6c9e812ce6	f693dc7f902a	ported 4.38 Specialize.mkKey and specCacheExt in lcnf_specialize.rs and env/compiler.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Compiler.LCNF.Specialize.specCacheExt	ecc890cf6ce0	31cbc0394bcd	6fb10cfd8447	ported 4.38 Specialize.mkKey and specCacheExt in lcnf_specialize.rs and env/compiler.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Declaration.getNativeComputationAxioms	-	45f11903802b	65a9f73c95bc	ported 4.38 trustEvalAsAxioms and nativeComputationRefExt in uses_sorry.rs and nested_proofs.rs
