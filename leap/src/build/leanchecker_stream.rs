@@ -4316,8 +4316,8 @@ enum NodeKey {
     Constant(kt::Name),
     Instance(kt::Name, kt::Level),
     App(kt::Expr, kt::Expr),
-    Lam(kt::Expr, kt::Expr),
-    Pi(kt::Expr, kt::Expr),
+    Lam(kt::Expr, kt::Expr, kt::Name, u8),
+    Pi(kt::Expr, kt::Expr, kt::Name, u8),
 }
 
 #[derive(Default)]
@@ -4337,8 +4337,8 @@ impl NodeBuilder {
             KNode::Const(n, us) if us.is_empty() => NodeKey::Constant(*n),
             KNode::Const(n, us) if us.len() == 1 => NodeKey::Instance(*n, us[0]),
             KNode::App(f, a) => NodeKey::App(*f, *a),
-            KNode::Lam(t, b) => NodeKey::Lam(*t, *b),
-            KNode::Pi(t, b) => NodeKey::Pi(*t, *b),
+            KNode::Lam(t, b, name, bi) => NodeKey::Lam(*t, *b, *name, *bi),
+            KNode::Pi(t, b, name, bi) => NodeKey::Pi(*t, *b, *name, *bi),
             _ => return input.node(node),
         };
         let index = rustc_hash::FxBuildHasher.hash_one(key) as usize % slots.len();
@@ -6981,9 +6981,9 @@ mod tests {
             KNode::Const(name, kt::universe_args(&[])),
             KNode::Const(name, kt::universe_args(&[0])),
             KNode::App(prop, prop),
-            KNode::Lam(prop, prop),
-            KNode::Pi(prop, prop),
-            KNode::Let(prop, prop, prop),
+            KNode::Lam(prop, prop, name, 0),
+            KNode::Pi(prop, prop, name, 0),
+            KNode::Let(prop, prop, prop, name, false),
         ] {
             let handle = builder.build(&mut input, node.clone());
             assert_eq!(input.get_node(handle), node);

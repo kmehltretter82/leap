@@ -566,7 +566,8 @@ impl<C: Core> Elab<C> {
         };
         for t in ["Int8", "Int16", "Int32", "Int64"] {
             if let Some((n, _)) = self.of_nat_lit_value(inner, t)? {
-                let raw = if neg { -(n as i128) } else { n as i128 };
+                let low = (n % (BigUint::from(1u32) << 64)).to_u64_digits().first().copied().unwrap_or(0);
+                let raw = if neg { low.wrapping_neg() } else { low };
                 let wrapped = match t {
                     "Int8" => (raw as i8) as i64,
                     "Int16" => (raw as i16) as i64,
@@ -1620,8 +1621,9 @@ impl<C: Core> Elab<C> {
                 let pred = self.m.st().nat_lit(k - 1);
                 self.mk_const_app("Nat.succ", &[], &[pred])
             }
-            E::BigNat(k) => {
-                let pred = self.m.mk_nat_big(k.as_ref() - 1u32);
+            E::BigNat(i) => {
+                let k = self.m.st_ref().ex.bignats[i as usize].clone();
+                let pred = self.m.mk_nat_big(k - 1u32);
                 self.mk_const_app("Nat.succ", &[], &[pred])
             }
             _ => e,

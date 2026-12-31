@@ -591,7 +591,7 @@ impl ToKernel {
         self.declare(st, k, prefix)?;
         let declaration = self.mutual_definitions(st, k, block)?;
         let had = self.had(st, k, block);
-        k.declare(declaration).map_err(|e| self.check_error(st, k, e))?;
+        k.declare(declaration).map_err(|e| self.check_error(k, e))?;
         self.confirm_all(st, k, block, had)
     }
 
@@ -808,8 +808,8 @@ fn same_terms(k: &Input, mut pairs: Vec<(kt::Expr, kt::Expr)>) -> bool {
             (Node::Sort(a), Node::Sort(b)) => levels.push((a, b)),
             (Node::Const(a, us), Node::Const(b, vs)) if a == b && us.len() == vs.len() =>
                 levels.extend(us.as_slice().iter().copied().zip(vs.as_slice().iter().copied())),
-            (Node::App(a, b), Node::App(c, d)) | (Node::Lam(a, b), Node::Lam(c, d)) | (Node::Pi(a, b), Node::Pi(c, d)) => pairs.extend([(a, c), (b, d)]),
-            (Node::Let(a, b, c), Node::Let(x, y, z)) => pairs.extend([(a, x), (b, y), (c, z)]),
+            (Node::App(a, b), Node::App(c, d)) | (Node::Lam(a, b, ..), Node::Lam(c, d, ..)) | (Node::Pi(a, b, ..), Node::Pi(c, d, ..)) => pairs.extend([(a, c), (b, d)]),
+            (Node::Let(a, b, c, _, nd1), Node::Let(x, y, z, _, nd2)) if nd1 == nd2 => pairs.extend([(a, x), (b, y), (c, z)]),
             (Node::Proj(n, i, a), Node::Proj(m, j, b)) if (n, i) == (m, j) => pairs.push((a, b)),
             (Node::Nat(a), Node::Nat(b)) if a == b => {}
             (Node::Str(a), Node::Str(b)) if a == b => {}

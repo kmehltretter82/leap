@@ -705,7 +705,7 @@ impl<C: Core> Elab<C> {
         } else if let Some(x) = self.int_value(a)? {
             match self.int_value(b)? {
                 Some(y) if x != y => {
-                    if x.max(0) != y.max(0) {
+                    if x.max(num_bigint::BigInt::ZERO) != y.max(num_bigint::BigInt::ZERO) {
                         Some("Int.ne_of_toNat_beq_eq_false")
                     } else {
                         Some("Int.ne_of_neg_toNat_beq_eq_false")
