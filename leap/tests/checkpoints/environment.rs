@@ -232,6 +232,17 @@ fn a_task_that_ends_in_a_later_definition_leaves_its_helpers() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/task_ends_in_later_definition.lean"))]);
 }
 
+/// Commands that tasks elaborate, suspended while the module's next declarations start: each has its own terms, goals and
+/// messages, and so do the declarations.
+#[test]
+fn commands_in_tasks_go_on_after_later_declarations_start() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/command_in_a_task_across_a_declaration.lean"))]);
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/commands_in_tasks_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/commands_in_tasks_user.lean")),
+    ]);
+}
+
 /// Tasks made by `Command.wrapAsync` can be kept in a global reference, and later commands get their results.
 #[test]
 fn tasks_in_global_references_give_their_results_later() {

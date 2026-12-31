@@ -652,11 +652,11 @@ fn install_prefetched_artifact_timed(
     };
     for (const_idx, name, lparams) in const_entries {
         let form = forms.get(&name).copied().unwrap_or(Exported::AsIs);
-        if meta.env.index_of(name).is_some() {
+        if meta.env.unseen_index_of(name).is_some() {
             meta.ensure_restore_visibility();
         }
         if is_stand_in {
-            let loaded_hit = meta.env.index_of(name).is_some() && {
+            let loaded_hit = meta.env.unseen_index_of(name).is_some() && {
                 meta.ensure_restore_visibility();
                 let loaded = meta.loaded.as_ref().expect("loaded");
                 let visible = meta.visible.as_ref().expect("visible");
@@ -1032,11 +1032,11 @@ fn install_repack_only_artifact(
     };
     for (const_idx, name, lparams) in const_entries {
         let form = forms.get(&name).copied().unwrap_or(Exported::AsIs);
-        if meta.env.index_of(name).is_some() {
+        if meta.env.unseen_index_of(name).is_some() {
             meta.ensure_restore_visibility();
         }
         if is_stand_in {
-            let loaded_hit = meta.env.index_of(name).is_some() && {
+            let loaded_hit = meta.env.unseen_index_of(name).is_some() && {
                 meta.ensure_restore_visibility();
                 let loaded = meta.loaded.as_ref().expect("loaded");
                 let visible = meta.visible.as_ref().expect("visible");
@@ -5765,7 +5765,7 @@ fn find_adopted_const_indices(
         for i in 0..sec.const_count() {
             let (name_id, _) = sec.const_name_and_lparams(i);
             let name = sec.decode_name(name_id, &mut sink, &mut name_memo);
-            if meta.env.index_of(name).is_some() {
+            if meta.env.unseen_index_of(name).is_some() {
                 candidates.push((i as u32, name));
             }
         }
