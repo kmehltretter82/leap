@@ -23,6 +23,13 @@ enum DirectVal {
     Alt(usize),
 }
 
+/// The key in `whnf_memo` of `e`'s reduction at `transparency` under the settings `bits` ([`Meta::whnf_cache_bits`]).
+fn whnf_memo_key(e: Expr, transparency: T, bits: u32) -> u64 {
+    let (flags, config) = (bits >> 30, bits & 0x3FFF_FFFF);
+    debug_assert!((transparency as u64) < 8 && config < 1 << 27);
+    e.0 as u64 | (transparency as u64) << 32 | (config as u64) << 35 | (flags as u64) << 62
+}
+
 impl Meta {
     pub(super) fn whnf_cache_bits(&self) -> u32 {
         self.cfg.whnf_bits() | ((!self.opts.reducible_class_field as u32) << 31) | ((self.at_matcher as u32) << 30)
@@ -1933,7 +1940,6 @@ impl Meta {
         // distinguishes the entire Meta configuration, even flags immaterial to the result.
         let diagnostics = self.opts.diagnostics;
         let bits = self.whnf_cache_bits();
-        let variant = bits != 0 || self.can_unfold_custom.is_some() || diagnostics;
         let use_cache = (self.can_unfold_custom.is_none() || self.at_matcher) && if diagnostics {
             !self.st.ex.has_mvar(e) && !self.st.ex.has_fvar(e)
         } else {
@@ -1944,7 +1950,9 @@ impl Meta {
             let config = crate::core::Core::meta_config_key(self) | ((!self.opts.reducible_class_field as u64) << 63);
             self.caches.diagnostic_whnf.key(&self.st, e, config)
         });
-        let memo_key = e.0 as u64 | (self.transparency as u64) << 32;
+        // A term with metavariables is reduced once in each state of them: a match can be reduced in two ways, one after
+        // the other, and stuck discriminants nest. A custom unfolding predicate can answer differently each time it is asked.
+        let memo_key = (!diagnostics && self.can_unfold_custom.is_none()).then(|| whnf_memo_key(e, self.transparency, bits));
         if use_cache {
             crate::units::unit(crate::units::Path::Whnf);
             let cached = match diagnostic {
@@ -1955,7 +1963,7 @@ impl Meta {
                 return Ok(r);
             }
         }
-        if !variant && let Some(r) = self.read_memo(self.whnf_memo.get(memo_key)) {
+        if let Some(key) = memo_key && let Some(r) = self.read_memo(self.whnf_memo.get(key)) {
             // A syntactically metavariable-free term reaches this memo through a let value. Its callers must
             // retain that dependency rather than putting their result in the permanent cache.
             self.whnf_let_mvar |= use_cache;
@@ -1981,8 +1989,8 @@ impl Meta {
             } else {
                 self.caches.whnf.insert((e, self.transparency, bits), r);
             }
-        } else if !variant {
-            self.whnf_memo.put(memo_key, self.memo_result(r));
+        } else if let Some(key) = memo_key {
+            self.whnf_memo.put(key, self.memo_result(r));
         }
         Ok(r)
     }
