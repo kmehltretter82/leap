@@ -864,8 +864,30 @@ fn check_block_with_store(
     reject_block_nested_names(input, &inds, &ctors)?;
     let recnames = reserved_recursor_names(input, &names);
     check_recursor_names(input, &recnames, &names, &ctors)?;
-    let (generated, recursive, reflexive, nested, result, index_levels) =
-        generate_nested(input, config, checks, &inds, &ctors, &recnames, &recursors)?;
+    // Generation checks the entire mutual package, including nested
+    // auxiliaries. Keep its writes tentative until all comparisons finish.
+    let mut search = config.scoped();
+    let base = input.t.checkpoint();
+    let names_at_entry = input.env.names().len();
+    let attempt = input.with_saved_decls(
+        |result| matches!(result, Ok(None)),
+        |input| match generate_nested(input, search, checks, &inds, &ctors, &recnames, &recursors) {
+            Err(error) if search.replay(&error) => Ok(None),
+            result => result.map(Some),
+        },
+    )?;
+    let (generated, recursive, reflexive, nested, result, index_levels) = match attempt {
+        Some(generated) => generated,
+        None => {
+            drop(std::mem::take(checks));
+            input.env.rewind_package_names(names_at_entry);
+            input.t.rewind(base);
+            input.refresh_context(false);
+            crate::limits::Budget::from(crate::limits::Limits::declaring()).check_cancel()?;
+            *checks = input.take_package_store();
+            generate_nested(input, search, checks, &inds, &ctors, &recnames, &recursors)?
+        }
+    };
     match recursors {
         BlockRecords::Export(recs) => {
             if inds.iter().any(|i| i.recursive != recursive || i.reflexive != reflexive) {
@@ -3868,7 +3890,9 @@ fn generate_nested(
     // The declarations are saved while the auxiliary block is generated and restored once its recursors are; on an
     // error they stay as generation left them, as the error reports.
     let (recursive, reflexive, result, index_levels, restored) =
-        input.with_saved_decls(|input| generate_auxiliary(input, config, checks, &nested, inds, ctors, &auxrecnames, &recmap))?;
+        input.with_saved_decls(Result::is_ok, |input| {
+            generate_auxiliary(input, config, checks, &nested, inds, ctors, &auxrecnames, &recmap)
+        })?;
     nested.check_zero_rank(input, result)?;
     // Check the original constructors, including their nested parameters,
     // with only the group's formers declared, so they cannot mention the
