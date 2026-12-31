@@ -1,4 +1,6 @@
-import Lean
+module
+public import Lean
+import all Lean.ResolveName
 
 open Lean Elab Command
 
@@ -8,7 +10,7 @@ namespace Leap.PrivateNames
 
 private def thing : Nat := 7
 
-def resolves (env : Environment) (n expected : Name) : CommandElabM Unit := do
+meta def resolves (env : Environment) (n expected : Name) : CommandElabM Unit := do
   let found := ResolveName.resolveGlobalName env {} .anonymous [] n
   unless found == [(expected, [])] do throwError "{n} resolves to {repr found}"
 
@@ -29,7 +31,8 @@ run_cmd
 -- A predicate for reserved names that Lean code adds.
 run_cmd
   let env ← getEnv
-  let special := reservedNamePredicatesExt.setState (log := .unlogged) env #[fun _ n => n == mkPrivateNameCore env.mainModule `zzReserved]
+  let special := reservedNamePredsExt.setState (log := .unlogged) env
+    #[{ isCandidate := (· == "zzReserved"), isReserved := fun _ n => n == mkPrivateNameCore env.mainModule `zzReserved }]
   resolves special `zzReserved (mkPrivateName env `zzReserved)
 
 -- A constant that is still being made.
