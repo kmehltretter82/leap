@@ -14999,6 +14999,7 @@ fn install_pending_ir<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId, pending: Pending
     let had_old = rt.host.exts.artifacts.pending_module_ir.remove_own(&id).is_some()
         | rt.host.exts.artifacts.module_ir_entries.remove_own(&id).is_some()
         | rt.host.exts.artifacts.pending_module_ir_unknown.remove(&id);
+    if had_old { rt.host.exts.retire_code_regions(id); }
     if had_old {
         rt.host.exts.artifacts.resolved_ir_unknown.remove(&id);
         rt.host.exts.artifacts.ir_owners.remove_module(id);
