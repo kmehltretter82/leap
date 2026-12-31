@@ -36,7 +36,10 @@ mathlib=$(git -C "$shared/ml-check" rev-parse HEAD)
 rm -rf "$out"
 mkdir -p "$out" "$HOME/scratch"
 work=$(mktemp -d "$HOME/scratch/memory-milestone.XXXXXX")
-trap 'rm -rf -- "$work"' EXIT
+# The systemd scope the measured build runs in. It ends with the run, before the run's home goes: a build of leap's leaves processes in it
+# that go on there (`leap cache complete`, `leap cache ready`).
+scope=$(basename "$work").scope
+trap 'XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user stop "$scope" 2> /dev/null || true; rm -rf -- "$work"' EXIT
 
 # Mathlib's checkout at the pin: the workspace (root), or the project's package (user), whose other packages are Mathlib's
 # own at their pinned revisions (fetched from the shared checkouts), with the native inputs the build cannot fetch.
@@ -244,7 +247,7 @@ python3 -B "$here/bench/startup-lists.py" snapshot "$work/home/.cache/leap/start
 # The build's window (bench/window.py: wall time, counters over the build's processes, CPU time, disk reads).
 TIMED=$timed XDG_RUNTIME_DIR=/run/user/$(id -u) PEAK=$out/peak PSS=$out/pss.json SAMPLER=$here/bench/cgroup-anon-peak.py \
   PEAKPY=$here/bench/memory-census/peak.py LOG=$out/build.out DIR=$project BUILD_CPUS=$cpus BENCH_CPUS=$cpus \
-  python3 -B "$here/bench/window.py" --cpus "$cpus" "$out/window.json" /usr/bin/systemd-run --user --scope --slice="$(python3 -B "$here/bench/caller_slice.py")" -q --collect -p MemoryAccounting=yes bash -c '
+  python3 -B "$here/bench/window.py" --cpus "$cpus" "$out/window.json" /usr/bin/systemd-run --user --scope --unit="$scope" --slice="$(python3 -B "$here/bench/caller_slice.py")" -q --collect -p MemoryAccounting=yes bash -c '
     python3 -B "$SAMPLER" "/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)/memory.stat" "$PEAK" & sampler=$!
     (cd "$DIR" && exec taskset -c "$BUILD_CPUS" "$@") > "$LOG" 2>&1 & build=$!
     (if [ -n "$TIMED" ]; then exec echo "{\"peakPss\": null}"; elif sudo -n true 2>/dev/null; then exec sudo -n python3 -B "$PEAKPY" "$build"; else exec python3 -B "$PEAKPY" "$build"; fi) > "$PSS" & pss=$!
