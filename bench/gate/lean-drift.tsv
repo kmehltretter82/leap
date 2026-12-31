@@ -70,7 +70,7 @@ v4.37.0	v4.36.0	view	Lean.Elab.Command.Context	b5aa60a8b38c	832dc2f8c6b8	2161718
 v4.37.0	v4.36.0	view	Lean.Elab.Term.Context	28a521340e55	a65da484ebfa	75f9e7440a7e	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	view	Lean.Elab.Term.SavedContext	96846aaff7b2	0b9be05749e1	4e1cf7bfb41f	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	view	Lean.Elab.Term.State	1bd9bed7d76d	b4cfa72cc78c	d11ea1e1dbe8	lean-4.36's own code, which this merge leaves as it was
-v4.37.0	v4.36.0	view	Lean.Expr	09bf1ecbcad5	6a894ca6a0dd	676b0b98d460	4.36's layout and computed data; the hash is ported for 4.36
+v4.37.0	v4.36.0	view	Lean.Expr	09bf1ecbcad5	6a894ca6a0dd	02319ee96c8f	4.36's layout and computed data; the hash is ported for 4.36
 v4.37.0	v4.36.0	view	Lean.Kernel.Environment	38400a360110	1dc2885bb93e	d339c6b1f31c	4.36's fields, with const2ModIdx
 v4.37.0	v4.36.0	view	Lean.Meta.Config	116c6c0f0c6f	b220272c8936	22affa8df050	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	view	Lean.Meta.DiscrTree.Trie	4528c7771ffd	17c6ef18ccf9	cc0df619806a	lean-4.36's own code, which this merge leaves as it was
