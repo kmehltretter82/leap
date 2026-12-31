@@ -54,7 +54,7 @@ v4.37.0	v4.38.0-rc2	view	Lean.ReducibilityHints	6948a8194f67	657e319be325	0171f4
 v4.37.0	v4.38.0-rc2	port	Init/Data/Char/Basic.lean	08b2bfff3151	aa4fe2fc3156	649ceccbe3b1	deprecated alias renames only; scalar value range unchanged in parse/module.rs
 v4.37.0	v4.38.0-rc2	port	Init/Meta/Defs.lean	8f5f5c847c9b	b2aba7451222	72b84229e512	ported decodeByteStrLit in syntax_cmds/mod.rs
 v4.37.0	v4.38.0-rc2	port	Lean/AddDecl.lean	4081f4edd7a2	3307a489da94	5af74d0a4eee	ported trustEvalAsAxioms and nativeComputationRefExt in uses_sorry.rs and env.rs; #1452 duplicate-decl check matches 4.38 AddDecl.lean
-v4.37.0	v4.38.0-rc2	port	Lean/Attributes.lean	fdfef4342e42	841e10491900	abd7d0c3bbb1	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
+v4.37.0	v4.38.0-rc2	port	Lean/Attributes.lean	fdfef4342e42	841e10491900	dc85294af796	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
 v4.37.0	v4.38.0-rc2	port	Lean/Compiler/IR/Checker.lean	4f5ea212c5b1	727f788a51e4	aac0fb35313d	4.38 IR.Expr.fap/pap mod field and byteArray lit handled in lcnf_worklists.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Compiler/LCNF/InferBorrow.lean	cca8976f5b33	e370abeec70f	8dbdd3178798	ported exported borrow isPossibleRef check and initParamsIfNotExported in lcnf_worklists.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Compiler/LCNF/ToLCNF.lean	2bdf19994099	88791e9e4791	eb480d28c1b1	ported ByteArray literal and exportBorrowAnnotation delegation in lcnf_to_lcnf.rs
@@ -63,7 +63,7 @@ v4.37.0	v4.38.0-rc2	port	Lean/Elab/App.lean	9c91c61acad2	abca3b7f6c11	64bbc66364
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/Attributes.lean	f5bbc0ed19bf	2329337d4220	be938ad8dc16	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/BuiltinDo/Forward.lean	008c4315ac11	3ad401609fda	7114aa1d315d	ported checkMutVarsForShadowing on do<- binders in do_elab/control.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/BuiltinTerm.lean	-	c1eec7b68d3c	f04d43025df0	ported elabByteStrLit in notation.rs
-v4.37.0	v4.38.0-rc2	port	Lean/Elab/DeclModifiers.lean	84e5d22ebf80	356ac13c2f4c	3370b1f160ec	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
+v4.37.0	v4.38.0-rc2	port	Lean/Elab/DeclModifiers.lean	84e5d22ebf80	356ac13c2f4c	0d6232cd7764	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/Declaration.lean	cffeca7f3d24	ffd4f14c7f66	090e1e937f9b	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/Deriving/Basic.lean	88f8b6ca4904	09377464f50c	03530c89329f	defaultHandler runs in Lean; deriving.rs calls enable_realizations for native handlers
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/Import.lean	731f453bdba7	b319301857ad	2a2b4f737222	import header syntax unchanged; verified against 4.38
@@ -113,7 +113,7 @@ v4.37.0	v4.38.0-rc2	cited	Lean.CollectAxioms.collect	3660adee707e	ef270b21948b	a
 v4.37.0	v4.38.0-rc2	cited	Lean.Compiler.LCNF.Specialize.mkKey	330abcc02fba	1e6c9e812ce6	f693dc7f902a	ported 4.38 Specialize.mkKey and specCacheExt in lcnf_specialize.rs and env/compiler.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Compiler.LCNF.Specialize.specCacheExt	ecc890cf6ce0	31cbc0394bcd	6fb10cfd8447	ported 4.38 Specialize.mkKey and specCacheExt in lcnf_specialize.rs and env/compiler.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Declaration.getNativeComputationAxioms	-	45f11903802b	65a9f73c95bc	ported 4.38 trustEvalAsAxioms and nativeComputationRefExt in uses_sorry.rs and nested_proofs.rs
-v4.37.0	v4.38.0-rc2	cited	Lean.Elab.Attribute.marksDeprecated	-	bd525a400162	5ac4a00dd619	ported 4.38 Attribute.marksDeprecated via forwardedAttrs in command.rs, decl.rs, diagnostics.rs
+v4.37.0	v4.38.0-rc2	cited	Lean.Elab.Attribute.marksDeprecated	-	bd525a400162	a1e631cf2a28	ported 4.38 Attribute.marksDeprecated via forwardedAttrs in command.rs, decl.rs, diagnostics.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Elab.Command.Structure.mkCoercionToCopiedParent	4264384968c9	d296454b86f6	36fc04b732b4	ported 4.38 Sort-poly structure parent level-mvar diagnostics in inductive.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Elab.ComputedFields.isScalarField	81ca3d7680f0	a726331a4143	b30964e832d6	ported 4.38 ComputedFields validation, ctorHasRelevantField, InductFlags, and nospecialize
 v4.37.0	v4.38.0-rc2	cited	Lean.Elab.ComputedFields.mkImplType	6f7d50b8bd09	5094296dddbc	7412637feeda	ported 4.38 ComputedFields validation, ctorHasRelevantField, InductFlags, and nospecialize
@@ -244,7 +244,7 @@ v4.37.0	v4.38.0-rc2	cited	Lean.Tactic.FunInd.isFunInductName	a6ba7e399a58	9e75a0
 v4.37.0	v4.38.0-rc2	cited	Lean.Tactic.FunInd.mkLambdaFVarsMasked	282393c39850	168775946baa	346f1c13508b	ported 4.38 FunInd rewrite in fun_ind.rs and eqn_proofs.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.addDeclCore	4081f4edd7a2	a38f954a7605	262ef0cc9430	ported 4.38 trustEvalAsAxioms and nativeComputationRefExt in uses_sorry.rs and nested_proofs.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.finalizeImport	7045456d0e47	8e64546551d6	571b15c9896e	4.38 Environment/IR/Kernel.Exception updates ported in env.rs, modules.rs, kernel_exception.rs
-v4.37.0	v4.38.0-rc2	cited	Lean.importModulesCore	4866cd82a556	22336efe8e41	337e705d25b0	4.38 Environment/IR/Kernel.Exception updates ported in env.rs, modules.rs, kernel_exception.rs
+v4.37.0	v4.38.0-rc2	cited	Lean.importModulesCore	4866cd82a556	22336efe8e41	2c5140cc16f0	4.38 Environment/IR/Kernel.Exception updates ported in env.rs, modules.rs, kernel_exception.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.isTracingEnabledFor	df26c1d8f7e0	6a05aab0ee4e	2f34fc219026	exportBorrowAnnotation ABI change only
 v4.37.0	v4.38.0-rc2	cited	Lean.mkCtorIdx	ab42f32e2150	a820924ade84	f3e5b909e5b9	mkCtorIdxApp helper added in CtorIdx.lean; mkCtorIdx unchanged
 v4.37.0	v4.38.0-rc2	cited	Lean.mkHasNotBit	30f4ecac9b03	64326a257ffc	d46fabe561a4	ported 4.38 Lean.HasNotBit and sparseCasesOnKey visibility in meta_cases.rs and tactic_basic.rs
@@ -260,7 +260,7 @@ v4.37.0	v4.38.0-rc2	option	trustEvalAsAxioms	-	9a8eff34fd11	8ff7bbcfc186	ported 
 v4.37.0	v4.38.0-rc2	override	Lean.Meta.findSparseCasesOn?	-	456824176499	ee2f558181a7	ported 4.38 findSparseCasesOn? override using native sparse casesOn cache in env.rs
 v4.37.0	v4.38.0-rc2	override	Lean.Meta.findSparseCasesOn?._redArg	-	456824176499	95285b509afa	ported 4.38 findSparseCasesOn?._redArg override using native sparse casesOn cache in env.rs
 v4.37.0	v4.38.0-rc2	override	Lean.Meta.mkSparseCasesOn	cdbd091f91fa	22042a8453df	c6a01b61e4bc	ported 4.38 sparseCasesOnKey visibility and Lean.HasNotBit in meta_cases.rs and env.rs
-v4.37.0	v4.38.0-rc2	port	Init/System/IO.lean	27b38de7e8e5	712de5614532	01b74bbbaacb	ported 4.38 IO.Process.exit gracePeriodMs, Runtime.releaseFreeMemory, and libuv child reaper in io.rs and leap-sys/process.rs
+v4.37.0	v4.38.0-rc2	port	Init/System/IO.lean	27b38de7e8e5	712de5614532	b87728e29f8a	ported 4.38 IO.Process.exit gracePeriodMs, Runtime.releaseFreeMemory, and libuv child reaper in io.rs and leap-sys/process.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Elab.Do.ControlInfoCache	-	4b520219823e	7e001b65b782	ported 4.38 ControlInfoCache memoization in do_elab/control.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Elab.processHeaderCore	731f453bdba7	b319301857ad	8a007b6a226a	4.38 loadCodegenIR flag for postponed .ir.sig files does not apply to leap .oleap artifacts
 v4.37.0	v4.38.0-rc2	override	_private.Lean.Util.CollectAxioms.0.Lean.CollectAxioms.resolveImported	-	292a4ae3359a	d3804e16ed9b	ported 4.38 CollectAxioms.resolveImported override in env.rs for imported axiom collection
@@ -282,3 +282,4 @@ v4.37.0	v4.38.0-rc2	port	Lean/PrettyPrinter/Formatter.lean	4b3d1c15cc5a	2a760c42
 v4.37.0	v4.38.0-rc2	port	Lean/Replay.lean	82cf21ae265c	3fe11413a142	caeb76dd8dad	ported 4.38 String/ByteArray/UInt8.ofNat pre-replay order, InductFlags, no-GMP olean v5, and ByteArray literals in leanchecker.rs, leanchecker_stream.rs, and olean_safe.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Setup.lean	c05a3bbd93a7	a8fc499598ce	4876e9247d14	4.38 only removes Idbg.idbgClientLoop; Import, ModuleHeader, Plugin, and ModuleSetup JSON schemas unchanged
 v4.37.0	v4.38.0-rc2	port	Std/Internal/Sat/CNF/Dimacs.lean	-	0a41c46de517	b8d00a34f64c	renamed from Std/Sat/CNF/Dimacs.lean in Lean 4.38; dimacs serialization unchanged in lrat.rs
+v4.37.0	v4.38.0-rc2	override	_private.Lean.ResolveName.0.Lean.ResolveName.resolvePrivateName	278cc6d8fcb9	751876fd7247	c45b74cf96a5	ported 4.38 mayBeReserved parameter in resolve_private_name (env.rs)
