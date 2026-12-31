@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end verification of `leap build` incremental caching and `module` early cutoff:
 # - Proof-body / comment / private-helper edits keeping `pub_hash` unchanged hit cache for downstream `module` files.
-# - Soundness: `import all`, `sorry` (public axioms), `@[expose]` def edits, non-`module` files, legacy consumers,
+# - Soundness: `import all`, `sorry` (`#print axioms`), `@[expose]` def edits, non-`module` files, legacy consumers,
 #   and transitive `meta` IR rebuild downstream importers from source.
 # - Caller environment isolation without leaking env into cache files, plus low-limit parity.
 set -eu
@@ -112,6 +112,12 @@ write("Proj/AllUser.lean", """module
 import all Proj.Hub
 
 theorem all_uses_unexposed : exposedVal = 10 := rfl
+""")
+
+write("Proj/AxiomUser.lean", """module
+public import Proj.Hub
+
+#print axioms mainThm
 """)
 
 write("Proj/Plain.lean", "theorem plainThm : 1 + 1 = 2 := rfl\n")
@@ -264,7 +270,7 @@ for i in range(1, 11):
     row = r2b[f"Proj.Mod{i}"]
     assert row.get("cached") is True, f"Proj.Mod{i} should hit interface cache: {row}"
 
-# 5. Soundness: introducing sorry changes exportedAxiomsExt -> invalidates downstream modules
+# 5. Soundness: introducing sorry keeps pub_hash unchanged, so plain importers stay cached while `#print axioms` rebuilds.
 write("Proj/Hub.lean", """module
 
 public def exposedVal : Nat := 10
@@ -278,9 +284,12 @@ public theorem mainThm (n : Nat) : n + 0 = n := by sorry
 public theorem secondThm : 2 + 2 = 4 := by rfl
 """)
 r_sorry = build("sorry invalidation")
-assert r_sorry["Proj.Hub"]["selfDigests"][0] != hub_pub
+assert r_sorry["Proj.Hub"]["selfDigests"][0] == hub_pub
 for i in range(1, 11):
-    assert not r_sorry[f"Proj.Mod{i}"].get("cached"), f"Proj.Mod{i} must rebuild after sorry"
+    assert r_sorry[f"Proj.Mod{i}"].get("cached") is True, f"Proj.Mod{i} should hit interface cache: {r_sorry[f'Proj.Mod{i}']}"
+assert not r_sorry["Proj.AxiomUser"].get("cached"), "module calling #print axioms must rebuild after sorry"
+msg_ax = messages_of("Proj.AxiomUser")
+assert "sorryAx" in msg_ax, f"expected sorryAx in AxiomUser messages: {msg_ax!r}"
 
 # 6. Soundness: changing @[expose] def invalidates and fails downstream modules
 write("Proj/Hub.lean", """module
