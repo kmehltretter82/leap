@@ -310,7 +310,7 @@ fn elaborators_of_the_end_of_the_file_run() {
 }
 
 /// Helper for multi-module `module`-system `#print axioms` checkpoint tests built via `leap --no-olean build`.
-fn build_print_axioms_project(name: &str, files: &[(&str, &str)], targets: &[&str]) -> (bool, String) {
+fn build_print_axioms_project(name: &'static str, files: &[(&str, &str)], targets: &[&str]) -> (bool, String) {
     use std::fs;
     let fixture = Project::temporary(name);
     let root = &fixture.0;
