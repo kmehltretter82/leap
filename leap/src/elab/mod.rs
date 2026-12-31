@@ -671,6 +671,11 @@ pub struct Elab<C: Core> {
     /// Whether commands come from a file being built (`new_file`), rather than a corpus preamble's replay, whose
     /// effects are already in the snapshot.
     pub in_file: bool,
+    /// Whether this elaborator belongs to a temporary scope (`isolated_scope` or `run_in_command_scope`)
+    /// that exits without an enclosing command's kernel-refusal sweep.
+    pub(in crate::elab) isolated_realization: bool,
+    /// Prefix of `effects.consts` already kernel-checked and refusal-flushed in this isolated scope.
+    pub(in crate::elab) isolated_flushed_consts: usize,
     /// The short name of the declaration being elaborated (Lean's `shortDeclName`), for recursive calls.
     pub decl_short: Name,
     /// Lean's `auxDeclToFullName`: the locals standing for definitions being defined, with their full names.
@@ -1179,6 +1184,8 @@ impl<C: Core> Elab<C> {
             closed_opening: None,
             new_entries: Default::default(),
             in_file: false,
+            isolated_realization: false,
+            isolated_flushed_consts: 0,
             decl_short: Name::ANON,
             aux_rec_decls: Default::default(),
             suppress_tactic_hygiene: false,
@@ -1645,6 +1652,16 @@ impl<C: Core> Elab<C> {
     fn undo_aux_raw(&mut self, mut r: decl::AuxRestore) { self.exchange_aux_raw(&mut r); }
 
     fn undo_aux(&mut self, mut r: decl::AuxRestore) { self.exchange_aux(&mut r); }
+
+    /// Unwind auxiliary matcher/reducibility registrations recorded from `from` onwards.
+    pub(in crate::elab) fn undo_aux_registrations_since(&mut self, from: usize) {
+        while self.aux_restore.len() > from {
+            let entry = self.aux_restore.pop().expect("aux_restore length checked");
+            if entry.suspended.is_none() {
+                self.undo_aux(entry.restore);
+            }
+        }
+    }
 
     pub fn reset(&mut self) {
         let large_scratch = self.in_file && (self.m.st_ref().ex.local_len() >= 1 << 18 || self.m.has_large_scratch());
@@ -3739,6 +3756,7 @@ enum RealizationRecord {
 pub(in crate::elab) struct RealizationStart {
     consts: usize,
     aux_decls: usize,
+    m_aux: usize,
     records: usize,
     pending: usize,
     aux_registrations: usize,
@@ -3768,8 +3786,8 @@ fn take_named<T>(list: &mut Vec<T>, n: Name, name: impl Fn(&T) -> Name) -> Vec<T
 impl<C: Core> Elab<C> {
     /// The start of a realization, for `memoize_realization`.
     pub(in crate::elab) fn realization_start(&self) -> RealizationStart {
-        RealizationStart { consts: self.effects.consts.len(), aux_decls: self.aux_decls.len(), records: self.effects.entries.len(),
-            pending: self.new_entries.len(), aux_registrations: self.aux_restore.len(),
+        RealizationStart { consts: self.effects.consts.len(), aux_decls: self.aux_decls.len(), m_aux: self.m.aux_len(),
+            records: self.effects.entries.len(), pending: self.new_entries.len(), aux_registrations: self.aux_restore.len(),
             replayed: self.replayed.len() }
     }
 

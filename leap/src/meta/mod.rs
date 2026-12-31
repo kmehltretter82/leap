@@ -2043,6 +2043,13 @@ pub struct Meta {
     /// The constants the current module added that the kernel has not declared yet (it checks them at the module's
     /// end, or before the module's next inductive block).
     pub kernel_pending: crate::shared::Shared<Vec<Name>>,
+    /// Unsubmitted declarations from an enclosing elaborator whose exact installation is visible in this
+    /// isolated scope, staged onto `kernel_pending` lazily before any kernel submission or query. Kept outside
+    /// `Checkpoint::pending` so `Meta::restore` never resurrects submitted names or loses unsubmitted ones.
+    pub(crate) isolated_outer_pending: Vec<Name>,
+    /// Subset of `isolated_outer_pending` actually submitted and cleared from `kernel_pending` in this scope,
+    /// propagated back to the enclosing scope on exit.
+    pub(crate) isolated_submitted_outer: Vec<Name>,
     /// Sections queued to the zygote's current base kernel worker since its image was loaded (in replay order),
     /// with whether each came from the user cache store. Keep only the module index alongside the section:
     /// the artifact table supplies its name, direct import hashes and visible partial axioms on replay.
@@ -2359,6 +2366,8 @@ impl Meta {
             refusal_source: None,
             root_kernels: Default::default(),
             kernel_pending: Default::default(),
+            isolated_outer_pending: Vec::new(),
+            isolated_submitted_outer: Vec::new(),
             kernel_replayed: Vec::new(),
             kernel_lane_extra: Vec::new(),
             kernel_deferred: std::collections::VecDeque::new(),
@@ -2880,7 +2889,46 @@ impl Meta {
         }
     }
 
+    /// Prepend any unsubmitted declarations inherited from an enclosing scope onto `kernel_pending`
+    /// before talking to the kernel. Does not clear `isolated_outer_pending` until a kernel submission
+    /// actually clears `kernel_pending` (`clear_kernel_pending`), so a failed submit or `Meta::restore`
+    /// never drops an unsubmitted outer declaration.
+    #[inline(always)]
+    pub(crate) fn stage_isolated_outer_pending(&mut self) {
+        if !self.isolated_outer_pending.is_empty() {
+            self.stage_isolated_outer_pending_cold();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn stage_isolated_outer_pending_cold(&mut self) {
+        let mut next = Vec::with_capacity(self.isolated_outer_pending.len() + self.kernel_pending.len());
+        for &n in &self.isolated_outer_pending {
+            if !next.contains(&n) {
+                next.push(n);
+            }
+        }
+        for &n in self.kernel_pending.iter() {
+            if !next.contains(&n) {
+                next.push(n);
+            }
+        }
+        *self.kernel_pending = next;
+    }
+
+    /// Clear `kernel_pending` after a successful kernel submission and record any staged
+    /// `isolated_outer_pending` entries as submitted so the enclosing scope can drop them on exit.
+    #[inline(always)]
+    pub(crate) fn clear_kernel_pending(&mut self) {
+        self.kernel_pending.clear();
+        if !self.isolated_outer_pending.is_empty() {
+            self.isolated_submitted_outer.append(&mut self.isolated_outer_pending);
+        }
+    }
+
     pub(crate) fn select_kernel_branch(&mut self) {
+        self.stage_isolated_outer_pending();
         if let Some(kernel) = &mut self.kernel {
             kernel.select_branch(&self.st, &self.env, self.branch_viewing.then_some(&self.branch_view));
         }
