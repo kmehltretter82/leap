@@ -671,9 +671,10 @@ impl<C: Core> Elab<C> {
     }
 
     /// The universe of the sort a motive `∀ xs, Sort u` returns.
-    /// Peel exactly `arity` leading `Pi` binders from `mt` and return the resulting `Sort` level,
-    /// matching Lean's `mkEqNDRec` (1 binder) and `mkEqRec` (2 binders). Rejects `let`-bound motives
-    /// whose inferred type is a `Sort` directly rather than a function into `Sort`.
+    /// Peel `arity` leading `Pi` binders from `mt` and reduce the resulting codomain via `whnf` to a `Sort`
+    /// (unlike stock's `mkEqNDRec`, which matches `Expr.sort` syntactically without reducing the result sort,
+    /// lean4#17207). Rejects `let`-bound motives whose inferred type is a `Sort` directly rather than a function
+    /// into `Sort`.
     fn motive_level(&mut self, mt: Expr, arity: usize) -> R<crate::level::Level> {
         let saved = self.m.lctx();
         let r = (|| {
