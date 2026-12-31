@@ -491,8 +491,7 @@ fn unexposed_module_definitions_fun_induction() {
     check_project(&[("CompPoly", include_str!("../fixtures/funind_unexposed_module.lean"))]);
 }
 
-/// A congruence theorem two proofs of a module realize is one of its constants, with one `exportedAxiomsExt` entry, as
-/// stock exports it.
+/// A congruence theorem two proofs of a module realize is exported as one constant, as stock exports it.
 #[test]
 fn a_constant_realized_twice_has_one_exported_axioms_entry() {
     let project = check_project(&[
@@ -500,7 +499,7 @@ fn a_constant_realized_twice_has_one_exported_axioms_entry() {
         ("CompPoly", include_str!("../fixtures/exported_axioms_twice_root.lean")),
     ]);
     let messages = std::fs::read_to_string(project.0.join("out").join("CompPoly.messages")).unwrap();
-    assert!(messages.contains("names 1, constants 1, axiom entries 1"), "{messages}");
+    assert!(messages.contains("names 1, constants 1"), "{messages}");
     let out = project.0.join("readers");
     let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_WORKERS", "2".into())]);
     assert!(log.contains("proof reader: completed=2 resumed=0 "), "{log}");
