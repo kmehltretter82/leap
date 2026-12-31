@@ -26,7 +26,8 @@ impl<C: Core> Elab<C> {
     pub fn mk_private_name(&mut self, n: Name) -> Name {
         let n = self.private_to_user(n);
         let p = self.m.k().private_prefix;
-        let p = self.m.st().names.append(p, self.module);
+        let main = self.main_module();
+        let p = self.m.st().names.append(p, main);
         let p = self.m.st().names.num(p, 0);
         self.m.st().names.append(p, n)
     }

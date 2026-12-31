@@ -352,7 +352,7 @@ impl<C: Core> Elab<C> {
         let w = self.winnow(ty, &mut cache)?;
         let body = st.base(self.m.st_ref(), w);
         let name = format!("{pre}{body}");
-        let project = self.m.st_ref().names.root(self.module);
+        let project = self.m.st_ref().names.root(self.main_module());
         let project_local = st.consts.iter().any(|&c| self.m.module_of(c).is_none_or(|m| self.m.st_ref().names.root(m) == project));
         let name = if project_local {
             name
