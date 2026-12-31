@@ -46,7 +46,7 @@ pub(super) struct Artifacts {
     order: std::cell::RefCell<Option<(Vec<usize>, Vec<usize>)>>,
     /// Lazily memoized transitive import closures indexed by `rank[j]`, avoiding repeated `O(N log N)` DFS+sort.
     closure_bits: std::cell::RefCell<Vec<Option<Box<[u64]>>>>,
-    /// Lazily computed `(rank, module)` in the order of the modules' names.
+    /// Lazily computed ([`Artifacts::names_order`]).
     by_name: std::cell::OnceCell<(Vec<usize>, Vec<usize>)>,
     /// Lazily computed ([`Artifacts::direct_outside_toolchain`]).
     outside: std::cell::OnceCell<Vec<Box<[usize]>>>,
@@ -378,7 +378,7 @@ impl Artifacts {
         self.present[k].unwrap_or_else(|| panic!("{} has no artifact", self.names[k])).0
     }
 
-    pub(super) fn ensure_order(&self) {
+    fn ensure_order(&self) {
         let mut order = self.order.borrow_mut();
         if order.is_some() {
             return;
@@ -389,6 +389,25 @@ impl Artifacts {
             by_rank[r] = k;
         }
         *order = Some((rank, by_rank));
+    }
+
+    /// Compute what depends on the names and imports of all modules alone, for a process that forks one for each module: each of these
+    /// takes time in proportion to all modules, and every module that is stored needs it.
+    pub(super) fn prepare_for_forks(&self) {
+        for k in 0..self.names.len() { self.ensure_closure_bits(k); }
+        self.names_order();
+        self.outside_toolchain();
+    }
+
+    /// `(rank, module)` in the order of the modules' names.
+    fn names_order(&self) -> &(Vec<usize>, Vec<usize>) {
+        self.by_name.get_or_init(|| {
+            let mut module: Vec<usize> = (0..self.names.len()).collect();
+            module.sort_unstable_by_key(|&j| &self.names[j]);
+            let mut rank = vec![0; module.len()];
+            for (r, &j) in module.iter().enumerate() { rank[j] = r; }
+            (rank, module)
+        })
     }
 
     /// Ensure `closure_bits[k]` (and every transitive import's bitset) is populated in topological order.
@@ -479,13 +498,15 @@ impl Artifacts {
     pub(super) fn present(&self, k: usize) -> Option<(Hash, bool)> { if k < self.deps { Some(self.dep_artifacts[k]) } else { self.present[k] } }
 
     /// The direct imports of module `k` outside the toolchain, each once, in the order of [`Imports::direct`].
-    pub(super) fn direct_outside_toolchain(&self, k: usize) -> &[usize] {
-        &self.outside.get_or_init(|| {
+    pub(super) fn direct_outside_toolchain(&self, k: usize) -> &[usize] { &self.outside_toolchain()[k] }
+
+    fn outside_toolchain(&self) -> &[Box<[usize]>] {
+        self.outside.get_or_init(|| {
             let mut last = vec![usize::MAX; self.names.len()];
             self.direct.iter().enumerate().map(|(k, direct)| {
                 direct.iter().map(|&(j, _)| j).filter(|&j| j >= self.toolchain && std::mem::replace(&mut last[j], k) != k).collect()
             }).collect()
-        })[k]
+        })
     }
 
     /// What module `k`'s artifact is over: its import closure outside the toolchain's set, the dependencies' and the
@@ -498,13 +519,7 @@ impl Artifacts {
     /// What module `k`'s artifact is over when each module `j` of its closure outside the toolchain has the artifact `artifact(j)` (its
     /// hash, and whether it is a stand-in's): the first module of the closure, in the build's order, without one when there is one.
     pub(super) fn imports_over(&self, k: usize, artifact: impl Fn(usize) -> Option<(Hash, bool)>) -> Result<Imports, usize> {
-        let (rank, module) = self.by_name.get_or_init(|| {
-            let mut module: Vec<usize> = (0..self.names.len()).collect();
-            module.sort_unstable_by_key(|&j| &self.names[j]);
-            let mut rank = vec![0; module.len()];
-            for (r, &j) in module.iter().enumerate() { rank[j] = r; }
-            (rank, module)
-        });
+        let (rank, module) = self.names_order();
         let mut closure = vec![0u64; self.names.len().div_ceil(64)];
         for j in self.closure(k) {
             if j < self.toolchain { continue; }
