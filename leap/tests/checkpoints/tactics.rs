@@ -962,6 +962,13 @@ fn tactics_report_the_recursion_limit() {
     }
 }
 
+/// `open … in` before a tactic that Lean code has the elaborator run: the linter of `open` runs as a command, and the
+/// tactics around it keep their metavariables.
+#[test]
+fn open_in_a_nested_tactic_keeps_the_metavariables_around_it() {
+    check_project(&[("CompPoly", include_str!("../fixtures/open_in_nested_tactic.lean"))]);
+}
+
 /// Nested stuck matches with metavariables are reduced once for each level, not twice.
 #[test]
 fn nested_stuck_matches_stay_within_the_heartbeats() {
