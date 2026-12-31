@@ -8124,7 +8124,7 @@ mod tests {
         let to_tree = st.pi(Name::ANON, crate::expr::BI::Default, tree, tree);
         let constant = |name, ty, kind| Const { name, lparams: vec![], ty, kind, unsafe_: false };
         let block = [
-            constant(t, ty, Kind::Induct { nparams: 0, nindices: 0, all: vec![t], ctors: vec![leaf, node], is_rec: true, flags: crate::env::InductFlags::default(), nnested: 0 }),
+            constant(t, ty, Kind::Induct { nparams: 0, nindices: 0, all: vec![t], ctors: vec![leaf, node], is_rec: true, flags: crate::env::InductFlags { has_large_elim: true, ..Default::default() }, nnested: 0 }),
             constant(leaf, tree, Kind::Ctor { induct: t, cidx: 0, nparams: 0, nfields: 0 }),
             constant(node, to_tree, Kind::Ctor { induct: t, cidx: 1, nparams: 0, nfields: 1 }),
         ];

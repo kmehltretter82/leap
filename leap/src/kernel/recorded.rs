@@ -949,7 +949,7 @@ mod tests {
         let tree = st.cnst(t, &[]);
         let to_tree = st.pi(Name::ANON, BI::Default, tree, tree);
         let block = [
-            constant(t, ty, K::Induct { nparams: 0, nindices: 0, all: vec![t], ctors: vec![leaf, node], is_rec: true, flags: crate::env::InductFlags::default(), nnested: 0 }),
+            constant(t, ty, K::Induct { nparams: 0, nindices: 0, all: vec![t], ctors: vec![leaf, node], is_rec: true, flags: crate::env::InductFlags { has_large_elim: true, ..Default::default() }, nnested: 0 }),
             constant(leaf, tree, K::Ctor { induct: t, cidx: 0, nparams: 0, nfields: 0 }),
             constant(node, to_tree, K::Ctor { induct: t, cidx: 1, nparams: 0, nfields: 1 }),
         ];
@@ -962,7 +962,7 @@ mod tests {
             let filled = st.pi(Name::ANON, BI::Default, zeroth, of_first);
             let [mk_ty, none_ty] = [filled, of_zeroth].map(|body| st.pi(Name::ANON, BI::Default, ty, body));
             [
-                constant(boxed, family_ty, K::Induct { nparams: 1, nindices: 0, all: vec![boxed], ctors: vec![mk, none], is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 }),
+                constant(boxed, family_ty, K::Induct { nparams: 1, nindices: 0, all: vec![boxed], ctors: vec![mk, none], is_rec: false, flags: crate::env::InductFlags { has_large_elim: true, ..Default::default() }, nnested: 0 }),
                 constant(mk, mk_ty, K::Ctor { induct: boxed, cidx: 0, nparams: 1, nfields: 1 }),
                 constant(none, none_ty, K::Ctor { induct: boxed, cidx: 1, nparams: 1, nfields: 0 }),
             ]
@@ -1140,7 +1140,7 @@ mod tests {
             let e = match st.ex.get(e) {
                 E::App(a, b) => { let (a, b) = (dress(st, x, kv, a), dress(st, x, kv, b)); st.app(a, b) }
                 E::Lam(_, _, a, b) => { let (a, b) = (dress(st, x, kv, a), dress(st, x, kv, b)); st.lam(x, BI::Inst, a, b) }
-                E::Let(_, a, b, c, _) => { let (a, b, c) = (dress(st, x, kv, a), dress(st, x, kv, b), dress(st, x, kv, c)); st.mk(E::Let(x, a, b, c, true)) }
+                E::Let(_, a, b, c, nd) => { let (a, b, c) = (dress(st, x, kv, a), dress(st, x, kv, b), dress(st, x, kv, c)); st.mk(E::Let(x, a, b, c, nd)) }
                 E::Proj(n, i, a) => { let a = dress(st, x, kv, a); st.mk(E::Proj(n, i, a)) }
                 _ => e,
             };
@@ -1324,7 +1324,7 @@ mod tests {
         let forest = st.app(forest, tree_ty);
         let node_ty = st.pi(Name::ANON, BI::Default, forest, tree_ty);
         let nested = [
-            Const { unsafe_: false, ..one(tree, ty, K::Induct { nparams: 0, nindices: 0, all: vec![tree], ctors: vec![node], is_rec: true, flags: crate::env::InductFlags::default(), nnested: 1 }) },
+            Const { unsafe_: false, ..one(tree, ty, K::Induct { nparams: 0, nindices: 0, all: vec![tree], ctors: vec![node], is_rec: true, flags: crate::env::InductFlags { has_large_elim: true, ..Default::default() }, nnested: 1 }) },
             Const { unsafe_: false, ..one(node, node_ty, K::Ctor { induct: tree, cidx: 0, nparams: 0, nfields: 1 }) },
         ];
         let nested = importer.inductive(&mut st, &nested).unwrap();
@@ -1638,7 +1638,7 @@ mod tests {
             let filled = arrow(&mut st, bound, whole);
             let filled = arrow(&mut st, tagged, filled);
             [
-                constant(carrier, arrow(&mut st, ty, ty), K::Induct { nparams: 1, nindices: 0, all: vec![carrier], ctors: vec![mk], is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 }),
+                constant(carrier, arrow(&mut st, ty, ty), K::Induct { nparams: 1, nindices: 0, all: vec![carrier], ctors: vec![mk], is_rec: false, flags: crate::env::InductFlags { has_large_elim: true, ..Default::default() }, nnested: 0 }),
                 constant(mk, arrow(&mut st, ty, filled), K::Ctor { induct: carrier, cidx: 0, nparams: 1, nfields: 2 }),
             ]
         };
@@ -1646,7 +1646,7 @@ mod tests {
             let (of_carrier, of_tree) = (st.cnst(carrier, &[]), st.cnst(tree, &[]));
             let inner = st.app(of_carrier, of_tree);
             [
-                constant(tree, ty, K::Induct { nparams: 0, nindices: 0, all: vec![tree], ctors: vec![node], is_rec: true, flags: crate::env::InductFlags::default(), nnested: 1 }),
+                constant(tree, ty, K::Induct { nparams: 0, nindices: 0, all: vec![tree], ctors: vec![node], is_rec: true, flags: crate::env::InductFlags { has_large_elim: true, ..Default::default() }, nnested: 1 }),
                 constant(node, arrow(&mut st, inner, of_tree), K::Ctor { induct: tree, cidx: 0, nparams: 0, nfields: 1 }),
             ]
         };
