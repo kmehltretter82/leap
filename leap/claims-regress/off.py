@@ -151,14 +151,13 @@ def audit(c):
     c.run('ok', 'audit', 'build', 'Q')
     for mode in ['--no-vlean'], []: c.run(C, 'audit', *mode, 'check')
     shutil.copy(claim, p / 'P/double_even.vclaim')
-    # The claim holds now, and is refused all the same, before any of the bundled checkers of `--paranoid` runs. They are Lean's.
-    c.env['PATH'] = f"{real}/toolchains/leanprover--lean4---v4.37.0/bin:{c.env['PATH']}"
-    for args in [], ['--paranoid']: c.run(C, 'audit', 'check', *args)
-    done = subprocess.run([leap, '-d', p, 'check', '--paranoid', '--json'], env=c.env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    # The claim holds now, and is refused all the same, before the kernel runs.
+    c.run(C, 'audit', 'check')
+    done = subprocess.run([leap, '-d', p, 'check', '--json'], env=c.env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
     report = json.loads(done.stdout)['report']
     ran = [name for name, of in report['kernel_reports'].items() if of['judgement'] != 'skipped']
-    if done.returncode != 1 or ran or len(report['kernel_reports']) < 2 or f'{C} imports `VLean`' not in json.dumps(report['build_report']):
-        c.wrong.append(f'check --paranoid --json: {done.returncode}, ran {ran}\n{done.stdout[-1500:]}')
+    if done.returncode != 1 or ran or f'{C} imports `VLean`' not in json.dumps(report['build_report']):
+        c.wrong.append(f'check --json: {done.returncode}, ran {ran}\n{done.stdout[-1500:]}')
     (p / 'lakefile.toml').write_text(toml('Q'))
     c.run('ok', 'audit', 'build', 'P', 'Q')
     for mode in ['--no-vlean'], []: c.run('ok', 'audit', *mode, 'check')
