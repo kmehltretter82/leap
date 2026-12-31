@@ -10,6 +10,7 @@ CACHE = KERNEL / "target" / "fixtures"
 
 
 def generate(root: Path):
+    import inductive
     import small
     import verification
 
@@ -27,6 +28,7 @@ def generate(root: Path):
                          ("Probe", "probeRepeatedHead"), ("Tail", "tailEq")):
         source = KERNEL / "tests" / "slices" / (module + ".lean")
         (slices / (name + ".ndjson")).write_bytes(export(source, [name]))
+    inductive.generate(tests)
     gate = KERNEL / "tests" / "lean-deviations" / "Gate.lean"
     (tests / "opaque-theorem-major.ndjson").write_bytes(export(gate, ["Issue.gateT"]))
     nat_alias = KERNEL / "tests" / "lean-deviations" / "NatAlias.lean"
