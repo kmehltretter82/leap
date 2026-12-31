@@ -178,7 +178,7 @@ pub(super) fn fingerprints(listing: &ConstSection<'_>, levels: &[u128], places: 
             E::App(a, b) => compound(14, &[of(a), of(b)]),
             E::Lam(_, _, a, b) => compound(15, &[of(a), of(b)]),
             E::Pi(_, _, a, b) => compound(16, &[of(a), of(b)]),
-            E::Let(_, a, b, c, _) => compound(17, &[of(a), of(b), of(c)]),
+            E::Let(_, a, b, c, nd) => compound(if nd { 22 } else { 17 }, &[of(a), of(b), of(c)]),
             E::Proj(name, ProjIndex::Small(field), a) => {
                 let ((structure, doubt), (a, other)) = (named(name), of(a));
                 (absorb_wide(absorb(absorb_wide(tagged(18), structure), field.into()), a), doubt.max(other))
@@ -186,6 +186,7 @@ pub(super) fn fingerprints(listing: &ConstSection<'_>, levels: &[u128], places: 
             E::Nat(n) => (absorb_number(tagged(19), &n.to_le_bytes()), Doubt::Sure),
             E::BigNat(n) => (absorb_number(tagged(19), listing.bignat(n)), Doubt::Sure),
             E::Str(s) => (absorb_bytes(tagged(20), listing.str_lit(s)), Doubt::Sure),
+            E::ByteArray(b) => (absorb_bytes(tagged(21), listing.byte_array_lit(b)), Doubt::Sure),
             E::MData(_, a) => of(a),
             E::Proj(_, ProjIndex::Big(_), _) | E::FVar(_) | E::MVar(_) => NOTHING,
         }

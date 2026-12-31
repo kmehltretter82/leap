@@ -186,11 +186,12 @@ enum Term<'a> {
     App(u32, u32),
     Lam(u32, u32),
     Pi(u32, u32),
-    Let(u32, u32, u32),
+    Let(u32, u32, u32, bool),
     Proj(Row, u32, u32),
     /// Its digits, from the lowest.
     Nat(&'a [u8]),
     Str(&'a [u8]),
+    ByteArray(&'a [u8]),
 }
 
 struct Declared {
@@ -282,8 +283,8 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// The term after `before` others, in a section of `universes` levels.
-    fn term(&mut self, before: usize, universes: usize, arguments: &mut Vec<u32>, declaration: impl Fn(Row) -> Result<Row, String>) -> Result<Term<'a>, String> {
+    /// The term after `before` others, in a section of `names` names and `universes` levels.
+    fn term(&mut self, before: usize, names: usize, universes: usize, arguments: &mut Vec<u32>, declaration: impl Fn(Row) -> Result<Row, String>) -> Result<Term<'a>, String> {
         Ok(match self.byte()? {
             0 => Term::Bound(self.u32()?),
             1 => Term::Sort(self.own(universes)?),
@@ -294,15 +295,31 @@ impl<'a> Reader<'a> {
                 Term::Const(constant, start..arguments.len())
             }
             3 => Term::App(self.own(before)?, self.own(before)?),
-            4 => Term::Lam(self.own(before)?, self.own(before)?),
-            5 => Term::Pi(self.own(before)?, self.own(before)?),
-            6 => Term::Let(self.own(before)?, self.own(before)?, self.own(before)?),
+            4 => {
+                let (a, b) = (self.own(before)?, self.own(before)?);
+                self.own(names)?;
+                self.byte()?;
+                Term::Lam(a, b)
+            }
+            5 => {
+                let (a, b) = (self.own(before)?, self.own(before)?);
+                self.own(names)?;
+                self.byte()?;
+                Term::Pi(a, b)
+            }
+            6 => {
+                let (a, b, c) = (self.own(before)?, self.own(before)?, self.own(before)?);
+                self.own(names)?;
+                let nd = self.flag()?;
+                Term::Let(a, b, c, nd)
+            }
             7 => Term::Proj(declaration(self.row()?)?, self.u32()?, self.own(before)?),
             8 => {
                 let digits = self.u32()? as usize;
                 Term::Nat(self.bytes(digits.checked_mul(4).ok_or(CUT)?)?)
             }
             9 => Term::Str(self.blob()?),
+            10 => Term::ByteArray(self.blob()?),
             _ => return Err(LAYOUT.into()),
         })
     }
@@ -311,7 +328,7 @@ impl<'a> Reader<'a> {
 /// The kernel section `bytes`.
 fn read<'a>(bytes: &'a [u8], names: &mut Names<'a>) -> Result<KernelSection<'a>, String> {
     let mut r = Reader(bytes);
-    if r.bytes(19)? != b"leap-kernel-section" || r.u32()? != 2 { return Err(LAYOUT.into()); }
+    if r.bytes(19)? != b"leap-kernel-section" || r.u32()? != 5 { return Err(LAYOUT.into()); }
     r.bytes(32 + 1)?;
     let module = std::str::from_utf8(r.blob()?).map_err(|_| LAYOUT)?;
     let mut referenced = Vec::new();
@@ -348,7 +365,7 @@ fn read<'a>(bytes: &'a [u8], names: &mut Names<'a>) -> Result<KernelSection<'a>,
         _ => Ok(row),
     };
     let (mut terms, mut arguments) = (Vec::new(), Vec::new());
-    for i in 0..r.u32()? as usize { terms.push(r.term(i, universes.len(), &mut arguments, present)?); }
+    for i in 0..r.u32()? as usize { terms.push(r.term(i, len, universes.len(), &mut arguments, present)?); }
     let declaration = |row: Row| row.own().and_then(|i| declared.get(i as usize)).map(|&(name, _)| name).ok_or_else(|| LAYOUT.to_owned());
     let mut position = FxHashMap::default();
     let mut out = Vec::with_capacity(declared.len());
@@ -432,7 +449,7 @@ fn read<'a>(bytes: &'a [u8], names: &mut Names<'a>) -> Result<KernelSection<'a>,
             (3, kind @ Kind::Inductive { .. }) => {
                 r.bytes(8)?;
                 for _constructors_then_all in 0..2 { for row in r.rows()? { declaration(row)?; } }
-                r.bytes(7)?;
+                r.bytes(11)?;
                 kind
             }
             (4, kind @ Kind::Constructor { .. }) => {

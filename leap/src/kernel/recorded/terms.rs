@@ -132,9 +132,9 @@ impl<'a, 's, F: Fn(u32) -> (u32, Part<'a>)> Walk<'a, 's, F> {
                     self.todo.extend([(b.0, *d), (a.0, *c)]);
                     true
                 }
-                (E::Let(_, a, b, c, _), Term::Let(x, y, z)) => {
+                (E::Let(_, a, b, c, nd1), Term::Let(x, y, z, nd2)) => {
                     self.todo.extend([(c.0, *z), (b.0, *y), (a.0, *x)]);
-                    true
+                    nd1 == *nd2
                 }
                 (E::Proj(name, ProjIndex::Small(i), a), Term::Proj(row, j, b)) => {
                     self.todo.push((a.0, *b));
@@ -143,6 +143,7 @@ impl<'a, 's, F: Fn(u32) -> (u32, Part<'a>)> Walk<'a, 's, F> {
                 (E::Nat(n), Term::Nat(digits)) => same_number(&n.to_le_bytes(), digits),
                 (E::BigNat(n), Term::Nat(digits)) => same_number(self.listing.bignat(n), digits),
                 (E::Str(s), Term::Str(bytes)) => self.listing.str_lit(s) == *bytes,
+                (E::ByteArray(b), Term::ByteArray(bytes)) => self.listing.byte_array_lit(b) == *bytes,
                 _ => false,
             };
             if !same { return Ok(false); }
@@ -232,7 +233,7 @@ pub(super) fn different_terms(st: &Store, a: &Const, b: &Const) -> Option<&'stat
             if a == b || !seen.insert((a, b)) { continue; }
             match (st.ex.get(a), st.ex.get(b)) {
                 (E::App(a, b), E::App(c, d)) | (E::Lam(_, _, a, b), E::Lam(_, _, c, d)) | (E::Pi(_, _, a, b), E::Pi(_, _, c, d)) => todo.extend([(a, c), (b, d)]),
-                (E::Let(_, a, b, c, _), E::Let(_, x, y, z, _)) => todo.extend([(a, x), (b, y), (c, z)]),
+                (E::Let(_, a, b, c, nd1), E::Let(_, x, y, z, nd2)) if nd1 == nd2 => todo.extend([(a, x), (b, y), (c, z)]),
                 (E::Proj(n, i, a), E::Proj(m, j, b)) if n == m && st.ex.proj_index_eq(i, j) => todo.push((a, b)),
                 // Equal ones can be two, one of them decoded for good.
                 (a, b) if st.same_leaf(a, b) => {}
