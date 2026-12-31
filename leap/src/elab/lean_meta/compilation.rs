@@ -186,7 +186,7 @@ impl Input {
         e.command_pos = self.position;
         e.command_scope = self.scope;
         e.messages = self.messages.read(&values)?;
-        e.m.opts = self.opts;
+        e.m.set_opts(self.opts);
         let mut layer = Meta::<Native>::enter(e).ok_or("no command runtime")?;
         let rt = &mut layer.rt;
         let position = Obj::<Nat>::small(self.position as usize);
@@ -360,7 +360,7 @@ pub(super) fn run<C: Core>(
     rt.host.sync.clear();
     let before = env::State::of(spec.borrow().env());
     *pending = Some(Pending {
-        before, base: rt.host.exts.base.clone(), cells, inputs, result, spec, action, verify: lane.verify,
+        before, base: rt.host.exts.states.base.clone(), cells, inputs, result, spec, action, verify: lane.verify,
     });
     Ok(Some(Vec::new()))
 }
