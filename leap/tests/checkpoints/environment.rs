@@ -425,6 +425,65 @@ fn print_axioms_accepts_adopted_realized_definition() {
     check_project(&[base, real1, real2, top]);
 }
 
+/// A `module` file running `#print axioms` on a `public import`'s theorem depends on the import's private proof body
+/// even though the import's public interface hash does not change; adding `sorry` to the import's proof must rebuild
+/// the downstream module instead of hitting interface cache with a stale axiom list.
+#[test]
+fn print_axioms_rebuilds_when_import_proof_gains_sorry() {
+    use std::fs;
+    let fixture = Project::temporary("print_axioms_rebuilds_on_sorry");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let shared_cache = root.join("shared-cache");
+    let ws = root.join("ws");
+    fs::create_dir_all(ws.join("Proj")).unwrap();
+    fs::write(ws.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(
+        ws.join("lakefile.toml"),
+        "name = \"proj\"\ndefaultTargets = [\"Proj\"]\n[[lean_lib]]\nname = \"Proj\"\nglobs = [\"Proj.+\"]\n",
+    )
+    .unwrap();
+    fs::write(ws.join("Proj/A.lean"), "module\npublic theorem foo : True := trivial\n").unwrap();
+    fs::write(
+        ws.join("Proj/B.lean"),
+        "module\npublic import Proj.A\n/-- info: 'foo' does not depend on any axioms -/\n#guard_msgs in\n#print axioms foo\n",
+    )
+    .unwrap();
+    let build = || {
+        let out = run_fixture_command(
+            Command::new(&leap)
+                .current_dir(&ws)
+                .args(["--no-olean", "build", "Proj.B"])
+                .env("HOME", &leap_home)
+                .env("ELAN_HOME", &elan)
+                .env("LAKE_NO_CACHE", "1")
+                .env("LEAP_BUILD_CACHE", &shared_cache)
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_BUILD_LANES", "2")
+                .env("LEAP_NO_INSTR", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH"),
+        );
+        (
+            out.status.success(),
+            format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+        )
+    };
+    let (ok, text) = build();
+    assert!(ok, "initial build:\n{text}");
+
+    fs::write(ws.join("Proj/A.lean"), "module\npublic theorem foo : True := sorry\n").unwrap();
+    let (ok, text) = build();
+    assert!(
+        !ok && text.contains("sorryAx"),
+        "editing A's proof to sorry must rebuild B and report sorryAx:\n{text}"
+    );
+
+    fs::write(ws.join("Proj/A.lean"), "module\npublic theorem foo : True := trivial\n").unwrap();
+    let (ok, text) = build();
+    assert!(ok, "reverting A's proof must succeed again:\n{text}");
+}
+
 /// A module that imports a dependency's module by `Lean.importModules`, without an import of its own, is built again
 /// when that module changes, in its workspace and in another checkout with the same cache; and it is cached otherwise.
 /// One that catches the error of such an import is built again when the dependency has the module.

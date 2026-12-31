@@ -20367,6 +20367,10 @@ lean_rt::prim! {
             }
             imports.push(super::syntax::native_name_ref(&mut rt.host, module));
         }
+        if !imports.is_empty() {
+            let outside = rt.elab().m.imported_outside(&imports);
+            rt.host.dynamic_imports.get_or_insert_default().outside.extend(outside);
+        }
         let mut requested = Vec::with_capacity(n);
         for i in 0..n {
             requested.push(super::syntax::native_name_ref(&mut rt.host, consts.array_get(i)));
@@ -20379,6 +20383,7 @@ lean_rt::prim! {
         let missing: Vec<Name> = requested.iter().copied().filter(|c| !seen.contains_key(c)).collect();
         if !missing.is_empty() {
             if let Err(err) = rt.elab().m.resolve_imported_axioms(&imports, &missing, &mut seen) {
+                rt.host.dynamic_imports.get_or_insert_default().refused = true;
                 let msg = match err {
                     crate::core::ResolveAxiomsError::Import(crate::core::ImportRootError::Unknown(m)) => {
                         let m = rt.elab().m.st_ref().names.module_text(m);
