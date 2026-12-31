@@ -2511,9 +2511,8 @@ impl<'a> Zygote<'a> {
     /// Verify fork invariants, freeze import layers, and release clean startup/image pages
     /// before forking lanes.
     pub(super) fn finish_before_fork(&mut self) {
-        // Every lane writing a manifest needs the same topological order. Compute it once in the
-        // parent so the lanes inherit it instead of sorting the entire workspace in each process.
-        self.cx.artifacts.ensure_order();
+        self.cx.artifacts.prepare_for_forks();
+        crate::elab::lean_meta::load_region_headers();
         crate::elab::lean_meta::assert_initializers_pending(&mut self.cx.e);
         // Resolving primitives reads their names from the IR images. Do it before the
         // snapshot and release so those pages need not be inherited by every lane.

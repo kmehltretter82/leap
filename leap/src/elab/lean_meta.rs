@@ -2158,6 +2158,9 @@ fn with_region_headers<R>(f: impl FnOnce(&mut RegionHeaderCache) -> R) -> R {
     })
 }
 
+/// Read the known region headers now, for a process that forks others: each that maps a module's cold parts looks them up there.
+pub(crate) fn load_region_headers() { with_region_headers(|_| ()); }
+
 fn cached_region_header(hash: &[u8; 32]) -> Option<CachedSectionMeta> {
     with_region_headers(|cache| cache.entries.get(hash).copied())
 }
