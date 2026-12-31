@@ -960,6 +960,7 @@ fn tactics_report_the_recursion_limit() {
         let messages = std::fs::read_to_string(out.join(format!("{module}.messages"))).unwrap_or_else(|e| panic!("{e}: {stderr}"));
         assert_eq!(messages, expected, "{module}");
     }
+}
 
 /// `open … in` before a tactic that Lean code has the elaborator run: the linter of `open` runs as a command, and the
 /// tactics around it keep their metavariables.
