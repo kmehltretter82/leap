@@ -360,15 +360,15 @@ fn print_axioms_resolves_private_module_dependencies() {
             (
                 "Proj/Priv.lean",
                 "module\n\
-                 axiom privModAx : True\n\
+                 public axiom privModAx : True\n\
                  public theorem privHelper : True := privModAx\n",
             ),
             (
                 "Proj/Mid.lean",
                 "module\n\
                  import Proj.Priv\n\
-                 axiom defBodyAx : Nat\n\
-                 public def nonExposedDef : Nat := defBodyAx\n\
+                 public axiom defBodyAx : Nat\n\
+                 public noncomputable def nonExposedDef : Nat := defBodyAx\n\
                  public theorem viaNonExposed : nonExposedDef = nonExposedDef := rfl\n\
                  public theorem viaPrivHelper : True := privHelper\n\
                  public theorem viaSorry : True := sorry\n",
@@ -453,16 +453,14 @@ fn print_axioms_accepts_adopted_realized_definition() {
                 "Proj/Real1.lean",
                 "module\n\
                  public import Proj.Base\n\
-                 private theorem t1 (t : Tag) : tagVal t < 2 := by\n\
-                   unfold tagVal; split <;> decide\n",
+                 private theorem t1 (t : Tag) : tagVal t < 2 := by unfold tagVal; split <;> decide\n",
             ),
             (
                 "Proj/Real2.lean",
                 "module\n\
                  public import Proj.Base\n\
                  import Proj.Real1\n\
-                 public theorem t2 (t : Tag) : tagVal t < 2 := by\n\
-                   unfold tagVal; split <;> decide\n",
+                 public theorem t2 (t : Tag) : tagVal t < 2 := by unfold tagVal; split <;> decide\n",
             ),
             (
                 "Proj/Top.lean",
