@@ -126,9 +126,6 @@ struct Fiber {
     suspended_at: Option<u64>,
     /// Since when it can run again.
     ready_since: Option<std::time::Instant>,
-    /// Running synchronous dependents of a promise resolved by the event loop, holding the child reap epoch
-    /// captured when the outermost callback dispatch began.
-    event_callback: Option<u64>,
     /// The event-loop notice of this fiber's background work, if it waits for one.
     io_request: Option<std::rc::Rc<std::cell::Cell<bool>>>,
     /// What it runs first, taking the runtime.
@@ -334,7 +331,7 @@ impl Tasks {
 fn current<H: Host>(rt: &mut Rt<H>) -> usize {
     let s = &mut rt.tasks.sched;
     if s.fibers.is_empty() {
-        s.fibers.push(Some(Fiber { stack: None, sp: std::ptr::null_mut(), ctx: Context::new(crate::interp::Stack::none()), blocked: false, queued: false, suspended_at: None, ready_since: None, event_callback: None, io_request: None, start: None, task: None }));
+        s.fibers.push(Some(Fiber { stack: None, sp: std::ptr::null_mut(), ctx: Context::new(crate::interp::Stack::none()), blocked: false, queued: false, suspended_at: None, ready_since: None, io_request: None, start: None, task: None }));
     }
     s.current
 }
@@ -448,7 +445,7 @@ fn spawn<H: Host>(rt: &mut Rt<H>, task: Obj, host: HostState, run: impl FnOnce(&
     let s = &mut rt.tasks.sched;
     let mut ctx = Context::new(interp);
     ctx.host = host;
-    let fiber = Fiber { stack: Some(stack), sp, ctx, blocked: false, queued: false, suspended_at: None, ready_since: None, event_callback: None, io_request: None, start: Some(start), task: Some(task) };
+    let fiber = Fiber { stack: Some(stack), sp, ctx, blocked: false, queued: false, suspended_at: None, ready_since: None, io_request: None, start: Some(start), task: Some(task) };
     let id = match s.fibers.iter().position(|f| f.is_none()) {
         Some(i) => {
             s.fibers[i] = Some(fiber);

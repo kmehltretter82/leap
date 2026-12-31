@@ -893,11 +893,10 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
     let template = environment_template(fresh.ref_handle());
     let mut root_view = View::for_context(&rt.host.exts, None);
     let (visible, project, missing) = view_modules(rt, view);
-    let order: Vec<(ModuleId, bool)> = order.iter().map(|(m, private)| (rt.host.exts.intern_module(m), *private)).collect();
-    let project = super::project_imports(project, &order, &rt.host.exts.artifacts.module_names.names);
     root_view.states.visible = Some(visible.into());
     root_view.states.project = project.into();
     root_view.states.module_error = missing;
+    let order: Vec<(ModuleId, bool)> = order.iter().map(|(m, private)| (rt.host.exts.intern_module(m), *private)).collect();
     root_view.states.main_module = order.last().map(|&(m, _)| m);
     root_view.states.order = order.into();
     root_view.states.base.clear();

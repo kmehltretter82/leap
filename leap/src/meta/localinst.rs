@@ -421,7 +421,7 @@ impl Meta {
     }
 
     fn push_local_instance_entry(&mut self, instance: &LocalInstance) {
-        let Some(class) = instance.class else { return };
+        let class = instance.class.unwrap_or(Name::ANON);
         if self.env.unseen_index_of(instance.name).is_none() { return; }
         let keys: Vec<_> = instance.keys.iter().map(|key| {
             super::discr::parse_key(&mut self.st.names, &mut self.info.big_lits, key)
