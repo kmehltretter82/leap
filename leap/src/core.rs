@@ -930,6 +930,7 @@ pub trait Core: 'static {
 }
 
 /// Why [`Core::import_root`] refused a program's imports.
+#[derive(Debug)]
 pub enum ImportRootError {
     /// A module not among the build's.
     Unknown(Name),
@@ -943,6 +944,7 @@ pub enum ImportRootError {
 }
 
 /// Why [`Core::resolve_imported_axioms`] failed.
+#[derive(Debug)]
 pub enum ResolveAxiomsError {
     /// The private import closure could not be opened or contained conflicting declarations.
     Import(ImportRootError),
