@@ -1,2 +1,2 @@
 - **veil builds** ([#1859](https://github.com/zksecurity/leap/issues/1859)). A program that a project's build runs with `lean` uses the project's version of Lean, as with Lake, also when it belongs to a dependency with another `lean-toolchain`. leap refused it as an unsupported version.
-- A project with a `lakefile.lean` builds after its `lean-toolchain` changes between patch releases of one Lean version, and a lakefile that reads its Lean's version is evaluated again then.
+- A `lakefile.lean` that reads the version of its Lean is evaluated again when the `lean-toolchain` changes between patch releases, 4.37.0 and 4.37.1 for example.
