@@ -808,6 +808,17 @@ impl<'e> ToMonoCtx<'e> {
         }
     }
 
+    /// Lean 4.34's mono phase represents inductive `Decidable` by `Bool`, erasing the proof fields.
+    fn decidable_ctor(name: Ref<'_, Name>) -> Option<Obj<Name>> {
+        if is_name_2(name, "Decidable", "isTrue") {
+            Some(mk_name_2("Bool", "true"))
+        } else if is_name_2(name, "Decidable", "isFalse") {
+            Some(mk_name_2("Bool", "false"))
+        } else {
+            None
+        }
+    }
+
     fn let_value_to_mono<C: Core>(
         &mut self,
         rt: &mut Rt<H<C>>,
@@ -818,6 +829,14 @@ impl<'e> ToMonoCtx<'e> {
             LcnfLetValueView::Const(c) => {
                 let decl_name = c.decl_name();
                 let args = c.args();
+                if let Some(ctor) = Self::decidable_ctor(decl_name) {
+                    return Ok(Obj::<LcnfLetValue>::const_(
+                        ctor, Obj::list_of(std::iter::empty()), Obj::array_of(std::iter::empty()),
+                    ));
+                }
+                if is_name_2(decl_name, "Decidable", "decide") {
+                    return Ok(Self::arg_to_let_value(args.get(1).ok_or(MonoErr::Bail)?));
+                }
                 if is_name_2(decl_name, "Quot", "mk") {
                     let Some(a2) = args.get(2) else {
                         return Err(MonoErr::Bail);
@@ -1036,6 +1055,30 @@ impl<'e> ToMonoCtx<'e> {
         self.overlay.add_let_fresh(decl.clone());
         let nk = self.code_to_mono(rt, a.code())?;
         Ok(Obj::<LcnfCode>::let_(decl, nk))
+    }
+
+    /// `decToMono` keeps the discriminant and translates each branch to the corresponding Boolean case.
+    fn cases_decidable_to_mono<C: Core>(
+        &mut self,
+        rt: &mut Rt<H<C>>,
+        c: Ref<'_, LcnfCases>,
+    ) -> MonoR<Obj<LcnfCode>> {
+        let result_ty = self.to_mono_type(rt, c.result_type())?;
+        let mut alts: SmallVec<[Obj<LcnfAlt>; 2]> = SmallVec::new();
+        for alt in c.alts().iter() {
+            alts.push(match alt.view() {
+                LcnfAltView::Default(d) => Obj::<LcnfAlt>::default(self.code_to_mono(rt, d.code())?),
+                LcnfAltView::Alt(a) => {
+                    let ctor = Self::decidable_ctor(a.ctor_name()).ok_or(MonoErr::Bail)?;
+                    self.erase_params(a.params());
+                    Obj::<LcnfAlt>::alt(ctor, Obj::array_of(std::iter::empty()), self.code_to_mono(rt, a.code())?)
+                }
+                LcnfAltView::CtorAlt(_) => return Err(MonoErr::Bail),
+            });
+        }
+        Ok(Obj::<LcnfCode>::cases(Obj::<LcnfCases>::new(
+            mk_name_1("Bool"), result_ty, c.discr().to_owned(), Obj::array_of(alts.into_iter()),
+        )))
     }
 
     fn cases_nat_to_mono<C: Core>(
@@ -1430,6 +1473,7 @@ impl<'e> ToMonoCtx<'e> {
                 if let NameView::Str(s) = tn.view() {
                     if matches!(s.pre().view(), NameView::Anonymous) {
                         match s.str().bytes() {
+                            b"Decidable" => return self.cases_decidable_to_mono(rt, cases),
                             b"Nat" => return self.cases_nat_to_mono(rt, cases),
                             b"Int" => return self.cases_int_to_mono(rt, cases),
                             b"UInt8" => {

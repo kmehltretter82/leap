@@ -66,6 +66,8 @@ pub(super) fn is_runtime_builtin_native<C: Core>(m: &C, name: Name) -> bool {
 pub(super) struct LcnfTypeNames {
     lc_erased: Name,
     lc_any: Name,
+    decidable: Name,
+    bool_expr: Expr,
     subtype: Name,
     void_nonempty: Name,
     pub(super) erased_expr: Expr,
@@ -78,13 +80,16 @@ impl LcnfTypeNames {
         let st = m.st();
         let lc_erased = st.names.of("lcErased");
         let lc_any = st.names.of("lcAny");
+        let decidable = st.names.of("Decidable");
+        let bool_name = st.names.of("Bool");
+        let bool_expr = st.cnst(bool_name, &[]);
         let lc_void = st.names.of("lcVoid");
         let subtype = st.names.of("Subtype");
         let void_nonempty = st.names.of("Void.nonemptyType");
         let erased_expr = st.cnst(lc_erased, &[]);
         let any_expr = st.cnst(lc_any, &[]);
         let void_expr = st.cnst(lc_void, &[]);
-        Self { lc_erased, lc_any, subtype, void_nonempty, erased_expr, any_expr, void_expr }
+        Self { lc_erased, lc_any, decidable, bool_expr, subtype, void_nonempty, erased_expr, any_expr, void_expr }
     }
 }
 
@@ -456,6 +461,9 @@ fn to_mono_visit_app<C: Core>(
     }
     if decl_name == names.lc_any {
         return Ok(Some(names.any_expr));
+    }
+    if decl_name == names.decidable {
+        return Ok(Some(names.bool_expr));
     }
     let triv = if is_runtime_builtin_native(&rt.elab().m, decl_name) {
         None
