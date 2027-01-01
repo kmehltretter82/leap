@@ -34,7 +34,8 @@ pub(crate) const MODULE_DOCS: &str = "_private.Lean.DocString.Extension.0.Lean.m
 const RANGES: &str = "Lean.declRangeExt";
 /// The extension of the namespaces, by name. Lean code that gets its state gets all of them.
 pub(crate) const NAMESPACES: &str = "_private.Lean.Namespace.0.Lean.namespacesExt";
-/// Extensions of the compiler that hold the code of declarations and what follows from it, under the name of the code.
+/// Extensions of the compiler that hold the code of declarations and what follows from it, under the name of the code. The last is the list of
+/// those names, of which Lean code that reads it gets all.
 const CODE: [&str; 7] = ["Lean.IR.declMapExt", "Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt", "Lean.Compiler.LCNF.impureSigExt",
     "Lean.Compiler.LCNF.specExtension", "Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt", EXTRA_CONST_NAMES_EXT];
 /// The extension of the matchers, by name. Lean code that gets its state gets all of them.
@@ -48,7 +49,7 @@ const EFFECTS: [&str; 3] = ["Lean.regularInitAttr", "Lean.builtinInitAttr", "Lea
 
 /// The other extensions that have entries of declarations, each found by its declaration's name. The lists of a module as a whole are not
 /// among them: its documentation, what linters say of it, the modules it uses, its package and what it has postponed.
-const BY_NAME: [&str; 50] = [
+const BY_NAME: [&str; 49] = [
     "Lean.declRangeExt", "Lean.docStringExt", "Lean.versoDocStringExt", "Lean.Linter.deprecatedAttr", "Lean.IR.declMapExt",
     "Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt", "Lean.Compiler.LCNF.impureSigExt",
     "Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt",
@@ -64,13 +65,13 @@ const BY_NAME: [&str; 50] = [
     "Lean.auxRecExt", "Lean.noConfusionExt", "_private.Lean.AuxRecursor.0.Lean.sparseCasesOnExt",
     "_private.Lean.Meta.Constructions.SparseCasesOn.0.Lean.Meta.sparseCasesOnInfoExt", "_private.Lean.Compiler.MetaAttr.0.Lean.metaExt",
     "_private.Lean.Compiler.MetaAttr.0.Lean.declMetaExt", "Lean.noncomputableExt", "Lean.Meta.matcherLikeExt", "Lean.Elab.Structural.eqnInfoExt",
-    "Lean.Elab.WF.eqnInfoExt", "Lean.Elab.PartialFixpoint.eqnInfoExt", EXTRA_CONST_NAMES_EXT,
+    "Lean.Elab.WF.eqnInfoExt", "Lean.Elab.PartialFixpoint.eqnInfoExt",
 ];
 
 /// Whether the entries of extension `ext` are those of declarations or namespaces and are only asked for by their names, unless Lean
 /// code gets them whole.
 pub(crate) fn is_by_name(ext: &str) -> bool {
-    matches!(ext, NAMESPACES | MATCHERS) || THEOREM_EXTS.contains(&ext) || BY_NAME.contains(&ext)
+    matches!(ext, NAMESPACES | MATCHERS | EXTRA_CONST_NAMES_EXT) || THEOREM_EXTS.contains(&ext) || BY_NAME.contains(&ext)
 }
 
 /// What an importer has of a module: what the module exports, with all of its code, or everything (`import all`, and a file outside the
