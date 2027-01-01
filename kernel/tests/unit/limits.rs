@@ -187,6 +187,11 @@ mod tests {
                 let input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
                 input.read_and_check(export.as_bytes(), None).0.unwrap();
             }
+            // The nested probe in checkDiscard times out during its retry. The
+            // original order can finish with the same heartbeat limit.
+            let export = crate::fixtures::text!("tests/checkDiscard");
+            let input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+            with_limits(2100, 0, &UNSET, || input.read_and_check(export.as_bytes(), None).0).unwrap();
             let export = crate::fixtures::text!("tests/checkBeats");
             let input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
             with_limits(2100, 0, &UNSET, || input.read_and_check(export.as_bytes(), None).0).unwrap();

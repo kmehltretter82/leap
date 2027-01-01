@@ -955,7 +955,7 @@ mod tests {
         let fn_ty = t.node(Node::Pi(ty, ty));
         t.freeze();
         let mut en = Engine::new(
-            crate::limits::Config::DEFAULT,
+            crate::limits::Config::DEFAULT.scoped(),
             t,
             None,
             &env,
@@ -981,6 +981,7 @@ mod tests {
         assert_eq!(en.retry, Some((a, b, PROBE_BUDGET)));
         assert!(!en.spine_probe_exhausted());
         assert!(en.s.speculative);
+        assert!(!en.s.diverged);
         // A linear succession of the same pair does not earn more work.
         assert_eq!(en.probe_spines(x, y).ok(), Some(false));
         assert_eq!(en.retry, Some((a, b, PROBE_BUDGET)));
