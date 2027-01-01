@@ -16,9 +16,11 @@ pub(crate) fn named(toolchain: &str) -> Option<&str> {
     };
     let version = version.strip_prefix('v').unwrap_or(version);
     let version = version.strip_suffix("-leap").unwrap_or(version);
-    let (major, rest) = version.split_once('.')?;
-    let is_version = !major.is_empty() && major.bytes().all(|b| b.is_ascii_digit()) && rest.starts_with(|c: char| c.is_ascii_digit());
-    (is_version && !version.contains('/')).then_some(version)
+    // It becomes a directory's name and an argument.
+    let (numbers, label) = version.split_once('-').map_or((version, None), |(numbers, label)| (numbers, Some(label)));
+    let is_label = |label: &str| !label.is_empty() && label.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+    let is_version = numbers.contains('.') && numbers.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) && label.is_none_or(is_label);
+    (is_version && version.len() <= 64 && !version.contains("..")).then_some(version)
 }
 
 #[cfg(test)]
@@ -31,7 +33,7 @@ mod tests {
             assert_eq!(named(name), Some("4.36.0"), "{name:?}");
         }
         assert_eq!(named("leanprover/lean4:v4.36.0-rc1"), Some("4.36.0-rc1"));
-        for name in ["", "leap", "leap-v0.1.1", "leap:4.36.0", "stable", "leanprover/lean4:nightly-2026-01-01", "other/lean4:v4.36.0", "/opt/lean/v4.36.0", "../4.36.0", "4.36.0/../x"] {
+        for name in ["", "leap", "leap-v0.1.1", "leap:4.36.0", "stable", "leanprover/lean4:nightly-2026-01-01", "other/lean4:v4.36.0", "/opt/lean/v4.36.0", "../4.36.0", "4.36.0/../../x", "4.36.0\\..\\x", "4.36.0-..", "4.36.", "4.36.0-", "4", "4.36.0 -x"] {
             assert_eq!(named(name), None, "{name:?}");
         }
     }
