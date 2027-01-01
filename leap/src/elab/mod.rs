@@ -3994,13 +3994,12 @@ impl<C: Core> Elab<C> {
                 self.implemented_by.extend(held.implementations);
             }
             if restore_const {
-                // An earlier discarded command cannot put the realization on the main branch. If the first kept
-                // request is in a proof, a reserved name reaches the public view through `allRealizations`.
+                // A discarded command cannot put the realization on the main branch. Made or restored in a proof, it is
+                // on that proof's branch: a reserved name reaches the public view through `allRealizations`, another none.
                 if self.async_proof.is_some()
                     && !was_async
                     && let Some(c) = held.consts.first()
                     && let Some(owner) = self.realization_owner(n, self.m.env().unseen_index_of(n))
-                    && self.reserved_name(n).is_some()
                 {
                     let export = self.realized_export(owner.name, c, false);
                     if self.m.adopt_const(c, export) {

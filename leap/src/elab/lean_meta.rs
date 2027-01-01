@@ -4193,10 +4193,15 @@ impl<C: Core> Meta<C> {
         // traps is discarded (the one it started from is kept), and the one a command leaves, with or without errors,
         // drops what it restored away (`withoutModifyingEnv`).
         let drop = |rt: &mut Rt<MetaHost<C>>, env: Ref<'_>| -> Result<(), String> {
-            if env.same(env0_root.ref_handle()) && rt.elab().reset_generation == generation {
-                rt.elab().restore_async_views(mark0);
+            let left = env::Env::of(env).map_err(|lean_rt::interp::Trap(t)| t)?;
+            if rt.elab().reset_generation == generation {
+                // The environment the command started in, or one beside those its requests added to.
+                let all = env.same(env0_root.ref_handle());
+                let back: Vec<_> = rt.elab().realized_undo.iter().skip(mark0).map(|undo| undo.name).collect();
+                let back = back.into_iter().filter(|&n| all || env::lacks_reuse(rt, left, n)).collect();
+                rt.elab().restore_async_views(mark0, &back);
             }
-            env::end_forwarded(rt, forwarded0, env::Env::of(env).map_err(|lean_rt::interp::Trap(t)| t)?);
+            env::end_forwarded(rt, forwarded0, left);
             if forget_unseen(rt, epoch0, env)? {
                 rt.elab().m.engine().xcache_keep_stored_by(xcache_stored0);
             }

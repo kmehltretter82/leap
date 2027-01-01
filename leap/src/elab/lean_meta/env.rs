@@ -4001,8 +4001,12 @@ pub(super) fn hidden<C: Core>(rt: &Rt<H<C>>, env: Env<'_>, n: Name) -> bool {
 pub(super) fn before_reuse<C: Core>(rt: &Rt<H<C>>, env: Env<'_>, n: Name) -> bool {
     if !rt.host.has_elab() { return false; }
     let e = rt.host.elab_ref();
-    e.reused_at.get(&n).is_some_and(|reuses| !reuses.iter().any(|&at| rt.host.exts.sees_epoch(env.epoch(), at)))
-        && e.branch_realized.contains(&n) && e.command.async_realized.contains(&n)
+    e.branch_realized.contains(&n) && e.command.async_realized.contains(&n) && lacks_reuse(rt, env, n)
+}
+
+/// Whether a request took constant `n` from an earlier declaration's proof, and `env` has none of what such requests added.
+pub(super) fn lacks_reuse<C: Core>(rt: &Rt<H<C>>, env: Env<'_>, n: Name) -> bool {
+    rt.host.elab_ref().reused_at.get(&n).is_some_and(|reuses| !reuses.iter().any(|&at| rt.host.exts.sees_epoch(env.epoch(), at)))
 }
 
 /// Whether Lean's `containsOnBranch` does not find the realized constant `n` in `env`, whose branch asks for it.
@@ -7389,9 +7393,11 @@ lean_rt::prim! {
 fn module_idx_of<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, c: Name) -> R<Option<usize>> {
     imported(rt, module)?;
     let codegen = looks_like_codegen_name(n);
-    if codegen && let Some(k) = ir_owner(rt, module, n, c, true)? { return Ok(Some(k)); }
+    // The elaborator has no constants of a library's plugins: that one's code has a name says that it declares it.
+    let shown = rt.host.exts.plugins.is_none_or(|plugins| plugins.module != module);
+    if codegen && let Some(k) = ir_owner(rt, module, n, c, shown)? { return Ok(Some(k)); }
     if let Some(k) = constant_position(rt, module, c).flatten() { return Ok(Some(k)); }
-    if codegen { Ok(None) } else { ir_owner(rt, module, n, c, true) }
+    if codegen { Ok(None) } else { ir_owner(rt, module, n, c, shown) }
 }
 
 /// The position of the first of module `module`'s imports, in its import order, that holds the constant `c`
