@@ -28,14 +28,14 @@ impl<C: Core> Elab<C> {
                 let dep = name == "dite";
                 if self.m.is_def_eq(c, hct)? {
                     let expr = if dep { self.m.st().beta(t, &[hc]) } else { t };
-                    let thm = if dep { "dite_eq_left" } else { "ite_eq_left" };
+                    let thm = if dep { "dif_pos" } else { "if_pos" };
                     let proof = self.mk_const_app(thm, &us, &[c, h, hc, alpha, t, fe]);
                     return Ok(Rewrite { expr, proof: Some(proof) });
                 }
                 let not_c = self.mk_const_app("Not", &[], &[c]);
                 if self.m.is_def_eq(not_c, hct)? {
                     let expr = if dep { self.m.st().beta(fe, &[hc]) } else { fe };
-                    let thm = if dep { "dite_eq_right" } else { "ite_eq_right" };
+                    let thm = if dep { "dif_neg" } else { "if_neg" };
                     let proof = self.mk_const_app(thm, &us, &[c, h, hc, alpha, t, fe]);
                     return Ok(Rewrite { expr, proof: Some(proof) });
                 }

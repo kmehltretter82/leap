@@ -384,7 +384,7 @@ impl<C: Core> Elab<C> {
             ctx.unfold_pre = Some(UnfoldPre::Conditionals { use_decide });
         } else {
             ctx.split_disch_discharges = true;
-            for c in ["ite_eq_left", "ite_eq_right", "dite_eq_left", "dite_eq_right"] {
+            for c in ["if_pos", "if_neg", "dif_pos", "dif_neg"] {
                 let c = self.m.n(c);
                 self.add_local_thm_pub(&mut ctx, c)?;
             }
@@ -417,8 +417,8 @@ impl<C: Core> Elab<C> {
         let u = self.m.st_ref().lv.list_get(us)[0];
         let neg = self.mk_const_app("Not", &[], &[cond]);
         for (prop, branch, lemma) in [
-            (cond, yes, if dependent { "dite_eq_left" } else { "ite_eq_left" }),
-            (neg, no, if dependent { "dite_eq_right" } else { "ite_eq_right" }),
+            (cond, yes, if dependent { "dif_pos" } else { "if_pos" }),
+            (neg, no, if dependent { "dif_neg" } else { "if_neg" }),
         ] {
             if let Some(h) = self.discharge_split_cond(ctx, prop, use_decide)? {
                 let expr = if dependent { self.m.st().beta(branch, &[h]) } else { branch };
