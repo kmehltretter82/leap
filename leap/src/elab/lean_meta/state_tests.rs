@@ -2719,7 +2719,6 @@ fn cheap_instantiate_sync_classifies_same_small_and_large_disjoint() {
             super::super::metam::testing::empty_map(),
             super::super::metam::testing::empty_map(),
             super::super::metam::testing::empty_map(),
-            super::super::metam::testing::empty_map(),
         )
     };
     let d1 = super::super::metam::testing::empty_map::<lean::Name, lean::MetavarDecl>();

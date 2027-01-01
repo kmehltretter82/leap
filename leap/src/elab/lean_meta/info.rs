@@ -3389,7 +3389,7 @@ mod tests {
         use super::super::metam::testing::empty_map;
         let context = || Obj::<MetavarContext>::new(
             Obj::small(0), Obj::small(0), Obj::small(0), Obj::small(0),
-            empty_map(), empty_map(), empty_map(), empty_map(), empty_map(), empty_map(), empty_map(),
+            empty_map(), empty_map(), empty_map(), empty_map(), empty_map(), empty_map(),
         );
         let mut contexts = FrozenContexts::default();
         let saved = context();
