@@ -3692,7 +3692,7 @@ impl<'a> SimpRunner<'a> {
                                                     let Some(is_inst) = env::is_instance_in_env(rt, self.env.borrow(), sig_name)? else {
                                                         return Err(SimpErr::BailToLean);
                                                     };
-                                                    !is_inst
+                                                    !is_inst || super::lcnf::is_inlined_instance(sig_name)
                                                 }
                                             } else {
                                                 true

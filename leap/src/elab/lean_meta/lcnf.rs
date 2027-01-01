@@ -8317,6 +8317,12 @@ pub(super) fn decl_is_cases_on_param<'a>(params: Ref<'_, Array<LcnfParam>>, mut 
     }
 }
 
+/// Whether the base phase inlines instance `n` after all. Up to Lean 4.34 `Decidable` is an inductive type and not a
+/// structure, and `inlineCandidate?` exempts this one instance from its rule against inlining instances.
+pub(super) fn is_inlined_instance(n: Ref<'_, Name>) -> bool {
+    is_name_simple(n, b"instDecidableEqBool")
+}
+
 #[inline]
 pub(super) fn is_name_simple(n: Ref<'_, Name>, s: &[u8]) -> bool {
     matches!(n.view(), NameView::Str(x) if matches!(x.pre().view(), NameView::Anonymous) && x.str().bytes() == s)
@@ -8662,7 +8668,7 @@ lean_rt::prim! {
                     let Some(is_inst) = super::env::is_instance_in_env(rt, env.borrow(), sig.name())? else {
                         return rt.fallback_fn((e, s_ctx, s_st, d_ctx, c_ctx, c_st, core_ctx, core_st, w));
                     };
-                    if is_inst {
+                    if is_inst && !is_inlined_instance(sig.name()) {
                         return Ok(none_res());
                     }
                 }
