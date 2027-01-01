@@ -84,7 +84,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// Check only the resolution being elaborated, so speculative application branches own their messages.
-    pub(in crate::elab) fn check_term_deprecation(&mut self, reference: &Stx, e: Expr, component: Option<IdentComponent>, allow_suggestion: bool) -> R<()> {
+    pub(in crate::elab) fn check_term_deprecation(&mut self, reference: &Stx, e: Expr, component: Option<IdentComponent>) -> R<()> {
         if !self.check_deprecated { return Ok(()); }
         let Some(name) = self.m.st_ref().head_const(e) else { return Ok(()); };
         let (module, lctx) = (self.module, self.m.lctx());
@@ -106,7 +106,7 @@ impl<C: Core> Elab<C> {
             };
             messages::run_frame(rt, &reference, lctx, &[], |rt, spec| {
                 let name = syntax::lean_name_owned(&mut rt.host, native_name);
-                lean_rt::calls::check_term_deprecation(rt, spec, name, component, allow_suggestion, lean_rt::typed::Erased)
+                lean_rt::calls::check_term_deprecation(rt, spec, name, component, lean_rt::typed::Erased)
             }).map(drop)
         })();
         drop(meta);

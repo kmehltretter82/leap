@@ -1804,12 +1804,11 @@ def simplifyOrSplitMatcherIf : Tactic.Tactic := fun _ => Tactic.liftMetaTactic f
 def isDeprecatedDecl (env : Environment) (name : Name) : Bool :=
   Linter.isDeprecated env name
 
-def checkTermDeprecation (s : FrameSpec) (name : Name) (component : Option (Nat × Option Nat))
-    (allowSuggestion : Bool) : IO (Out Unit) := runFrame s do
+def checkTermDeprecation (s : FrameSpec) (name : Name) (component : Option (Nat × Option Nat)) : IO (Out Unit) := runFrame s do
   let ref := match component with
     | none => s.ref
     | some (i, nFields) => (s.ref.identComponents nFields)[i]?.getD s.ref
-  withRef ref <| Term.checkDeprecatedCore name allowSuggestion
+  withRef ref <| Term.checkDeprecatedCore name
 
 def termChecksDeprecation (ctx : Term.Context) : Bool :=
   ctx.checkDeprecated
@@ -4837,8 +4836,7 @@ def realizationNativeOptions (opts : Options) : Array String := #[
   toString (backward.inferInstanceAs.wrap.get opts), toString (backward.inferInstanceAs.wrap.instances.get opts),
   toString (backward.inferInstanceAs.wrap.data.get opts), toString (Lean.Meta.autoLift.get opts),
   toString (backward.isDefEq.lazyWhnfCore.get opts), toString (backward.isDefEq.lazyProjDelta.get opts),
-  toString (backward.isDefEq.implicitBump.get opts), toString (backward.isDefEq.throwOnStuckAfterApp.get opts),
-  toString (backward.isDefEq.respectTransparency.instanceSearchTypes.get opts),
+  toString (backward.isDefEq.implicitBump.get opts),
   toString (backward.whnf.reducibleClassField.get opts), toString (backward.synthInstance.canonInstances.get opts),
   toString (Lean.Meta.simp.rfl.checkTransparency.get opts)]
 

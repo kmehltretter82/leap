@@ -1833,7 +1833,7 @@ impl<C: Core> Elab<C> {
         let e = match resolved {
             Some(e) => {
                 self.add_term_info(stx, e, None, None, super::info_tree::Elaborator::Anonymous, false);
-                self.check_term_deprecation(stx, e, None, true)?;
+                self.check_term_deprecation(stx, e, None)?;
                 e
             }
             None => return self.elab_tactic_term(stx, None, postpone),

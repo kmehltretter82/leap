@@ -4617,7 +4617,7 @@ mod pa_tests {
         let mk_mctx = |d: usize| -> Obj<super::lean::MetavarContext> {
             Obj::<super::lean::MetavarContext>::new(
                 Obj::small(d), Obj::small(0), Obj::small(0), Obj::small(0),
-                empty_map(), empty_map(), empty_map(), empty_map(), empty_map(), empty_map(), empty_map(),
+                empty_map(), empty_map(), empty_map(), empty_map(), empty_map(), empty_map(),
             )
         };
         let mk_ver = |obj: Obj<super::lean::MetavarContext>| -> Version<std::rc::Rc<crate::meta::Point>> {
@@ -4701,7 +4701,7 @@ mod pa_tests {
         let mk_mctx = || -> Obj<super::lean::MetavarContext> {
             Obj::<super::lean::MetavarContext>::new(
                 Obj::small(0), Obj::small(0), Obj::small(0), Obj::small(0),
-                empty_map(), empty_map(), empty_map(), empty_map(), empty_map(), empty_map(), empty_map(),
+                empty_map(), empty_map(), empty_map(), empty_map(), empty_map(), empty_map(),
             )
         };
         let mk_ver = |obj: Obj<super::lean::MetavarContext>| -> Version<std::rc::Rc<crate::meta::Point>> {

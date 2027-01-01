@@ -1198,7 +1198,7 @@ impl<C: Core> Elab<C> {
                 me.observe(base, overloaded, results, move |me| {
                     // `elabAppFn`'s `addTermInfo` for the function the identifier resolved to.
                     let component = IdentComponent { index: 0, fields: Some(fields.len()) };
-                    me.check_term_deprecation(id, fe, (!fields.is_empty()).then_some(component), true)?;
+                    me.check_term_deprecation(id, fe, (!fields.is_empty()).then_some(component))?;
                     let info_stx = me.ident_component_syntax(id, Some(component));
                     let fe = me.term_with_info(&info_stx, fe, expected);
                     let e = me.elab_app_lvals(fe, lv, named2, args2, expected, explicit, ellipsis)?;
@@ -1241,7 +1241,7 @@ impl<C: Core> Elab<C> {
                         DottedResolution::Constant(c) => me.mk_const(c, levels)?,
                         DottedResolution::Local(x) => x,
                     };
-                    me.check_term_deprecation(reference, f, None, true)?;
+                    me.check_term_deprecation(reference, f, None)?;
                     // `forceTermInfo`: what the identifier resolves to is recorded also in a pattern.
                     me.push_term_info(reference, f, expected, None, super::info_tree::Elaborator::Anonymous, false);
                     let e = me.elab_app_lvals(f, lvals, named, args, expected, explicit, ellipsis)?;
@@ -1506,7 +1506,7 @@ impl<C: Core> Elab<C> {
                         return Err(Ex::error(self.message_with_const(prefix, s, "` is private")));
                     }
                     let pf = self.with_ref(reference, |me| me.mk_const(fi.proj_fn, &levels))?;
-                    self.check_term_deprecation(reference, pf, component, false)?;
+                    self.check_term_deprecation(reference, pf, component)?;
                     let proj_stx = self.ident_component_syntax(reference, component);
                     let pf = self.proj_term_with_info(&proj_stx, pf);
                     let np = match self.m.const_kind(base_s) {
@@ -1528,7 +1528,7 @@ impl<C: Core> Elab<C> {
                 LRes::Const(base_s, s, c, levels) => {
                     let f3 = if base_s != s { self.mk_base_projections(base_s, s, f)? } else { f };
                     let pf = self.with_ref(reference, |me| me.mk_const(c, &levels))?;
-                    self.check_term_deprecation(reference, pf, component, false)?;
+                    self.check_term_deprecation(reference, pf, component)?;
                     let proj_stx = self.ident_component_syntax(reference, component);
                     let pf = self.proj_term_with_info(&proj_stx, pf);
                     if last {
