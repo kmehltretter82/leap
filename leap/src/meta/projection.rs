@@ -204,6 +204,9 @@ struct Reached {
     /// Reached variables that the last version does not have yet.
     later: (BTreeSet<u32>, BTreeSet<u32>),
     walk: ReferenceWalk,
+    /// The bindings read so far.
+    #[cfg(test)]
+    reads: usize,
 }
 
 impl Reached {
@@ -219,6 +222,8 @@ impl Reached {
         Self {
             owner, root_state_id: m.root_state_id(), version, fvar_assignments,
             exprs: Default::default(), levels: Default::default(), later: Default::default(), walk: Default::default(),
+            #[cfg(test)]
+            reads: 0,
         }
     }
 
@@ -277,6 +282,8 @@ impl Reached {
 
     /// Take in the binding of metavariable `i`, and what it mentions; its assignment.
     fn read_expr(&mut self, i: u32, m: &Meta, indexed: &Indexed<'_>, dependencies: &mut Dependencies) -> Option<Expr> {
+        #[cfg(test)]
+        { self.reads += 1; }
         let (decl, value, delayed) = indexed.expr(m, i);
         let binding = ExprBinding { decl, value, delayed };
         if self.exprs.get(&i).is_some_and(|known| **known == binding) { return value; }
@@ -794,6 +801,33 @@ mod tests {
         m.assign(new_id, local3);
         let after_reset = TacticVersion::capture(&mut m);
         check_all(&mut m, &mut inc, &[after_reset]);
+    }
+
+    /// A step that adds a hypothesis, whose type mentions a variable of its own, reads as much after many steps as after
+    /// a few, and its state shares the bindings of the one before.
+    #[test]
+    fn a_step_reads_what_it_changes() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let prop = m.st.prop();
+        let mut goal = m.new_mvar(prop, MKind::SyntheticOpaque);
+        let mut history = History::default();
+        let (mut reads, mut last) = (Vec::new(), TacticVariables::default());
+        for _ in 0..400 {
+            let ty = m.new_mvar(prop, MKind::Natural);
+            let (E::MVar(t), E::MVar(g)) = (m.st.get(ty), m.st.get(goal)) else { unreachable!() };
+            m.assign(t, prop);
+            m.push_local_raw(crate::name::Name::ANON, ty, None, crate::expr::BI::Default);
+            let next = m.new_mvar(prop, MKind::SyntheticOpaque);
+            m.assign(g, next);
+            let version = TacticVersion::capture(&mut m);
+            let state = version.project(&mut m, &mut history, vec![goal, next], &[]);
+            reads.push(history.reached.as_ref().unwrap().reads);
+            assert!(last.exprs.diff(&state.exprs).count() <= 3);
+            (goal, last) = (next, state);
+        }
+        assert_eq!(last.exprs.len(), 801);
+        assert!(reads.windows(2).skip(1).all(|w| w[1] - w[0] == reads[2] - reads[1]), "{reads:?}");
+        assert!(reads[2] - reads[1] <= 4);
     }
 
     /// Versions along many branches, projected in any order, have the bindings of their own state, and everything that
