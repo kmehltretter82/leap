@@ -47,22 +47,42 @@ checkout of Mathlib with those dependencies already present.
 python3 bench/check-mathlib.py /path/to/mathlib
 ```
 
+## Downloads
+
+Use the Leap and Mathlib archives for the same platform from the same release.
+This fork distributes manual installations. The upstream installer uses a different package format.
+Check the two downloads against `SHA256SUMS`. For example, on Linux x86-64, in a fresh directory
+containing the two archives and the checksum file, run
+
+```sh
+sha256sum --ignore-missing -c SHA256SUMS
+tar --zstd -xf leap-4.34-0.20-linux-x86_64.tar.zst
+export PATH="$PWD/leap/bin:$PATH"
+mkdir -p "$HOME/.cache/leap"
+tar --zstd -xf mathlib-4.34-0.20-linux-x86_64.tar.zst -C "$HOME/.cache/leap"
+leap --version
+```
+
+Mathlib's compiled cache still needs its [sources at the pinned revision](https://github.com/leanprover-community/mathlib4/tree/d13f23b723b8a846827a245b89c10fc7d3f11612)
+and the eight dependencies from its manifest. Keep the project's Lean 4.34.1 pin.
+The cache belongs to the Leap binary from the same archive pair.
+
 ## Checks on GitHub
 
-[The port workflow](.github/workflows/port.yml) runs at each push to this branch, on
-GitHub's standard Linux x86-64 runner. It makes the Rust checks above, compares the generated
-bindings, then builds Lean core and LeapMeta from source and compares each module with
-stock Lean's. Its summary counts the modules that passed in each part. The `set` artifact
-is the verified toolchain set with its `leap-elab`, and `logs` has a failed build's reports.
-Last, it builds all of Mathlib from source with that Leap, at the revisions
-[the Mathlib check](bench/check-mathlib.py) pins.
+Pushes to `lean-4.34` run independent Linux x86-64 and ARM64 builds, except for Markdown-only
+changes. Each checks Rust and bindings, compares Lean core with stock, tests LeapMeta and the
+smoke project, builds all of Mathlib and verifies the packaged Leap on a separate project.
+The first passing platform creates **leap 4.34-0.20** at the tested commit. The other platform
+adds its files when ready. Later commits with the same version keep publishing commit-named
+archives to the existing `4.34.1-builds` prerelease. The numbered tag stays fixed. This release leaves the Latest badge on the newer line.
 
-When all of that passed, the run adds two files to the release `VERSION-builds`, named after the
-commit: `leap-*` with `leap-elab`, its native library, the toolchain set and the license texts,
-and `mathlib-*` with all of Mathlib as that `leap-elab` compiled it. Another repository's checks
-can use them on the same runner: unpack `mathlib-*` into `~/.cache/leap`, check Mathlib and its
-dependencies out at the pinned revisions, and build with that `leap-elab`. A different build of
-Leap does not accept these compiled modules.
+On the fork's default branch, choose **Actions → Leap 4.34 for Apple Silicon → Run workflow**
+and use `main`. This builds the same release commit and adds its two downloads to the
+numbered release. A separate scheduled workflow checks the latest manual run every six
+hours for up to seven days. It only retries unassigned Mac jobs when GitHub reports a
+runner shortage. A failed build, a manual cancellation or a newer request ends the retries
+for that run. Re-run a failed publication job on its own to reuse the checked archives
+within the 14-day artifact retention period.
 
 ## Bootstrapping the support code
 

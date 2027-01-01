@@ -1,0 +1,241 @@
+# Linux callers build their own commit. The Mac caller on main passes the exact released commit.
+name: Build a Leap port
+on:
+  workflow_call:
+    inputs:
+      runner:
+        required: true
+        type: string
+      revision:
+        required: true
+        type: string
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  checks:
+    name: Rust checks and bindings
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - &machine
+        name: Toolchains
+        env:
+          REVISION: ${{ inputs.revision }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          case "$RUNNER_OS/$RUNNER_ARCH" in
+            Linux/X64|Linux/ARM64) platform=aarch64 ;;  # Shared Linux setup and set build.
+            macOS/ARM64) platform=macos ;;
+            *) echo "Unexpected runner $RUNNER_OS/$RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          bash "release/$platform/machine.sh"
+          echo "PORT_SCRIPTS=release/$platform" >> "$GITHUB_ENV"
+      - name: Every Rust target compiles
+        working-directory: leap
+        run: cargo check --locked --all-targets
+      - name: The support code compiles
+        working-directory: leap/lean-meta
+        run: |
+          lake build +LeapMeta +LakeOptions +Views
+          lake env lean LeapServer.lean
+      - name: The generated bindings are this Lean's
+        working-directory: leap/lean-meta
+        run: |
+          rt=../lean-rt/src
+          status=0
+          same() {
+            local file=$rt/$1.rs
+            shift
+            lake env lean --run Views.lean "$@" | diff -u "$file" - || status=1
+          }
+          same views "$rt/views.list"
+          same calls calls "$rt/views.list" "$rt/calls.list"
+          same overrides overrides "$rt/views.list" "$rt/overrides.list"
+          exit "$status"
+      - name: The runtime's call signatures
+        working-directory: leap
+        run: cargo test --locked -p lean-rt --test toolchain_ir -- --include-ignored
+      - name: The artifact formats and cache keys
+        working-directory: leap
+        run: |
+          cargo test --locked --bin leap-elab -- format_fixtures:: kernel_section_format
+          cargo test --locked --lib -- the_format_digest_is_recorded toolchain_key_preserves_linux_values_and_separates_platforms
+  set:
+    name: Lean core from source
+    needs: checks
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 300
+    steps:
+      - *checkout
+      - *machine
+      - name: Lean core and LeapMeta from source, against stock's
+        run: bash "$PORT_SCRIPTS/set.sh" "$HOME/deps"
+      - name: Check native AArch64 calls
+        if: runner.arch == 'ARM64'
+        run: |
+          host=$(cd leap && rustc -vV | sed -n 's/^host: //p')
+          tools=$(cd leap && rustc --print sysroot)/lib/rustlib/$host/bin
+          python3 -B bench/gate/aarch64-calls.py "$tools/llvm-objdump" "$HOME/.cache/leap/native/objects"
+      - name: The smoke project
+        run: |
+          ln -s "$HOME/deps/leap/set" "$HOME/code/leap-scratch/deps/leap/$(python3 -B bench/leapmeta-key.py dir HEAD)"
+          (cd leap && LEAP_TOOLCHAIN=$HOME/deps/leap/set ./native.sh target/release/leap-elab)
+          bash bench/leap-build/smoke.sh
+      - name: How far the build got
+        if: always()
+        run: |
+          python3 -B - "$HOME/deps" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, sys
+          from pathlib import Path
+          deps = Path(sys.argv[1])
+          print("| Part | Passed | Recorded | Expected |\n| --- | --- | --- | --- |")
+          failed = []
+          for part, title in (("core", "Init and Std"), ("lean", "Lean and Lake"), ("leap", "LeapMeta")):
+              root = deps / part
+              if sys.platform == "darwin" and part == "leap":
+                  root = deps / "leap-work/leapmeta"
+                  if not root.exists() and (deps / "leap/set/modules.txt").is_file():
+                      print("| LeapMeta | passed | — | — |")
+                      continue
+              if sys.platform == "darwin":
+                  expected, status = root / "inputs/expected-modules.txt", root / "build/status.jsonl"
+              else:
+                  expected, status = root / "expected-modules.txt", root / "status.jsonl"
+              rows = []
+              for line in status.read_text().splitlines() if status.is_file() else []:
+                  try:
+                      rows.append(json.loads(line))
+                  except ValueError:
+                      pass  # the line a stopped build was writing
+              bad = [r for r in rows if r["status"] != "built" or not r.get("compatible") or r.get("onStandIns")]
+              total = len(expected.read_text().splitlines()) if expected.is_file() else "not reached"
+              print(f"| {title} | {len(rows) - len(bad)} | {len(rows)} | {total} |")
+              failed += [f"- `{r['module']}` {r['status']}" for r in bad]
+          if failed:
+              print("\nFirst modules that did not pass:\n\n" + "\n".join(failed[:30]))
+          PY
+      - name: Pack the set, with the leap-elab and native library that go with it
+        run: COPYFILE_DISABLE=1 tar -cf - -C "$HOME/deps/leap" set -C "$PWD/leap/target/release" leap-elab native | zstd -q -o "$RUNNER_TEMP/set.tar.zst"
+      - uses: &upload actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: set-${{ inputs.runner }}
+          path: ${{ runner.temp }}/set.tar.zst
+          compression-level: 0
+          retention-days: 14
+      - if: failure()
+        uses: *upload
+        with:
+          name: logs-${{ inputs.runner }}
+          path: |
+            ~/deps/*.out
+            ~/deps/*/*log
+            ~/deps/*/status.jsonl
+            ~/deps/*/build/status.jsonl
+            ~/deps/leap-work/leapmeta/build/status.jsonl
+          retention-days: 14
+  mathlib:
+    name: Mathlib from source
+    needs: set
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 350
+    steps:
+      - *checkout
+      - *machine
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: set-${{ inputs.runner }}
+          path: ${{ runner.temp }}
+      - name: This commit's Leap, where the job before built it
+        run: |
+          mkdir -p "$HOME/deps/leap" leap/target/release
+          zstd -dc "$RUNNER_TEMP/set.tar.zst" | tar -C "$HOME/deps/leap" -xf -
+          mv "$HOME/deps/leap/leap-elab" "$HOME/deps/leap/native" leap/target/release/
+          ln -s leap-elab leap/target/release/leap
+          echo "$PWD/leap/target/release" >> "$GITHUB_PATH"
+          echo "LEAP_TOOLCHAIN=$HOME/deps/leap/set" >> "$GITHUB_ENV"
+      - name: Mathlib's sources and its dependencies'
+        run: |
+          get() {
+            git init -q "$1"
+            git -C "$1" fetch -q --depth=1 "$2" "$3"
+            git -C "$1" checkout -q --detach FETCH_HEAD
+          }
+          get "$HOME/mathlib" https://github.com/leanprover-community/mathlib4 "$(sed -n 's/^MATHLIB = "\(.*\)"$/\1/p' bench/check-mathlib.py)"
+          python3 -c 'import json, sys
+          for p in json.load(open(sys.argv[1]))["packages"]: print(p["name"], p["url"], p["rev"])' "$HOME/mathlib/lake-manifest.json" > "$RUNNER_TEMP/packages"
+          while read -r name url rev; do
+            get "$HOME/mathlib/.lake/packages/$name" "$url" "$rev"
+          done < "$RUNNER_TEMP/packages"
+      - name: All of Mathlib
+        run: python3 -B bench/check-mathlib.py "$HOME/mathlib" --build 2>&1 | tee "$RUNNER_TEMP/mathlib.log"
+      - name: How far the build got
+        if: always()
+        run: |
+          df -h /
+          python3 -B - "$RUNNER_TEMP/mathlib.log" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import re, sys
+          from pathlib import Path
+          log = Path(sys.argv[1])
+          lines = log.read_text(errors="replace").splitlines() if log.is_file() else []
+          built, failed, total = set(), {}, "?"
+          for line in lines:
+              if row := re.match(r"(\S+) \[\d+/(\d+)\] (Built|Building|Replayed) (\S+)", line):
+                  total = row[2]
+                  if row[1] == "✖":
+                      failed[row[4]] = None
+                  else:
+                      built.add(row[4])
+          print(f"{len(built)} of {total} modules of Mathlib and its dependencies built, {len(failed)} failed")
+          if failed:
+              print("\nFirst modules that failed:\n\n" + "\n".join(f"- `{m}`" for m in list(failed)[:30]))
+          PY
+      - name: Package Leap and its matching Mathlib
+        run: bash release/port-package.sh
+      - uses: *upload
+        with:
+          name: downloads-${{ inputs.runner }}
+          path: ${{ runner.temp }}/out/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+      - if: failure()
+        uses: *upload
+        with:
+          name: mathlib-log-${{ inputs.runner }}
+          path: ${{ runner.temp }}/mathlib.log
+          retention-days: 14
+  publish:
+    name: Publish downloads
+    # Serialize release creation and updates to the shared SHA256SUMS file.
+    concurrency:
+      group: port-publish-4.34-${{ inputs.revision }}
+      cancel-in-progress: false
+    needs: mathlib
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: downloads-${{ inputs.runner }}
+          path: ${{ runner.temp }}/out
+      - name: Publish the checked archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REVISION: ${{ inputs.revision }}
+          BUILD_RUNNER: ${{ inputs.runner }}
+        run: python3 -B release/port-publish.py
