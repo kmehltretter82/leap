@@ -1785,7 +1785,7 @@ pub struct Exts {
     /// Persistent-array-keyed caches for `SimpModuleSummary` / `InstanceModuleSummary` imports.
     pub(in crate::elab::lean_meta) summary_cache: super::simp::trie::summary::SummaryImportCache,
     regular_init_ext_idx: Option<usize>,
-    not_regular_init_key: Option<Option<State>>,
+    not_regular_init_key: Option<(Name, Option<State>)>,
     not_regular_init: rustc_hash::FxHashSet<u32>,
     /// Cached record-target bucket (`records::ext_record_bucket`) per persistent extension index.
     ext_record_buckets: FxHashMap<usize, u8>,
@@ -4739,13 +4739,17 @@ pub(super) fn close_unused_record_layer(exts: &mut Exts, layer: RecordLayer) {
 /// The records of `layer` are in the Lean environments at constants epoch `epoch`.
 pub(super) fn bind_record_layer_at<C: Core>(rt: &mut Rt<H<C>>, layer: RecordLayer, epoch: usize) {
     close_record_layer(&mut rt.host.exts, layer);
-    rt.host.exts.states.record_layers.bind(BoundRecordLayer { layer, epoch, caller: None, visible: true });
+    let exts = &mut rt.host.exts;
+    exts.states.record_layers.bind(BoundRecordLayer { layer, epoch, caller: None, visible: true }, &exts.epochs);
 }
 
 /// The record layers bound to Lean environments, and which of them the selected environment sees.
 #[derive(Clone, Default)]
 pub(super) struct RecordLayers {
     bound: Vec<BoundRecordLayer>,
+    /// When `Some(tip)`, every layer in `bound` is currently `visible == true` and its epoch is an
+    /// ancestor of `tip`, so any `seen` with `epochs.sees(seen, tip)` already sees every layer.
+    all_visible_through: Option<usize>,
     /// Constants epochs whose environments see exactly the visible layers: the one `layers::select_environment`
     /// selected all of them for, and those whose reads found nothing to change (`layers::select_for_read`). A read of
     /// another engine environment's states selects that one's first.
@@ -4758,9 +4762,62 @@ pub(super) struct RecordLayers {
 
 impl RecordLayers {
     /// A layer visible from now on, which the selected epochs do not see.
-    fn bind(&mut self, layer: BoundRecordLayer) {
+    fn bind(&mut self, layer: BoundRecordLayer, epochs: &epochs::EpochTree) {
+        let ep = layer.epoch;
+        let vis = layer.visible;
+        let was_empty = self.bound.is_empty();
         self.bound.push(layer);
         self.selected.clear();
+        self.all_visible_through = if !vis {
+            None
+        } else if was_empty {
+            Some(ep)
+        } else {
+            self.all_visible_through.filter(|&prev| epochs.sees(ep, prev)).map(|_| ep)
+        };
+    }
+
+    fn select(&mut self, epochs: &epochs::EpochTree, seen: usize, scope: super::layers::Selection) -> Vec<(RecordLayer, usize, bool)> {
+        if self.bound.is_empty() { return Vec::new(); }
+        if let Some(tip) = self.all_visible_through && epochs.sees(seen, tip) {
+            return Vec::new();
+        }
+        let selected = |b: &BoundRecordLayer| match scope {
+            super::layers::Selection::After(epoch) => b.epoch > epoch,
+            super::layers::Selection::Caller(state) => b.caller.as_ref().is_some_and(|caller| caller.ref_handle().addr() == state),
+        };
+        let changed: Vec<_> = self.bound.iter().filter(|b| selected(b))
+            .filter_map(|b| {
+                let visible = epochs.sees(seen, b.epoch);
+                (visible != b.visible).then_some((b.layer, b.epoch, visible))
+            }).collect();
+        if !changed.is_empty() {
+            for b in self.bound.iter_mut().filter(|b| selected(b)) {
+                b.visible = epochs.sees(seen, b.epoch);
+            }
+            let all_vis = self.bound.iter().all(|b| b.visible && epochs.sees(seen, b.epoch));
+            self.all_visible_through = all_vis.then_some(seen);
+        } else if self.all_visible_through.is_none()
+            && self.bound.iter().all(|b| b.visible && epochs.sees(seen, b.epoch))
+        {
+            self.all_visible_through = Some(seen);
+        }
+        changed
+    }
+
+    fn reselect(&mut self, visibility: &[(RecordLayer, bool)]) -> Vec<(RecordLayer, usize, bool)> {
+        let mut changed = Vec::new();
+        for b in self.bound.iter_mut() {
+            let Some(&(_, visible)) = visibility.iter().find(|&&(layer, _)| layer == b.layer) else { continue };
+            if visible != b.visible {
+                b.visible = visible;
+                changed.push((b.layer, b.epoch, visible));
+            }
+        }
+        if !changed.is_empty() {
+            self.all_visible_through = None;
+        }
+        changed
     }
 }
 
@@ -4781,30 +4838,15 @@ pub(super) fn bind_record_layer<C: Core, S: EnvState>(rt: &mut Rt<H<C>>, layer: 
     let epoch = rt.host.exts.enter_constants_epoch(module, parent, &[]);
     set_state_epoch(rt, state, epoch)?;
     close_record_layer(&mut rt.host.exts, layer);
-    rt.host.exts.states.record_layers.bind(BoundRecordLayer { layer, epoch, caller: Some(State::of(state.erase())), visible: true });
+    let exts = &mut rt.host.exts;
+    exts.states.record_layers.bind(BoundRecordLayer { layer, epoch, caller: Some(State::of(state.erase())), visible: true }, &exts.epochs);
     Ok(())
 }
 
 /// Changes in which record layers the selected environment sees, with the epochs that own them.
 pub(super) fn select_record_layers<C: Core>(rt: &mut Rt<H<C>>, seen: usize, scope: super::layers::Selection) -> Vec<(RecordLayer, usize, bool)> {
-    if rt.host.exts.states.record_layers.bound.is_empty() { return Vec::new(); }
-
     let exts = &mut rt.host.exts;
-    let selected = |b: &BoundRecordLayer| match scope {
-        super::layers::Selection::After(epoch) => b.epoch > epoch,
-        super::layers::Selection::Caller(state) => b.caller.as_ref().is_some_and(|caller| caller.ref_handle().addr() == state),
-    };
-    let changed: Vec<_> = exts.states.record_layers.bound.iter().filter(|b| selected(b))
-        .filter_map(|b| {
-            let visible = exts.epochs.sees(seen, b.epoch);
-            (visible != b.visible).then_some((b.layer, b.epoch, visible))
-        }).collect();
-    if !changed.is_empty() {
-        for b in exts.states.record_layers.bound.iter_mut().filter(|b| selected(b)) {
-            b.visible = exts.epochs.sees(seen, b.epoch);
-        }
-    }
-    changed
+    exts.states.record_layers.select(&exts.epochs, seen, scope)
 }
 
 /// Which record layers the environment `env` sees; none for one that is not the engine's.
@@ -4821,15 +4863,7 @@ pub(super) fn record_layer_visibility<C: Core>(rt: &Rt<H<C>>) -> Vec<(RecordLaye
 
 /// Changes that make the record layers in `visibility` visible as it says, with the epochs that own them.
 pub(super) fn reselect_record_layers<C: Core>(rt: &mut Rt<H<C>>, visibility: &[(RecordLayer, bool)]) -> Vec<(RecordLayer, usize, bool)> {
-    let mut changed = Vec::new();
-    for b in rt.host.exts.states.record_layers.bound.iter_mut() {
-        let Some(&(_, visible)) = visibility.iter().find(|&&(layer, _)| layer == b.layer) else { continue };
-        if visible != b.visible {
-            b.visible = visible;
-            changed.push((b.layer, b.epoch, visible));
-        }
-    }
-    changed
+    rt.host.exts.states.record_layers.reselect(visibility)
 }
 
 /// An extension's module state with how far it has taken up the module's records and scope changes: the revision of the
@@ -8709,10 +8743,11 @@ pub(super) fn differing_extension_states<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'
     if v == v0 && same_epoch { return Ok(Vec::new()); }
     sync_version(rt, v0)?;
     sync_version(rt, v)?;
+    let active = rt.host.exts.realizations.active();
     let special = |rt: &Rt<H<C>>, version: usize| version & (1 << 63) != 0
         || rt.host.exts.checked_views.contains_key(&version)
         || rt.host.exts.frozen_lsp_versions.contains(&version)
-        || realize::extension_scope(rt, version) != 0;
+        || realize::extension_scope(rt, version) != active;
     if !same_epoch || special(rt, v0) || special(rt, v) { return Ok(indices.to_vec()); }
     // A version holds the states set in it; one it does not hold, it reads from the module's live states (version 0).
     let at = |rt: &Rt<H<C>>, version: usize, index: usize| realize::version_state(rt, version, index)
@@ -8787,7 +8822,7 @@ pub(in crate::elab) fn added_parser_entries<C: Core>(
 /// The extension states of the four elaborator-attribute extensions (`termElabAttribute`, `macroAttribute`,
 /// `commandElabAttribute`, `tacticElabAttribute`) in `env_obj` when it is an ordinary version with no retired records.
 /// Returns `None` for non-ordinary/frozen/scoped environments so callers fall back to a per-conversion cache.
-pub(super) fn elaborator_exts_key<C: Core>(rt: &mut Rt<H<C>>, env_obj: Ref<'_>) -> R<Option<[Option<State>; 4]>> {
+pub(super) fn elaborator_exts_key<C: Core>(rt: &mut Rt<H<C>>, env_obj: Ref<'_>) -> R<Option<(Name, [Option<State>; 4])>> {
     const NAMES: [&str; 4] = [
         "Lean.Elab.Term.termElabAttribute",
         "Lean.Elab.macroAttribute",
@@ -8822,17 +8857,19 @@ pub(super) fn elaborator_exts_key<C: Core>(rt: &mut Rt<H<C>>, env_obj: Ref<'_>) 
         return Ok(None);
     }
     let v = exts_version(exts)?;
+    let active = rt.host.exts.realizations.active();
     if v & (1 << 63) != 0
         || rt.host.exts.checked_views.contains_key(&v)
         || rt.host.exts.frozen_lsp_versions.contains(&v)
-        || realize::extension_scope(rt, v) != 0
+        || realize::extension_scope(rt, v) != active
     {
         return Ok(None);
     }
     sync_version(rt, v)?;
     let at = |index: usize| realize::version_state(rt, v, index)
         .or_else(|| rt.host.exts.states.base.get(&index).cloned());
-    Ok(Some([at(indices[0]), at(indices[1]), at(indices[2]), at(indices[3])]))
+    let states = [at(indices[0]), at(indices[1]), at(indices[2]), at(indices[3])];
+    Ok(Some((rt.elab().module, states)))
 }
 
 /// Extension changes of a checked computation. Slot numbers name values
@@ -8994,10 +9031,11 @@ pub(super) fn overlay_diff<C: Core>(
     }
     sync_version(rt, v0)?;
     sync_version(rt, v)?;
+    let active = rt.host.exts.realizations.active();
     let special = |rt: &Rt<H<C>>, version: usize| version & (1 << 63) != 0
         || rt.host.exts.checked_views.contains_key(&version)
         || rt.host.exts.frozen_lsp_versions.contains(&version)
-        || realize::extension_scope(rt, version) != 0;
+        || realize::extension_scope(rt, version) != active;
     if !same_epoch || special(rt, v0) || special(rt, v) {
         return Ok(OverlayDiff {
             ordinary: false,
@@ -10249,8 +10287,9 @@ pub(super) fn hold_logged<C: Core>(rt: &mut Rt<H<C>>, versions: &[usize], before
     }
 }
 
-/// The module's entries after the live log prefix through `since`, and the subset held by `env`.
-pub(super) fn recent_entries<C: Core>(rt: &mut Rt<H<C>>, since: usize, start: &State, env: Env<'_>) -> R<(State, State)> {
+/// The module's entries after the live log prefix through `since`, and the subset held by `env`,
+/// restricted to records that can target an extension in `wanted_mask`.
+pub(super) fn recent_entries<C: Core>(rt: &mut Rt<H<C>>, since: usize, start: &State, env: Env<'_>, wanted_mask: u64) -> R<(State, State)> {
     let module = rt.elab().module;
     let name = rt.elab().m.st_ref().names.module_text(module);
 
@@ -10267,7 +10306,12 @@ pub(super) fn recent_entries<C: Core>(rt: &mut Rt<H<C>>, since: usize, start: &S
     let retired = exts.retired.iter()
         .filter(|r| exts.sees_epoch(seen, r.epoch))
         .map(|r| r.record.clone());
-    let recs: Vec<std::sync::Arc<super::Logged>> = super::records_after(&name, since).into_iter().chain(retired).collect();
+    let recs: Vec<std::sync::Arc<super::Logged>> = super::records_after(&name, since).into_iter().chain(retired)
+        .filter(|rec| {
+            exts.journal_payloads.get(rec).is_some()
+                || (super::records::record_bucket_mask(&rec.record) & wanted_mask) != 0
+        })
+        .collect();
     super::layers::select_for_read(rt, env).map_err(Trap)?;
     let (mut all, mut held) = (Vec::new(), Vec::new());
     if !recs.is_empty() {
@@ -16105,23 +16149,29 @@ pub(crate) fn own_extension_version<C: Core>(rt: &mut Rt<H<C>>, objects: &mut su
     let version = exts_version(ext)?;
     if version == 0 || version & (1 << 63) != 0 || objects.owned_versions.contains_key(&version)
         || !objects.versions.insert(version) { return Ok(()); }
-    let mut states = rt.host.exts.versions[version - 1].clone();
-    let result = (|| {
-        for (index, state) in rt.host.exts.versions[version - 1].clone() {
+    let pending: Vec<(usize, State)> = rt.host.exts.versions[version - 1].iter()
+        .filter(|&(index, state)| {
             // A state another owned version shares, or a live published base/pinned state, is lasting already.
-            if objects.owned_states.contains(&state.addr())
-                || rt.host.exts.states.base.get(&index).is_some_and(|b| b.addr() == state.addr())
-                || rt.host.exts.pinned_catch_ups.get(&index).is_some_and(|c| c.caught_up.addr() == state.addr())
-            {
-                continue;
-            }
-            let state = objects.copy_published(rt, state.ref_handle())?;
-            objects.owned_states.insert(state.borrow().addr());
-            states.insert(index, State::from(state));
-        }
-        rt.host.exts.versions[version - 1] = states;
+            !objects.owned_states.contains(&state.addr())
+                && !rt.host.exts.states.base.get(index).is_some_and(|b| b.addr() == state.addr())
+                && !rt.host.exts.pinned_catch_ups.get(index).is_some_and(|c| c.caught_up.addr() == state.addr())
+        })
+        .map(|(&index, state)| (index, state.clone()))
+        .collect();
+    let result = if pending.is_empty() {
         Ok(())
-    })();
+    } else {
+        let mut states = rt.host.exts.versions[version - 1].clone();
+        (|| {
+            for (index, state) in pending {
+                let state = objects.copy_published(rt, state.ref_handle())?;
+                objects.owned_states.insert(state.borrow().addr());
+                states.insert(index, State::from(state));
+            }
+            rt.host.exts.versions[version - 1] = states;
+            Ok(())
+        })()
+    };
     objects.versions.remove(&version);
     if result.is_ok() { objects.owned_versions.insert(version, State::of(ext)); }
     result
@@ -18004,11 +18054,13 @@ fn ordinary_ext_state<C: Core>(rt: &mut Rt<H<C>>, env_obj: Ref<'_>, idx: usize) 
         return Ok(None);
     }
     let v = exts_version(exts)?;
+    if realize::extension_scope(rt, v) != rt.host.exts.realizations.active() {
+        return Ok(None);
+    }
     if v != 0 {
         if v & (1 << 63) != 0
             || rt.host.exts.checked_views.contains_key(&v)
             || rt.host.exts.frozen_lsp_versions.contains(&v)
-            || realize::extension_scope(rt, v) != 0
         {
             return Ok(None);
         }
@@ -18041,8 +18093,9 @@ fn is_regular_init_cached<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, f: u32, n: R
         }
     };
     if let Some(idx) = idx && let Some(addr) = ordinary_ext_state_addr(rt, env, idx)? {
-        let cur_addr = rt.host.exts.not_regular_init_key.as_ref().map(|o| o.as_ref().map(State::addr));
-        if cur_addr != Some(addr) {
+        let module = rt.host.has_elab().then(|| rt.elab().module).unwrap_or(Name::ANON);
+        let cur_key = rt.host.exts.not_regular_init_key.as_ref().map(|(m, o)| (*m, o.as_ref().map(State::addr)));
+        if cur_key != Some((module, addr)) {
             rt.host.exts.not_regular_init.clear();
             let env_checked = Env::resolve(rt, env)?;
             let v = exts_version(env_checked.exts())?;
@@ -18051,7 +18104,7 @@ fn is_regular_init_cached<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, f: u32, n: R
             } else {
                 rt.host.exts.versions[v - 1].get(&idx).cloned().or_else(|| rt.host.exts.states.base.get(&idx).cloned())
             };
-            rt.host.exts.not_regular_init_key = Some(state);
+            rt.host.exts.not_regular_init_key = Some((module, state));
         }
         if rt.host.exts.not_regular_init.contains(&f) {
             return Ok(false);

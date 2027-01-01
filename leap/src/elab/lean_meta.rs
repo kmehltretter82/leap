@@ -219,7 +219,7 @@ pub struct MetaHost<C: Core> {
     info_empty_mctx: Option<Obj<lean_rt::views::MetavarContext>>,
     info_body_name: Option<Obj<lean_rt::views::Name>>,
     info_elab_ext_indices: Option<[usize; 4]>,
-    info_elaborators_key: Option<[Option<env::State>; 4]>,
+    info_elaborators_key: Option<(Name, [Option<env::State>; 4])>,
     info_elaborators: FxHashMap<(u8, u32), Obj<lean_rt::views::Name>>,
     boxed_fn_cache: FxHashMap<u32, u32>,
     /// The info tree conversion running, if any.
@@ -1656,11 +1656,13 @@ fn extra_mod_use_triples<C: Core>(rt: &mut Rt<MetaHost<C>>, out: Ref<'_, lean_rt
 pub(super) fn new_records<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State, env1: Ref<'_>, taken: &[(String, env::State, usize)]) -> lean_rt::interp::R<Obj<NewRecords>> {
     let mut ns_ext_name: Option<Obj<lean_rt::views::Name>> = None;
     let mut names = Vec::with_capacity(taken.len());
+    let mut wanted_mask = 0u64;
     for (name, o, _) in taken {
         let obj = o.clone().into_obj().downcast::<lean_rt::views::Name>().map_err(Trap)?;
         if name == env::NAMESPACES_EXT {
             ns_ext_name = Some(obj);
         } else {
+            wanted_mask |= 1u64 << records::ext_record_bucket(name);
             names.push(obj);
         }
     }
@@ -1668,7 +1670,7 @@ pub(super) fn new_records<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::St
     if !names.is_empty() {
         let names: Obj<lean_rt::view::Array<lean_rt::views::Name>> = Obj::array_of(names.into_iter());
         let since = rt.elab().command_records;
-        let (recent, held) = env::recent_entries(rt, since, env0_root, env::Env::of(env1)?)?;
+        let (recent, held) = env::recent_entries(rt, since, env0_root, env::Env::of(env1)?, wanted_mask)?;
         let recent = recent.into_obj().downcast().map_err(Trap)?;
         let held = held.into_obj().downcast().map_err(Trap)?;
         let out = lean_rt::calls::new_records(rt, env0_root.clone().into_obj(), env1.to_owned(), names, recent, held, lean_rt::typed::Erased)?;
@@ -8296,6 +8298,91 @@ pub(super) fn reset_forwarded_indices<C: Core>(elab: &mut Elab<C>) {
     state::replace_projection_counters(&mut meta.rt, Default::default());
 }
 
+fn task_context_idle<C: Core>(ctx: &TaskContext<C>) -> bool {
+    ctx.calls.forward_depth == 0
+        && ctx.calls.lean_frames == 0
+        && !ctx.calls.command
+        && ctx.calls.realizing.is_empty()
+        && ctx.calls.term_states.roots() == 0
+        && ctx.calls.simp_runs.is_empty()
+        && ctx.calls.info_conv.is_none()
+        && ctx.calls.fresh_marks.is_empty()
+        && ctx.in_native_calls.is_none()
+        && ctx.elaboration.sync.has_no_live_mctxs_readonly()
+}
+
+/// Whether every other cooperative fiber (including fiber 0) and every unstarted scheduled task has no
+/// active native elaboration call, fresh mark, or live `MetavarContext`. Fails closed on unexpected
+/// host-state types.
+pub(super) fn other_fibers_idle<C: Core>(rt: &Rt<MetaHost<C>>) -> bool {
+    rt.tasks.all_other_task_states(|host| match host.as_deref() {
+        None => true,
+        Some(b) => {
+            if let Some(fc) = b.downcast_ref::<FiberContext<C>>() {
+                fc.task.as_deref().is_none_or(task_context_idle)
+            } else if let Some(tc) = b.downcast_ref::<TaskContext<C>>() {
+                task_context_idle(tc)
+            } else {
+                false
+            }
+        }
+    })
+}
+
+/// Canonical liveness check shared by between-command variable resets, `independent_command_locals`,
+/// and post-scope scratch-term rewinds. When all structural guards pass, clears volatile host caches
+/// and sweeps unused local handle slots before checking `Sync::has_no_live_mctxs()`.
+pub(super) fn host_idle_for_reset<C: Core>(rt: &mut Rt<MetaHost<C>>) -> bool {
+    if rt.host.forward_depth != 0
+        || rt.host.lean_frames != 0
+        || rt.host.command
+        || !rt.host.realizing.is_empty()
+        || rt.host.term_states.roots() != 0
+        || !rt.host.simp_runs.is_empty()
+        || rt.host.info_conv.is_some()
+        || !rt.host.fresh_marks.is_empty()
+        || rt.host.suspended_calls.get() != 0
+        || rt.host.thrown_environment.is_some()
+        || !rt.host.elab_ref().info.trees.is_empty()
+        || !rt.host.elab_ref().info.frames.is_empty()
+        || rt.host.elab_ref().tactic_lctx.is_some()
+        || !other_fibers_idle(rt)
+    {
+        return false;
+    }
+    rt.host.clear_volatile_caches();
+    rt.host.hs.sweep_unused_local_entries();
+    rt.host.sync.has_no_live_mctxs()
+}
+
+impl<C: Core> MetaHost<C> {
+    /// Drop volatile per-command host caches that cannot affect observable Lean state.
+    pub(super) fn clear_volatile_caches(&mut self) {
+        self.direct_inst_cache.clear();
+        self.live_inst_cache = None;
+        self.reducible_target_cache = None;
+        self.unfold_reducible_caches.clear();
+        self.alpha_share_scratch = None;
+        self.simp_state_caches = None;
+        crate::shared::clear_map(&mut self.find_neg_cache);
+    }
+
+    /// Drop host caches that reference declaration-local terms or handles before ending a declaration or rewinding scratch terms.
+    pub(super) fn clear_term_caches(&mut self) {
+        self.exts.forget_tactics(&mut self.frozen_mctxs);
+        self.clear_volatile_caches();
+        self.info_projection = None;
+        self.info_history = Default::default();
+        self.smart_unfolding_cache = None;
+        self.option_diff_cache = None;
+        self.simp_reducible_cfg_cache = None;
+        self.simp_bases_cache = None;
+        crate::shared::clear_map(&mut self.simp_closest_cache);
+        self.simproc_bases_cache = None;
+        crate::shared::clear_map(&mut self.grind_parents);
+    }
+}
+
 pub fn forget_terms<C: Core>() {
     if keeps_terms::<C>() {
         return;
@@ -8307,25 +8394,9 @@ pub fn forget_terms<C: Core>() {
             m.rt.host.exts.forget_terms();
         }
         m.rt.host.sync.end_declaration();
-        let host = &mut m.rt.host;
-        host.exts.forget_tactics(&mut host.frozen_mctxs);
-        m.rt.host.reducible_target_cache = None;
-        m.rt.host.unfold_reducible_caches.clear();
-        m.rt.host.alpha_share_scratch = None;
-        m.rt.host.live_inst_cache = None;
-        m.rt.host.direct_inst_cache.clear();
-        crate::shared::clear_map(&mut m.rt.host.find_neg_cache);
-        m.rt.host.info_projection = None;
-        m.rt.host.info_history = Default::default();
         m.rt.host.term_states.clear();
         m.rt.host.macro_stacks.clear();
-        m.rt.host.smart_unfolding_cache = None;
-        m.rt.host.option_diff_cache = None;
-        m.rt.host.simp_reducible_cfg_cache = None;
-        m.rt.host.simp_bases_cache = None;
-        crate::shared::clear_map(&mut m.rt.host.simp_closest_cache);
-        m.rt.host.simproc_bases_cache = None;
-        crate::shared::clear_map(&mut m.rt.host.grind_parents);
+        m.rt.host.clear_term_caches();
         // Retire declaration handles after all host tables above have released their references.
         m.rt.host.hs.end_declaration();
     }
