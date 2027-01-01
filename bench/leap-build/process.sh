@@ -42,3 +42,24 @@ versions() {
 (set -e; versions lean) > stock || { cat stock; exit 1; }
 (set -e; versions "$work/lean") > actual || { cat actual; exit 1; }
 diff -u stock actual
+# A job of a build, in the project and in the dependency.
+mkdir -p job/dep
+echo "$LEAN_TOOLCHAIN" > job/lean-toolchain
+cp other/lean-toolchain other/Version.lean job/dep/
+cat > job/lakefile.lean <<'LEAN'
+import Lake
+open Lake DSL
+
+package job
+
+target versions pkg : Unit := do
+  for cwd in [pkg.dir, pkg.dir / "dep"] do
+    let out ← IO.Process.output { cmd := "lean", args := #["--run", (pkg.dir / "dep" / "Version.lean").toString], cwd := cwd }
+    logInfo s!"{out.exitCode}: {out.stdout}{out.stderr}"
+  return .nil
+LEAN
+ln -s "$repo/leap/target/release/leap-elab" lake
+(cd job && lake build versions | grep "info: [0-9]") > stock || { cat stock; exit 1; }
+rm -rf job/.lake
+(cd job && PATH=$work:$PATH lake build versions | grep "info: [0-9]") > actual || { cat actual; exit 1; }
+diff -u stock actual

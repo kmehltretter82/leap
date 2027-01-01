@@ -1904,6 +1904,8 @@ pub(crate) fn toolchain_set() -> PathBuf {
 /// Lean core's and LeapMeta's images and code from its artifacts, and no stock file (`LEAP_LEAN_PATH`).
 pub(crate) fn use_toolchain(set: &Path) {
     leap_sys::process::set_env_var("LEAP_TOOLCHAIN", set);
+    // As elan does, for what a job of the project runs: its version is this one's wherever it runs.
+    leap_sys::process::set_env_var("ELAN_TOOLCHAIN", lean_rt::patches::active().toolchain());
     leap_sys::process::remove_env_var("LEAP_LEAN_PATH");
 }
 
