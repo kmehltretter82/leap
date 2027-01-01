@@ -763,9 +763,6 @@ pub struct MVarDecl {
     pub depth: u32,
     pub user_name: Name,
     pub num_scope_args: u32,
-    /// An instance argument of an instance being tried: assignments must keep its type up to instances
-    /// transparency (Lean's `markInstanceTyped`).
-    pub instance_typed: bool,
 }
 
 impl MVarDecl {
@@ -787,8 +784,6 @@ pub struct Opts {
     pub lazy_whnf_core: bool,
     pub lazy_proj_delta: bool,
     pub implicit_bump: bool,
-    pub throw_on_stuck_after_app: bool,
-    pub respect_instance_search_types: bool,
     pub reducible_class_field: bool,
     pub canon_instances: bool,
     /// `maxSynthPendingDepth`
@@ -920,8 +915,6 @@ impl Default for Opts {
             lazy_whnf_core: true,
             lazy_proj_delta: true,
             implicit_bump: true,
-            throw_on_stuck_after_app: false,
-            respect_instance_search_types: true,
             reducible_class_field: true,
             canon_instances: true,
             max_synth_pending_depth: 1,
@@ -1016,8 +1009,6 @@ impl Opts {
             | (!self.lazy_whnf_core as u8) << 2
             | (!self.lazy_proj_delta as u8) << 3
             | (!self.implicit_bump as u8) << 4
-            | (self.throw_on_stuck_after_app as u8) << 5
-            | (!self.respect_instance_search_types as u8) << 6
             | (!self.reducible_class_field as u8) << 7
     }
 
@@ -1037,8 +1028,6 @@ impl Opts {
             "backward.isDefEq.lazyWhnfCore" => self.lazy_whnf_core = on,
             "backward.isDefEq.lazyProjDelta" => self.lazy_proj_delta = on,
             "backward.isDefEq.implicitBump" => self.implicit_bump = on,
-            "backward.isDefEq.throwOnStuckAfterApp" => self.throw_on_stuck_after_app = on,
-            "backward.isDefEq.respectTransparency.instanceSearchTypes" => self.respect_instance_search_types = on,
             "backward.whnf.reducibleClassField" => self.reducible_class_field = on,
             "backward.synthInstance.canonInstances" => self.canon_instances = on,
             "maxSynthPendingDepth" => self.max_synth_pending_depth = value.parse().expect("maxSynthPendingDepth: number expected"),
@@ -3716,7 +3705,7 @@ impl Meta {
 
     pub fn new_mvar_in(&mut self, ty: Expr, lctx: Ctx, kind: MKind, user_name: Name) -> Expr {
         let id = self.mvars.len() as u32;
-        self.mvars.push(MVarDecl { ty, lctx, kind, depth: self.depth, user_name, num_scope_args: 0, instance_typed: false });
+        self.mvars.push(MVarDecl { ty, lctx, kind, depth: self.depth, user_name, num_scope_args: 0 });
         if lctx != UNDECLARED && !user_name.is_anon() {
             self.user_names.insert(user_name, id);
         }
@@ -4131,7 +4120,7 @@ impl Meta {
     /// preserving the previous declaration and `user_names` entry on rollback.
     pub fn undeclare_mvar(&mut self, m: u32, name: Name) {
         let ty = self.st.mvar(m);
-        let d = MVarDecl { ty, lctx: UNDECLARED, kind: MKind::Natural, depth: u32::MAX, user_name: name, num_scope_args: 0, instance_typed: false };
+        let d = MVarDecl { ty, lctx: UNDECLARED, kind: MKind::Natural, depth: u32::MAX, user_name: name, num_scope_args: 0 };
         self.redeclare_mvar_decl(m, d);
     }
     fn redeclare_mvar_decl(&mut self, m: u32, d: MVarDecl) {

@@ -4828,8 +4828,7 @@ def realizationNativeOptions (opts : Options) : Array String := #[
   toString (backward.inferInstanceAs.wrap.get opts), toString (backward.inferInstanceAs.wrap.instances.get opts),
   toString (backward.inferInstanceAs.wrap.data.get opts), toString (Lean.Meta.autoLift.get opts),
   toString (backward.isDefEq.lazyWhnfCore.get opts), toString (backward.isDefEq.lazyProjDelta.get opts),
-  toString (backward.isDefEq.implicitBump.get opts), toString (backward.isDefEq.throwOnStuckAfterApp.get opts),
-  toString (backward.isDefEq.respectTransparency.instanceSearchTypes.get opts),
+  toString (backward.isDefEq.implicitBump.get opts),
   toString (backward.whnf.reducibleClassField.get opts), toString (backward.synthInstance.canonInstances.get opts),
   toString (Lean.Meta.simp.rfl.checkTransparency.get opts)]
 

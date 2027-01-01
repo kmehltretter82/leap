@@ -57,7 +57,6 @@ struct MetaVar {
     depth: u32,
     user_name: u32,
     num_scope_args: u32,
-    instance_typed: bool,
 }
 
 /// The local native state a proof branch reads, with every store handle in one term packet.
@@ -154,7 +153,6 @@ impl BranchContext {
                 depth: d.depth,
                 user_name: roots.name(d.user_name),
                 num_scope_args: d.num_scope_args,
-                instance_typed: d.instance_typed,
             })
             .collect();
         let user_names = m
@@ -297,7 +295,6 @@ impl BranchContext {
                 depth: d.depth,
                 user_name: names[d.user_name as usize],
                 num_scope_args: d.num_scope_args,
-                instance_typed: d.instance_typed,
             })
             .collect();
         m.user_names = self

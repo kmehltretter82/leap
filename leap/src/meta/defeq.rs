@@ -102,7 +102,7 @@ impl Cfg {
         [self.proj_none, self.proj_i, self.proj_yes, self.no_iota, self.no_beta, self.no_zeta, self.no_zeta_have, self.no_zeta_unused, self.eta_not_classes, self.no_unification_hints]
             .iter().enumerate().fold(0, |acc, (i, &b)| acc | ((b as u32) << i))
     }
-    /// The configuration with Lean's `withImplicitConfig`, `withExactInstancesConfig` and `withInferTypeConfig`
+    /// The configuration with Lean's `withImplicitConfig` and `withInferTypeConfig`
     /// settings: `beta`, `iota`, `zeta` and `zetaHave` on, `proj := .yesWithDelta`.
     pub fn full_reduction(&self) -> Cfg {
         Cfg { no_beta: false, no_iota: false, no_zeta: false, no_zeta_have: false, proj_i: false, proj_none: false, proj_yes: false, ..*self }
@@ -590,12 +590,8 @@ impl Meta {
                     return Ok(false);
                 }
             } else if self.is_eta_unassigned_mvar(x) || self.is_eta_unassigned_mvar(y) {
-                let ok = if self.opts.respect_transparency && (info.bi == BI::Inst || self.opts.implicit_bump) {
-                    self.with_implicit_config(|m| m.defeq(x, y))?
-                } else {
-                    self.defeq(x, y)?
-                };
-                if !ok {
+                // In 4.34 the first pass uses the current transparency even for implicit arguments.
+                if !self.defeq(x, y)? {
                     return Ok(false);
                 }
             } else {
@@ -749,27 +745,6 @@ impl Meta {
             return Ok(false);
         };
         let mt = self.mvar_ty_here(m);
-        if self.opts.respect_instance_search_types && self.mvars[m as usize].instance_typed {
-            // The value must have the instance's type up to instances transparency, or be the synthesized
-            // instance (`backward.isDefEq.respectTransparency.instanceSearchTypes`).
-            let v = self.instantiate_mvars(v);
-            if self.spine_mvars_admissible(v) {
-                let vt = self.infer(v)?;
-                if self.check_types_for_instance_typed(mt, vt, v)? {
-                    if !self.is_assigned(m) {
-                        self.assign(m, v);
-                    }
-                    return Ok(true);
-                }
-            }
-            return self.checkpoint_defeq(true, |me| {
-                if !me.synth_pending(m)? {
-                    return Ok(false);
-                }
-                let inst = me.instantiate_mvars(mvar);
-                me.defeq(v, inst)
-            });
-        }
         let vt = self.infer(v)?;
         let ok = if self.respect_transparency_at_types() {
             self.with_implicit_config(|me| me.defeq(mt, vt))?
@@ -798,51 +773,6 @@ impl Meta {
     }
     pub(crate) fn respect_transparency_at_types(&self) -> bool {
         self.opts.respect_transparency && self.opts.respect_transparency_types
-    }
-    /// Lean's `checkTypesForInstanceTypedMVarAssignment`.
-    fn check_types_for_instance_typed(&mut self, mt: Expr, vt: Expr, v: Expr) -> R<bool> {
-        if self.with_trans(T::Instances, |me| me.defeq(mt, vt))? {
-            return Ok(true);
-        }
-        if !matches!(self.st.get(mt), E::Pi(..)) {
-            return Ok(false);
-        }
-        let t = if self.respect_transparency_at_types() { T::Implicit } else { T::Default };
-        if !self.with_at_least(t, |me| me.defeq(mt, vt))? {
-            return Ok(false);
-        }
-        let saved = self.lctx;
-        let r = (|| {
-            let (xs, body) = self.forall_telescope(mt);
-            let vx = self.st.apps(v, &xs);
-            let vxt = self.infer(vx)?;
-            self.with_trans(T::Instances, |me| me.defeq(body, vxt))
-        })();
-        self.lctx = saved;
-        r
-    }
-    fn mvar_admissible(&self, m: u32) -> bool {
-        if let Some(d) = self.dassign.get(&m) {
-            return self.mvar_admissible(d.pending);
-        }
-        // `isInstanceTyped <||> isReadOnlyOrSyntheticOpaque`.
-        let d = &self.mvars[m as usize];
-        d.instance_typed || d.depth != self.depth || d.kind == MKind::SyntheticOpaque && !self.cfg.assign_synthetic_opaque
-    }
-    /// Lean's `spineMVarsAdmissible`.
-    pub(crate) fn spine_mvars_admissible(&self, e: Expr) -> bool {
-        if !self.st.has_mvar(e) {
-            return true;
-        }
-        match self.st.get(e) {
-            E::MVar(m) => self.mvar_admissible(m),
-            E::App(f, _) => self.spine_mvars_admissible(f),
-            E::Lam(_, _, _, b) => self.spine_mvars_admissible(b),
-            E::Let(_, _, v, b, _) => self.spine_mvars_admissible(v) && self.spine_mvars_admissible(b),
-            E::Proj(_, _, x) => self.spine_mvars_admissible(x),
-            E::MData(_, x) => self.spine_mvars_admissible(x),
-            _ => true,
-        }
     }
 
     /// The value to assign to `?m` such that `?m fvars := v`, with scope and occurs checks.
@@ -1962,12 +1892,9 @@ impl Meta {
                     Ok(false)
                 }
             }
-            (E::App(..), E::App(..)) => {
-                if self.defeq_app(t, s)? {
-                    return Ok(true);
-                }
-                self.app_fallback(t, s)
-            }
+            // In 4.34 isDefEqApp tries isDefEqOnFailure immediately. If that
+            // also returns false, isExprDefEqExpensive still tries late cases.
+            (E::App(..), E::App(..)) if self.defeq_app(t, s)? || self.on_failure(t, s)? => Ok(true),
             _ => match self.late_special(t, s)? {
                 LB::True => Ok(true),
                 LB::False => Ok(false),
@@ -2670,38 +2597,6 @@ impl Meta {
             if !(self.info.unification_hints.entries.is_empty() && self.unification_hint_scope.is_empty() && self.hint_overlay.is_none()) {
                 return Ok(self.try_unification_hints(t, s)? || self.try_unification_hints(s, t)?);
             }
-        }
-        Ok(false)
-    }
-
-    fn app_fallback(&mut self, t: Expr, s: Expr) -> R<bool> {
-        if self.opts.throw_on_stuck_after_app {
-            if self.on_failure(t, s)? {
-                return Ok(true);
-            }
-            return match self.late_special(t, s)? {
-                LB::True => Ok(true),
-                LB::False => Ok(false),
-                LB::Undef => self.on_failure(t, s),
-            };
-        }
-        let saved = self.save();
-        let r = match self.on_failure(t, s) {
-            Ok(b) => Some(b),
-            Err(ex) if ex.is_stuck() => {
-                self.restore(saved);
-                None
-            }
-            Err(e) => return Err(e),
-        };
-        if r == Some(true) {
-            return Ok(true);
-        }
-        if self.late_special(t, s)? == LB::True {
-            return Ok(true);
-        }
-        if r.is_none() {
-            return Err(Ex::stuck());
         }
         Ok(false)
     }

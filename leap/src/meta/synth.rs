@@ -2006,12 +2006,6 @@ impl Meta {
                 lparams_start = 0;
                 lparams_len = 0;
             };
-            for &i in inst.synth_order.iter() {
-                if let Some(&g) = mvars.get(i as usize) {
-                    let E::MVar(gm) = self.st.get(g) else { unreachable!() };
-                    self.mvars[gm as usize].instance_typed = true;
-                }
-            }
             let i0 = if self.trace_tc { crate::instr::count() } else { 0 };
             self.trace_action(Class::TryResolve, |me| {
                 let ok = me.is_def_eq(body, ity);
