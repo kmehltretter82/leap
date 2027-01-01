@@ -1208,28 +1208,24 @@ impl Conv {
 
     fn tactic_context<C: Core>(&mut self, rt: &mut Rt<H<C>>, point: &TacticState, extra_goals: &[u32], mut roots: TacticRoots) -> R<Obj<MetavarContext>> {
         roots.terms.extend(point.goals.iter().chain(extra_goals).map(|&g| rt.elab().m.st().mvar(g)));
+        if let Some(&i) = self.tactic_contexts.get(&point.version) {
+            let (_, pending, _, target) = &mut self.pending_contexts[i];
+            pending.terms.extend(roots.terms);
+            pending.locals.extend(roots.locals);
+            return Ok(target.clone());
+        }
+        self.tactic_contexts.insert(point.version.clone(), self.pending_contexts.len());
         self.pending_context(rt, &point.version, roots)
     }
 
-    /// The context of `version` for readers of `roots`, which `finish_tactics` fills in.
+    /// A context of `version` for readers of `roots`, which `finish_tactics` fills in.
     fn pending_context<C: Core>(&mut self, rt: &mut Rt<H<C>>, version: &TacticVersion, roots: TacticRoots) -> R<Obj<MetavarContext>> {
-        let i = match self.tactic_contexts.get(version) {
-            Some(&i) => i,
-            None => {
-                let empty = empty_mctx_obj(rt)?;
-                let shell = Shell::of(empty.borrow().erase());
-                let target = shell.object().downcast::<MetavarContext>().expect("MetavarContext shell");
-                drop(empty);
-                let i = self.pending_contexts.len();
-                self.pending_contexts.push((version.clone(), TacticRoots::default(), shell, target));
-                self.tactic_contexts.insert(version.clone(), i);
-                i
-            }
-        };
-        let (_, pending, _, target) = &mut self.pending_contexts[i];
-        pending.terms.extend(roots.terms);
-        pending.locals.extend(roots.locals);
-        Ok(target.clone())
+        let empty = empty_mctx_obj(rt)?;
+        let shell = Shell::of(empty.borrow().erase());
+        let target = shell.object().downcast::<MetavarContext>().expect("MetavarContext shell");
+        drop(empty);
+        self.pending_contexts.push((version.clone(), roots, shell, target.clone()));
+        Ok(target)
     }
 
     /// Each recorded state shares one projection of everything the converted trees read in
@@ -2437,6 +2433,8 @@ fn frozen_mctx_in<C: Core>(rt: &mut Rt<H<C>>, m: Ref<'_, MetavarContext>) -> R<O
             let (version, roots) = (version.clone(), roots.clone());
             let defer = c.mctx_shell.is_some();
             with_conv(rt, |cv, rt| {
+                // By itself, though another live context can be of the same version: an assignment that only one's roots
+                // reach is not in the other.
                 let frozen = if defer { cv.pending_context(rt, &version, roots)? } else {
                     let frozen = cv.saved_context(rt, &version, &roots)?;
                     rt.host.frozen_mctxs.insert(frozen.borrow(), ContextStorage::Frozen);
@@ -3278,6 +3276,63 @@ mod tests {
                 }
                 state::sync(rt, base.borrow()).unwrap();
                 rt.host.sync.end_declaration();
+            });
+        }).unwrap().join().unwrap();
+    }
+
+    /// Two live contexts of one version, one of which reaches the assigned variable of a nested declaration, frozen in one
+    /// conversion: the other doesn't get that assignment.
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn live_contexts_of_one_version_keep_their_own_roots() {
+        use crate::elab::lean_meta::lend::Lend as _;
+        use crate::meta::{MKind, projection::TacticVersion};
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            super::super::set_imports(&["Lean".into()]);
+            let mut meta = super::super::Meta::<crate::meta::Meta>::load().expect("meta image");
+            let mut elab = crate::elab::Elab::new(crate::meta::Meta::new(
+                crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default(),
+            ));
+            let m = &mut elab.m;
+            let prop = m.st.prop();
+            let local = m.push_local_raw(Name::ANON, prop, None, crate::expr::BI::Default);
+            let goal = m.new_mvar(prop, MKind::Natural);
+            let outer = m.enter_tactic_scope();
+            let nested = m.new_mvar(prop, MKind::Natural);
+            m.leave_tactic_scope(outer);
+            let E::MVar(n) = m.st.get(nested) else { unreachable!() };
+            m.assign(n, local);
+            let version = TacticVersion::capture(m);
+            meta.rt.with_test_elab(&mut elab, |rt| {
+                let conv = |live| Conv::new(std::array::from_fn(|_| Obj::<lean::Name>::of_str("_uniq")), [0; 3], Obj::scalar(0), None, None, live, false);
+                let assigned = |context: &Obj<MetavarContext>, id: Obj<lean::Name>| phm::id_value(context.borrow().e_assignment(), id.borrow()).is_some();
+                // Each live conversion continues the one before.
+                let mut last = conv(true);
+                let live = [nested, goal].map(|root| {
+                    let mut next = conv(true);
+                    next.last_projection = last.last_projection.take();
+                    next.tactic_history = std::mem::take(&mut last.tactic_history);
+                    let context = next.pending_context(rt, &version, TacticRoots { terms: vec![root], locals: vec![] }).unwrap();
+                    next.finish_tactics(rt).unwrap();
+                    last = next;
+                    context
+                });
+                assert_eq!([0, 1].map(|k| assigned(&live[k], last.mvar(rt, n))), [true, false]);
+                for order in [[0, 1], [1, 0]] {
+                    let empty = empty_mctx_obj(rt).unwrap();
+                    let mut freezing = conv(false);
+                    freezing.mctx_shell = Some(Shell::of(empty.borrow().erase()));
+                    rt.host.info_conv = Some(Box::new(freezing));
+                    let frozen = order.map(|k| (k, frozen_mctx_in(rt, live[k].borrow()).unwrap()));
+                    // A context read again is the same one.
+                    assert!(frozen_mctx_in(rt, live[order[0]].borrow()).unwrap().borrow().same(frozen[0].1.borrow()));
+                    let mut freezing = rt.host.info_conv.take().unwrap();
+                    freezing.finish_tactics(rt).unwrap();
+                    fill_context(freezing.mctx_shell.take().unwrap(), empty.borrow());
+                    for (k, context) in &frozen {
+                        assert_eq!(assigned(context, freezing.mvar(rt, n)), *k == 0, "context {k} of {order:?}");
+                    }
+                }
             });
         }).unwrap().join().unwrap();
     }
