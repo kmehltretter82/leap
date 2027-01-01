@@ -633,6 +633,10 @@ pub(crate) fn yield_to_zygote() {
     let now = leap_sys::uv::getpriority(0).unwrap_or_else(|err| panic!("a lane's priority: {}", std::io::Error::from_raw_os_error(-err)));
     if now >= LANE { return; }
     let err = leap_sys::uv::setpriority(0, LANE);
+    // Sandboxed macOS processes can read their priority but may be denied even
+    // a decrease. Keep the inherited priority in that case. This hint affects
+    // scheduling alone, and panicking here also tears down the kernel worker.
+    if cfg!(target_os = "macos") && err == -libc::EPERM { return; }
     if err != 0 {
         panic!("lower a lane's priority: {}", std::io::Error::from_raw_os_error(-err));
     }
