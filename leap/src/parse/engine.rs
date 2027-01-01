@@ -126,7 +126,6 @@ pub enum P {
     Lean(u32, Name, Rc<PInfo>),
     /// A parser structure: its function and its info.
     Mk(Pid, Rc<PInfo>),
-    WithForbiddens(Rc<[Arc<str>]>, Pid),
     /// `withoutVersoSyntax`, `ifVersoFn` and `ifVersoModuleDocsFn` (with `true`).
     WithoutVerso(Pid),
     IfVerso(Pid, Pid, bool),
@@ -897,7 +896,6 @@ impl Graph {
             | PView::WithResetCache(q)
             | PView::SetExpected(_, q)
             | PView::Recover(q, _)
-            | PView::WithForbiddens(_, q)
             | PView::WithoutVerso(q)
             | PView::WithSetOption(q, _)
             | PView::WithOpen(q, _)
@@ -1293,7 +1291,7 @@ impl Graph {
             PView::Pp(_) => Action::Ready(PInfo::eps()),
             PView::PpWrap(_, q) | PView::SepByIndent { inner: q, .. } | PView::LeadingNode { inner: q, .. } | PView::TrailingNode { inner: q, .. } => Action::Delegate(q),
             PView::Node(n, q) | PView::TrailingNodeAux(n, q) => Action::Node(n, q),
-            PView::Alias(q) | PView::Atomic(q) | PView::Lookahead(q) | PView::Many1NoAntiquot(q) | PView::TokenWithAntiquot(q) | PView::WithPosition(q) | PView::WithPositionAfterLinebreak(q) | PView::AddQuotDepth(_, q) | PView::SuppressInsideQuot(q) | PView::WithoutPosition(q) | PView::WithForbidden(_, q) | PView::WithoutForbidden(q) | PView::WithCache(_, q) | PView::WithResetCache(q) | PView::SetExpected(_, q) | PView::Recover(q, _) | PView::WithForbiddens(_, q) | PView::WithoutVerso(q) | PView::WithSetOption(q, _) | PView::WithOpen(q, _) => Action::Delegate(q),
+            PView::Alias(q) | PView::Atomic(q) | PView::Lookahead(q) | PView::Many1NoAntiquot(q) | PView::TokenWithAntiquot(q) | PView::WithPosition(q) | PView::WithPositionAfterLinebreak(q) | PView::AddQuotDepth(_, q) | PView::SuppressInsideQuot(q) | PView::WithoutPosition(q) | PView::WithForbidden(_, q) | PView::WithoutForbidden(q) | PView::WithCache(_, q) | PView::WithResetCache(q) | PView::SetExpected(_, q) | PView::Recover(q, _) | PView::WithoutVerso(q) | PView::WithSetOption(q, _) | PView::WithOpen(q, _) => Action::Delegate(q),
             PView::AndThen(a, b) | PView::WithAntiquotSuffixSplice(_, a, b) => Action::Seq(a, b),
             PView::OrElse(a, b) | PView::WithAntiquot(a, b, _) => Action::Merge(a, b),
             PView::OptionalNoAntiquot(q) => Action::Opt(q),
@@ -2008,7 +2006,7 @@ pub struct Ctx {
     pub quot_depth: u32,
     pub suppress_inside_quot: bool,
     pub saved_pos: Option<u32>,
-    pub forbidden: Rc<Vec<Arc<str>>>,
+    pub forbidden: Option<Arc<str>>,
     pub scope: Arc<Scope>,
     /// Namespaces opened by an enclosing `open … in` in the command being parsed.
     pub opened: Rc<Vec<Name>>,
@@ -2019,7 +2017,7 @@ pub struct Ctx {
 
 impl Ctx {
     fn same_cacheable(&self, o: &Ctx) -> bool {
-        self.prec == o.prec && self.quot_depth == o.quot_depth && self.suppress_inside_quot == o.suppress_inside_quot && self.saved_pos == o.saved_pos && (Rc::ptr_eq(&self.forbidden, &o.forbidden) || self.forbidden == o.forbidden)
+        self.prec == o.prec && self.quot_depth == o.quot_depth && self.suppress_inside_quot == o.suppress_inside_quot && self.saved_pos == o.saved_pos && self.forbidden == o.forbidden
     }
 }
 
@@ -2401,17 +2399,7 @@ impl<'a> Engine<'a> {
                     Err(e) => self.lex_error(e, s),
                 }
             }
-            PView::IdentNoAntiquot => {
-                let (ini, pos) = (s.size(), s.pos);
-                self.expect_token(self.k.ident, "identifier", c, s);
-                if !c.forbidden.is_empty()
-                    && !s.has_error()
-                    && let Stx::Ident(_, raw, _, _) = s.back()
-                    && c.forbidden.iter().any(|f| &**f == raw.slice(self.src))
-                {
-                    s.mk_error_at("forbidden token", pos, Some(ini));
-                }
-            }
+            PView::IdentNoAntiquot => self.expect_token(self.k.ident, "identifier", c, s),
             PView::RawIdentNoAntiquot => {
                 let i = s.pos;
                 if self.at_end(i) {
@@ -2575,17 +2563,12 @@ impl<'a> Engine<'a> {
                 self.run(p, &c2, s);
             }
             PView::WithForbidden(tk, p) => {
-                if c.forbidden.iter().any(|x| &**x == tk) {
-                    self.run(p, c, s);
-                } else {
-                    let mut f = (*c.forbidden).clone();
-                    f.push(tk.into());
-                    let c2 = Ctx { forbidden: Rc::new(f), ..c.clone() };
-                    self.run(p, &c2, s);
-                }
+                // In 4.33 a nested `withForbidden` replaces its enclosing token.
+                let c2 = Ctx { forbidden: Some(tk.into()), ..c.clone() };
+                self.run(p, &c2, s);
             }
             PView::WithoutForbidden(p) => {
-                let c2 = Ctx { forbidden: Rc::new(Vec::new()), ..c.clone() };
+                let c2 = Ctx { forbidden: None, ..c.clone() };
                 self.run(p, &c2, s);
             }
             PView::Eoi => {
@@ -2633,22 +2616,6 @@ impl<'a> Engine<'a> {
             PView::Skip | PView::Pp(_) => {}
             PView::PpWrap(_, q) | PView::SepByIndent { inner: q, .. } | PView::LeadingNode { inner: q, .. } | PView::TrailingNode { inner: q, .. } => self.run(q, c, s),
             PView::Mk(f, _) => self.run(f, c, s),
-            PView::WithForbiddens(tks, p) => {
-                let f = if c.forbidden.is_empty() {
-                    tks.to_rc_vec()
-                } else {
-                    let mut f = (*c.forbidden).clone();
-                    let n = f.len();
-                    tks.for_each(|t| {
-                        if !f[..n].iter().any(|x| &**x == t) {
-                            f.push(t.into());
-                        }
-                    });
-                    f
-                };
-                let c2 = Ctx { forbidden: Rc::new(f), ..c.clone() };
-                self.run(p, &c2, s);
-            }
             PView::WithoutVerso(p) => {
                 let c2 = Ctx { verso: false, ..c.clone() };
                 let drop = std::mem::replace(&mut s.drop, 0);
@@ -3443,7 +3410,7 @@ impl<'a> Engine<'a> {
                 let stx = match t.kind {
                     Kind::Atom => {
                         let v = &self.src[t.start..t.stop];
-                        if c.forbidden.iter().any(|f| **f == *v) {
+                        if c.forbidden.as_deref() == Some(v) {
                             s.mk_error_at("forbidden token", i, None);
                             return;
                         }

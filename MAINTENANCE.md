@@ -13,6 +13,14 @@ retains the size check that sends large allocations to `mi_malloc`.
 The version header keeps the x86-64 platform template that Leap replaces
 with the actual target when it writes a project's headers.
 
+Lean 4.33's command state ends at `snapshotTasks`. The command and
+module linters share one task. `Meta.Config` has 19 fields and its key ends
+at bit 22. When Leap requests matcher reduction, LeapMeta sets
+`Meta.Context.canUnfold?` to `canUnfoldAtMatcher`. The parser context
+accepts one optional forbidden token. Nested restrictions replace the
+outer token, and identifiers remain valid. Parser caches use format 7
+to keep them separate from tables with the newer combinator.
+
 Before using this branch, regenerate and compare the Lean bindings, check the
 runtime identity on the target platform and record the actual 4.33.1 artifact
 format hashes from the fixture tests. Until then the recorded hashes are
@@ -31,7 +39,7 @@ to check constructor layouts.
 ```sh
 cargo check --locked --manifest-path leap/Cargo.toml --all-targets
 cargo test --locked --manifest-path leap/Cargo.toml -p lean-rt --test toolchain_ir -- --include-ignored
-cargo test --locked --manifest-path leap/Cargo.toml --bin leap-elab -- format_fixtures:: kernel_section_format core_context_434_preserves_fields_at_depth
+cargo test --locked --manifest-path leap/Cargo.toml --bin leap-elab -- format_fixtures:: kernel_section_format core_context_434_preserves_fields_at_depth forbidden_token_433_is_scoped_and_only_applies_to_atoms
 cargo test --locked --manifest-path leap/Cargo.toml --lib -- the_format_digest_is_recorded toolchain_key_preserves_linux_values_and_separates_platforms
 ```
 

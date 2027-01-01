@@ -381,7 +381,7 @@ impl<'a, 'b, 'c> Parenthesizer<'a, 'b, 'c> {
                 self.st.cont_prec = None;
                 self.run(q)
             }
-            PView::AddQuotDepth(_, q) | PView::SuppressInsideQuot(q) | PView::Atomic(q) | PView::WithoutPosition(q) | PView::WithForbidden(_, q) | PView::WithoutForbidden(q) | PView::WithCache(_, q) | PView::WithResetCache(q) | PView::SetExpected(_, q) | PView::WithoutInfo(q) | PView::WithForbiddens(_, q) | PView::WithoutVerso(q) | PView::WithOpen(q, _) | PView::Recover(q, _) | PView::Mk(q, _) | PView::PpWrap(_, q) => self.run(q),
+            PView::AddQuotDepth(_, q) | PView::SuppressInsideQuot(q) | PView::Atomic(q) | PView::WithoutPosition(q) | PView::WithForbidden(_, q) | PView::WithoutForbidden(q) | PView::WithCache(_, q) | PView::WithResetCache(q) | PView::SetExpected(_, q) | PView::WithoutInfo(q) | PView::WithoutVerso(q) | PView::WithOpen(q, _) | PView::Recover(q, _) | PView::Mk(q, _) | PView::PpWrap(_, q) => self.run(q),
             PView::SepByIndent { inner, .. } => self.run(inner),
             PView::OptionalNoAntiquot(q) => self.visit_args(|f| f.run(q)),
             PView::ManyNoAntiquot(q) | PView::Many1NoAntiquot(q) => self.many(q),

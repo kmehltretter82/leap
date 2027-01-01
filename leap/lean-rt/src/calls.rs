@@ -915,15 +915,15 @@ pub fn parser_context_parts<H: Host>(rt: &mut Rt<H>, c: Ref<'_, Any>) -> R<Obj<P
     rt.call_stub(150, (c, ))
 }
 
-/// `Leap.cacheableContext : Nat → Nat → Bool → Option Nat → Array String → Lean.Parser.CacheableParserContext`
+/// `Leap.cacheableContext : Nat → Nat → Bool → Option Nat → Option String → Lean.Parser.CacheableParserContext`
 #[inline(always)]
-pub fn cacheable_context<H: Host>(rt: &mut Rt<H>, prec: Obj<Nat>, quot_depth: Obj<Nat>, suppress_inside_quot: bool, saved_pos: Obj<Opt<Nat>>, forbidden_tks: Obj<Array<Str>>) -> R<Obj<Any>> {
-    rt.call_stub(151, (prec, quot_depth, suppress_inside_quot, saved_pos, forbidden_tks, ))
+pub fn cacheable_context<H: Host>(rt: &mut Rt<H>, prec: Obj<Nat>, quot_depth: Obj<Nat>, suppress_inside_quot: bool, saved_pos: Obj<Opt<Nat>>, forbidden_tk: Obj<Opt<Str>>) -> R<Obj<Any>> {
+    rt.call_stub(151, (prec, quot_depth, suppress_inside_quot, saved_pos, forbidden_tk, ))
 }
 
-/// `Leap.cacheableContextParts : Lean.Parser.CacheableParserContext → Prod Nat (Prod Nat (Prod Bool (Prod (Option Nat) (Array String))))`
+/// `Leap.cacheableContextParts : Lean.Parser.CacheableParserContext → Prod Nat (Prod Nat (Prod Bool (Prod (Option Nat) (Option String))))`
 #[inline(always)]
-pub fn cacheable_context_parts<H: Host>(rt: &mut Rt<H>, c: Obj<Any>) -> R<Obj<Prod<Nat, Prod<Nat, Prod<Any, Prod<Opt<Nat>, Array<Str>>>>>>> {
+pub fn cacheable_context_parts<H: Host>(rt: &mut Rt<H>, c: Obj<Any>) -> R<Obj<Prod<Nat, Prod<Nat, Prod<Any, Prod<Opt<Nat>, Opt<Str>>>>>>> {
     rt.call_stub(152, (c, ))
 }
 
@@ -3660,8 +3660,8 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("Leap.parserState", Sig { params: &[<Ref<'static, Str> as Param>::PASS, <Obj<SyntaxStack> as Param>::PASS, <Obj<Nat> as Param>::PASS, <Obj<Nat> as Param>::PASS, <Obj<Opt<ParserError>> as Param>::PASS, <Obj<Array<Prod<Nat, Prod<SyntaxStack, ParserError>>>> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
     ("Leap.parserStateParts", Sig { params: &[<Ref<'static, Any> as Param>::PASS], result: <Obj<Prod<SyntaxStack, Prod<Nat, Prod<Nat, Prod<Opt<ParserError>, Array<Prod<Nat, Prod<SyntaxStack, ParserError>>>>>>>> as Param>::PASS }),
     ("Leap.parserContextParts", Sig { params: &[<Ref<'static, Any> as Param>::PASS], result: <Obj<Prod<Str, Prod<Str, Prod<Any, DataTrie<Str>>>>> as Param>::PASS }),
-    ("Leap.cacheableContext", Sig { params: &[<Obj<Nat> as Param>::PASS, <Obj<Nat> as Param>::PASS, <bool as Param>::PASS, <Obj<Opt<Nat>> as Param>::PASS, <Obj<Array<Str>> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
-    ("Leap.cacheableContextParts", Sig { params: &[<Obj<Any> as Param>::PASS], result: <Obj<Prod<Nat, Prod<Nat, Prod<Any, Prod<Opt<Nat>, Array<Str>>>>>> as Param>::PASS }),
+    ("Leap.cacheableContext", Sig { params: &[<Obj<Nat> as Param>::PASS, <Obj<Nat> as Param>::PASS, <bool as Param>::PASS, <Obj<Opt<Nat>> as Param>::PASS, <Obj<Opt<Str>> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
+    ("Leap.cacheableContextParts", Sig { params: &[<Obj<Any> as Param>::PASS], result: <Obj<Prod<Nat, Prod<Nat, Prod<Any, Prod<Opt<Nat>, Opt<Str>>>>>> as Param>::PASS }),
     ("Leap.parserInfoParts", Sig { params: &[<Obj<Any> as Param>::PASS], result: <Obj<Prod<FirstTokens, Prod<List<Str>, Array<Name>>>> as Param>::PASS }),
     ("Leap.nativeParser", Sig { params: &[<Obj<Nat> as Param>::PASS, <Obj<Opt<Prod<FirstTokens, Prod<List<Str>, Array<Name>>>>> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
     ("Lean.Parser.parserAliasesRef", Sig { params: &[], result: <Obj<StRef<TreeImpl<Name, Any>>> as Param>::PASS }),

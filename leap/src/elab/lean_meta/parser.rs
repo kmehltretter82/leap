@@ -401,7 +401,7 @@ fn tokens<C: Core>(rt: &mut Rt<H<C>>, table: &TokenTable) -> R<Obj<lean::DataTri
 /// The `CacheableParserContext` of `ctx`.
 fn cacheable<C: Core>(rt: &mut Rt<H<C>>, ctx: &Ctx) -> R<Obj> {
     let saved = ctx.saved_pos.map_or_else(Obj::none, |p| Obj::some(Obj::<Nat>::small(p as usize)));
-    let forbidden = Obj::array_of(ctx.forbidden.iter().map(|t| Obj::<Str>::string_of(t)));
+    let forbidden = ctx.forbidden.as_deref().map_or_else(Obj::none, |t| Obj::some(Obj::<Str>::string_of(t)));
     lean_rt::calls::cacheable_context(rt, Obj::small(ctx.prec as usize), Obj::small(ctx.quot_depth as usize), ctx.suppress_inside_quot, saved, forbidden)
 }
 
@@ -474,7 +474,7 @@ fn native_parser_fn_in<C: Core>(rt: &mut Rt<H<C>>, id: Ref<'_, Nat>, c: Ref<'_>,
     ctx.quot_depth = small(r1.fst())?;
     ctx.suppress_inside_quot = r2.fst().unbox() != 0;
     ctx.saved_pos = r3.fst().get().map(small).transpose()?;
-    ctx.forbidden = Rc::new(r3.snd().iter().map(|t| Arc::from(t.as_str())).collect());
+    ctx.forbidden = r3.snd().get().map(|t| Arc::from(t.as_str()));
     drop(parts);
     let mut st = St::new(input.len(), 0);
     decode_state(rt, s, &mut st, inp_addr)?;

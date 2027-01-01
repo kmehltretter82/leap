@@ -2293,13 +2293,13 @@ def parserContextParts (c : ParserContext) : String × String × CacheableParser
 open Parser in
 /-- The cacheable context with these fields. -/
 def cacheableContext (prec quotDepth : Nat) (suppressInsideQuot : Bool) (savedPos? : Option Nat)
-    (forbiddenTks : Array String) : CacheableParserContext :=
-  { prec, quotDepth, suppressInsideQuot, savedPos? := savedPos?.map (⟨·⟩), forbiddenTks }
+    (forbiddenTk? : Option String) : CacheableParserContext :=
+  { prec, quotDepth, suppressInsideQuot, savedPos? := savedPos?.map (⟨·⟩), forbiddenTk? }
 
 open Parser in
 /-- The fields of a cacheable context. -/
-def cacheableContextParts (c : CacheableParserContext) : Nat × Nat × Bool × Option Nat × Array String :=
-  (c.prec, c.quotDepth, c.suppressInsideQuot, c.savedPos?.map (·.byteIdx), c.forbiddenTks)
+def cacheableContextParts (c : CacheableParserContext) : Nat × Nat × Bool × Option Nat × Option String :=
+  (c.prec, c.quotDepth, c.suppressInsideQuot, c.savedPos?.map (·.byteIdx), c.forbiddenTk?)
 
 open Parser in
 /-- The first tokens, registered tokens and syntax kinds of a parser. -/

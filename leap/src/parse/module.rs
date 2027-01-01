@@ -789,6 +789,33 @@ impl Interp for NullInterp<'_> {
     fn runs_lean(&self) -> bool { false }
 }
 
+#[test]
+fn forbidden_token_433_is_scoped_and_only_applies_to_atoms() {
+    let mut names = Names::new();
+    let mut ps = Parsers::empty(&mut names);
+    ps.builtin.tokens.insert("where");
+    let atom = ps.g.add(P::SymbolNoAntiquot("where".into()));
+    let blocked = ps.g.add(P::WithForbidden("where".into(), atom));
+    let inner = ps.g.add(P::WithForbidden("end".into(), atom));
+    let nested = ps.g.add(P::WithForbidden("where".into(), inner));
+    let clear = ps.g.add(P::WithoutForbidden(atom));
+    let cleared = ps.g.add(P::WithForbidden("where".into(), clear));
+    let ident = ps.g.add(P::IdentNoAntiquot);
+    let name = ps.g.add(P::WithForbidden("invariant".into(), ident));
+    let ctx = Parsers::ctx(Arc::new(ps.builtin.clone()));
+    let mut accepts = |p, input: &str| {
+        let mut rt = NullInterp { names: &mut names, saw_nested_antiquot: false };
+        let mut eng = Engine::new(&ps.g, &mut rt, &ps.k, input, &[0], ps.antiquot_expr);
+        let mut st = St::new(input.len(), 0);
+        eng.run(p, &ctx, &mut st);
+        !st.has_error() && st.pos as usize == input.len()
+    };
+    assert!(!accepts(blocked, "where"));
+    assert!(accepts(nested, "where"));
+    assert!(accepts(cleared, "where"));
+    assert!(accepts(name, "invariant"));
+}
+
 struct RawHeaderGrammar {
     g: Graph,
     k: Kinds,

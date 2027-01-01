@@ -18,7 +18,7 @@ use super::tokens::{FlatTrie, FlatTrieEdge, FlatTrieNode, TokenStr, TokenTable};
 use crate::name::{Name, NameDelta, NameSet, Names};
 
 const MAGIC: [u8; 8] = *b"LEAPPRS1";
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 const NUM_SECTIONS: usize = 30;
 
 const SEC_NAMES: usize = 0;
@@ -121,7 +121,7 @@ const N_LEADING_NODE: u8 = 62;
 const N_TRAILING_NODE: u8 = 63;
 const N_LEAN: u8 = 64;
 const N_MK: u8 = 65;
-const N_WITH_FORBIDDENS: u8 = 66;
+// Tag 66 is reserved for the multiple-token combinator in newer Lean versions.
 const N_WITHOUT_VERSO: u8 = 67;
 const N_IF_VERSO: u8 = 68;
 const N_WITH_SET_OPTION: u8 = 69;
@@ -477,7 +477,6 @@ pub enum PView<'a> {
     TrailingNode { kind: Name, prec: u32, lhs_prec: u32, p: Pid, inner: Pid },
     Lean(u32, Name, PInfoRef<'a>),
     Mk(Pid, PInfoRef<'a>),
-    WithForbiddens(StrSlice<'a>, Pid),
     WithoutVerso(Pid),
     IfVerso(Pid, Pid, bool),
     WithSetOption(Pid, bool),
@@ -562,7 +561,6 @@ impl<'a> PView<'a> {
             P::TrailingNode { kind, prec, lhs_prec, p, inner } => Self::TrailingNode { kind: *kind, prec: *prec, lhs_prec: *lhs_prec, p: *p, inner: *inner },
             P::Lean(h, n, info) => Self::Lean(*h, *n, PInfoRef::Owned(info)),
             P::Mk(q, info) => Self::Mk(*q, PInfoRef::Owned(info)),
-            P::WithForbiddens(tks, q) => Self::WithForbiddens(StrSlice::Owned(tks), *q),
             P::WithoutVerso(q) => Self::WithoutVerso(*q),
             P::IfVerso(a, b, m) => Self::IfVerso(*a, *b, *m),
             P::WithSetOption(q, v) => Self::WithSetOption(*q, *v),
@@ -646,7 +644,6 @@ impl<'a> PView<'a> {
             Self::TrailingNode { kind, prec, lhs_prec, p, inner } => P::TrailingNode { kind, prec, lhs_prec, p, inner },
             Self::Lean(h, n, info) => P::Lean(h, n, info.to_rc()),
             Self::Mk(q, info) => P::Mk(q, info.to_rc()),
-            Self::WithForbiddens(tks, q) => P::WithForbiddens(tks.to_rc_vec().into(), q),
             Self::WithoutVerso(q) => P::WithoutVerso(q),
             Self::IfVerso(a, b, m) => P::IfVerso(a, b, m),
             Self::WithSetOption(q, v) => P::WithSetOption(q, v),
@@ -982,10 +979,6 @@ impl FlatParsers {
                 PView::Lean(h, Name(n.b), PInfoRef::Flat(self, n.c))
             }
             N_MK => PView::Mk(n.a, PInfoRef::Flat(self, n.b)),
-            N_WITH_FORBIDDENS => {
-                let s = &self.str_ranges()[n.b as usize..n.b as usize + n.c as usize];
-                PView::WithForbiddens(StrSlice::Flat(self, s), n.a)
-            }
             N_WITHOUT_VERSO => PView::WithoutVerso(n.a),
             N_IF_VERSO => PView::IfVerso(n.a, n.b, n.flags != 0),
             N_WITH_SET_OPTION => PView::WithSetOption(n.a, n.flags != 0),
@@ -1856,7 +1849,6 @@ fn encode_node(
             };
             mk(N_MK, 0, q, idx, 0, 0, 0)
         }
-        PView::WithForbiddens(tks, q) => { let (b, c) = push_str_slice(tks, strs, str_ranges); mk(N_WITH_FORBIDDENS, 0, q, b, c, 0, 0) }
         PView::WithoutVerso(q) => mk(N_WITHOUT_VERSO, 0, q, 0, 0, 0, 0),
         PView::IfVerso(a, b, m) => mk(N_IF_VERSO, m as u8, a, b, 0, 0, 0),
         PView::WithSetOption(q, v) => mk(N_WITH_SET_OPTION, v as u8, q, 0, 0, 0, 0),

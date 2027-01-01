@@ -130,7 +130,6 @@ pub enum Prim {
     /// parser argument itself (the last).
     Identity,
     FieldIdxFn,
-    WithForbiddens,
     WithOpen,
     WithOpenDecl,
     ParserOfStack,
@@ -252,7 +251,6 @@ fn prim_table(n: &mut Names) -> FxHashMap<Name, (Prim, usize)> {
         ("withSetOption", WithSetOption(false), 1),
         ("withSetOptionValue", WithSetOption(true), 1),
         ("fieldIdxFn", FieldIdxFn, 0),
-        ("withForbiddens", WithForbiddens, 3),
         ("withOpen", WithOpen, 1),
         ("parserOfStack", ParserOfStack, 2),
         ("withOpenDecl", WithOpenDecl, 1),
@@ -1199,12 +1197,6 @@ impl<'a, 'b> Eval<'a, 'b> {
             CommentBody => return self.add(P::CommentBody),
             Identity => return self.force(a.last().unwrap()),
             FieldIdxFn => V::Fn(self.g.add(P::FieldIdxFn)),
-            WithForbiddens => {
-                let tks = self.array(&a[0])?;
-                let tks: Vec<Arc<str>> = tks.iter().map(|t| self.str(t)).collect::<R<_>>()?;
-                let x = self.parser(&a[1])?;
-                return self.add(P::WithForbiddens(tks.into(), x));
-            }
             ParserOfStack => {
                 let (o, prec) = (self.nat(&a[0])?, self.nat(&a[1])?);
                 return self.add(P::ParserOfStack(o as u32, prec as u32));

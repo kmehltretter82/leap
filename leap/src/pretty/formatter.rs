@@ -367,7 +367,7 @@ impl<'f, 'a, 'b, 'c, 's> FormatterRun<'f, 'a, 'b, 'c, 's> {
                 self.reset_lead_word();
                 Ok(())
             }
-            PView::AddQuotDepth(_, q) | PView::SuppressInsideQuot(q) | PView::Atomic(q) | PView::WithPosition(q) | PView::WithPositionAfterLinebreak(q) | PView::WithoutPosition(q) | PView::WithForbidden(_, q) | PView::WithoutForbidden(q) | PView::WithCache(_, q) | PView::WithResetCache(q) | PView::SetExpected(_, q) | PView::WithoutInfo(q) | PView::WithForbiddens(_, q) | PView::WithoutVerso(q) | PView::WithOpen(q, _) | PView::Recover(q, _) => self.run(q),
+            PView::AddQuotDepth(_, q) | PView::SuppressInsideQuot(q) | PView::Atomic(q) | PView::WithPosition(q) | PView::WithPositionAfterLinebreak(q) | PView::WithoutPosition(q) | PView::WithForbidden(_, q) | PView::WithoutForbidden(q) | PView::WithCache(_, q) | PView::WithResetCache(q) | PView::SetExpected(_, q) | PView::WithoutInfo(q) | PView::WithoutVerso(q) | PView::WithOpen(q, _) | PView::Recover(q, _) => self.run(q),
             PView::Mk(q, _) => self.run(q),
             PView::OptionalNoAntiquot(q) => {
                 let empty = self.cur().args().is_empty();

@@ -356,7 +356,7 @@ mod tests {
         let p_lit = ps.g.add(P::Lit(Box::new(LitInfo { kind: kind_k, key: "num".into(), desc: "numeral".into() })));
         let p_seq = ps.g.add(P::AndThen(p_sym, p_uni));
         let p_set_ex = ps.g.add(P::SetExpected(vec!["a".into(), "b".into()].into(), p_seq));
-        let p_forb = ps.g.add(P::WithForbiddens(vec!["end".into()].into(), p_set_ex));
+        let p_forb = ps.g.add(P::WithForbidden("end".into(), p_set_ex));
         let p_trail = ps.g.add(P::TrailingNode { kind: kind_k, prec: 65, lhs_prec: 64, p: p_lit, inner: p_forb });
         let p_antiq = ps.g.add(P::WithAntiquot(p_sym, p_trail, Antiquot::TakeLongest));
         let p_pp = ps.g.add(P::PpWrap(PpOp::RealGroup, p_antiq));
@@ -540,7 +540,7 @@ mod tests {
             let ctx = Ctx {
                 scope: std::sync::Arc::new(ps.builtin.clone()),
                 prec: 0,
-                forbidden: Rc::new(Vec::new()),
+                forbidden: None,
                 quot_depth: 0,
                 suppress_inside_quot: false,
                 saved_pos: None,
@@ -690,7 +690,7 @@ mod tests {
             let ctx = Ctx {
                 scope: std::sync::Arc::new(ps.builtin.clone()),
                 prec: 0,
-                forbidden: Rc::new(Vec::new()),
+                forbidden: None,
                 quot_depth: 0,
                 suppress_inside_quot: false,
                 saved_pos: None,
