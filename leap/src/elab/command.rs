@@ -900,7 +900,7 @@ impl<C: Core> Elab<C> {
             Schedule::Theorem { readers, finish } if stx.node_kind() == Some(self.k.declaration) => {
                 // An attribute can synchronously add a declaration that
                 // refers to any earlier theorem, including a private one.
-                if stx.args()[0].args().get(1).is_some_and(|attrs| !attrs.args().is_empty()) {
+                if super::syntax_cmds::arg(stx, 0).args().get(1).is_some_and(|attrs| !attrs.args().is_empty()) {
                     finish(self)?;
                 }
                 Some(readers)
@@ -914,7 +914,7 @@ impl<C: Core> Elab<C> {
         // disables deprecation warnings while elaborating the inner command.
         if stx.node_kind() == Some(self.m.n("Lean.Parser.Command.InternalSyntax.without_check_deprecated")) {
             let prev = std::mem::replace(&mut self.check_deprecated, super::DeprecationCheck::None);
-            let r = self.elab_nested_command(&stx.args()[1]);
+            let r = self.elab_nested_command(&super::syntax_cmds::arg(stx, 1));
             self.check_deprecated = prev;
             return r;
         }
@@ -926,21 +926,21 @@ impl<C: Core> Elab<C> {
         // `cmd₁` is wrapped in `without_check_deprecated`.
         if stx.node_kind() == Some(self.k.in_cmd) {
             let ns = self.command.scope.ns;
-            let dep_cmd2 = self.is_deprecated_decl_stx(&stx.args()[2]);
+            let dep_cmd2 = self.is_deprecated_decl_stx(&super::syntax_cmds::arg(stx, 2));
             self.take_macro_scopes(3);
             self.push_scope(Name::ANON, ns)?;
             let r = (if dep_cmd2 {
                 self.take_macro_scopes(1);
                 let prev = std::mem::replace(&mut self.check_deprecated, super::DeprecationCheck::None);
-                let res = self.elab_nested_command(&stx.args()[0]);
+                let res = self.elab_nested_command(&super::syntax_cmds::arg(stx, 0));
                 self.check_deprecated = prev;
                 res
             } else {
-                self.elab_nested_command(&stx.args()[0])
+                self.elab_nested_command(&super::syntax_cmds::arg(stx, 0))
             }).and_then(|_| {
                 self.take_macro_scopes(1);
                 self.end_local_scope(1)?;
-                self.elab_nested_command(&stx.args()[2])
+                self.elab_nested_command(&super::syntax_cmds::arg(stx, 2))
             });
             self.take_macro_scopes(1);
             let ended = self.end_scopes(None);
@@ -965,7 +965,7 @@ impl<C: Core> Elab<C> {
         if let Some(r) = self.with_scope_options(|me| me.syntax_command(stx)) {
             return r;
         }
-        let kind = stx.node_kind().expect("a command node");
+        let Some(kind) = stx.node_kind() else { return err("unexpected command") };
         // Lean's `elabModuleDoc`: a Markdown or Verso module doc in the docstring extension, which the build's records
         // do not carry.
         if kind == self.k.module_doc {
@@ -3674,6 +3674,7 @@ impl<C: Core> Elab<C> {
         if std::mem::take(&mut self.read_selected) { self.restore_frame_selection(); }
         self.new_entries.discard_hidden();
         super::lean_meta::end_scopes(self);
+        super::lean_meta::forget_converted_syntax::<C>();
         self.command.mod_uses.settle();
         self.command.file_namespaces.settle();
         self.command.extern_decls.settle();
@@ -3701,7 +3702,7 @@ impl<C: Core> Elab<C> {
             });
         }
         // `mkMapDeclarationExtension`'s export: the entries of the declarations the module's environment contains.
-        if !self.command.branch_only_realized.is_empty() {
+        if !self.command.unreserved_in_proof.is_empty() {
             effects.entries.retain(|r| self.command.exports_declaration_entry(r));
         }
         effects
@@ -3816,7 +3817,7 @@ impl<C: Core> Elab<C> {
             let vars = self.command.scope.vars.clone();
             self.reset();
             // `runTermElabM`'s universe names: the scope's.
-            self.level_names = self.command.scope.univs.clone();
+            self.start_level_names();
             let lctx = self.m.lctx();
             let before = self.aux_decls.len();
             let r = self.with_command_aux_names(|me| me.elab_section_vars(&vars, first_new, c.arg(1).tail_end_canonical()));
@@ -3846,7 +3847,7 @@ impl<C: Core> Elab<C> {
             self.with_ref(c, |me| me.lean_builtin_command_syntax("Lean.Elab.Command.elabSetOption", "set_option", false, c))?;
             let options: Vec<(String, String)> = self.command.scope.options.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
             for (key, value) in options {
-                self.m.opts_mut().set(&key, &value);
+                self.m.set_option(&key, &value);
             }
         } else {
             return Ok(false);
@@ -3861,9 +3862,9 @@ impl<C: Core> Elab<C> {
         for (k, v) in self.command.scope.options.iter() {
             opts.set(k, v);
         }
-        let saved = std::mem::replace(self.m.opts_mut(), opts);
+        let saved = self.m.replace_opts(opts);
         let r = f(self);
-        *self.m.opts_mut() = saved;
+        self.m.set_opts(saved);
         r
     }
 

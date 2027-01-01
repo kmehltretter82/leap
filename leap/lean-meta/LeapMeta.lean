@@ -1486,9 +1486,7 @@ def forceDiagnostic (file : String × FileMap) (env : Environment) (opts : Optio
   let make : MetaM MessageData := do
     let ex ← tryCatchRuntimeEx (do action; pure none) (fun ex => pure (some ex))
     match ex with
-      | some (.error _ msg) =>
-        let nc := { currNamespace := ← getCurrNamespace, openDecls := ← getOpenDecls }
-        return .withNamingContext nc (← addMessageContext msg)
+      | some (.error _ msg) => addMessageContext msg
       | some ex => throw ex
       | none => throwError "native diagnostic operation returned without throwing"
   let (msg, st) ← (make.run' metaCtx { mctx }).toIO core
@@ -3161,9 +3159,10 @@ def simpSetExt (set : Name) : IO SimpExtension := do
 unsafe def simpThmEntries (env : Environment) (set thm proof : Name) (levelParams : Array Name)
     (keys : Array DiscrTree.Key) (priority : Nat) (post perm inv rfl backwardRfl : Bool) (scope : Name) :
     IO (Array RecordEntry) := do
-  let proof ← recordProof env proof
+  unless env.contains proof do throw <| IO.userError s!"a record's proof {proof} is not in the environment"
+  -- `mkSimpTheoremFromConst` names the constant without levels, which `SimpTheorem.getValue` fills in.
   let e : SimpEntry := .thm {
-    keys, levelParams, proof, priority, post, perm
+    keys, levelParams, proof := mkConst proof, priority, post, perm
     origin := .decl thm post inv
     rfl, backwardRfl }
   return #[recordEntry (← simpSetExt set).ext.name (scopedEntry scope e)]

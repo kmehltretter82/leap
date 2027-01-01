@@ -428,7 +428,21 @@ pub trait Core: 'static {
     /// Stamp identifying the active overlay and entry state for nested overlay deduplication.
     fn overlay_stamp(&self) -> (u64, u64, u64, usize, usize);
     fn opts(&self) -> &Opts;
+    /// The options, to change one that no cache set stands for (all but `smartUnfolding`).
     fn opts_mut(&mut self) -> &mut Opts;
+    /// Install `opts` as a whole, `smartUnfolding` with its caches.
+    fn set_opts(&mut self, opts: Opts);
+    fn replace_opts(&mut self, opts: Opts) -> Opts {
+        let old = *self.opts();
+        self.set_opts(opts);
+        old
+    }
+    /// Set the option `name` to `value` as `set_option` does.
+    fn set_option(&mut self, name: &str, value: &str) {
+        let mut opts = *self.opts();
+        opts.set(name, value);
+        self.set_opts(opts);
+    }
     /// The project's options, which a command's scope options are set over.
     fn project_opts(&self) -> Opts;
     fn reset_command_caches(&mut self);
@@ -470,7 +484,7 @@ pub trait Core: 'static {
     fn diagnostic_reader(&mut self) -> crate::meta::projection::DiagnosticReader;
     fn project_diagnostic(&mut self, reader: &crate::meta::projection::DiagnosticReader, roots: &[Expr]) -> crate::meta::projection::DiagnosticContext;
     fn tactic_version(&mut self) -> crate::meta::projection::TacticVersion;
-    fn project_tactic_version(&mut self, version: &crate::meta::projection::TacticVersion, history: &mut crate::meta::projection::History, roots: Vec<Expr>, locals: &[Ctx]) -> crate::meta::projection::Metavariables;
+    fn project_tactic_version(&mut self, version: &crate::meta::projection::TacticVersion, history: &mut crate::meta::projection::History, roots: Vec<Expr>, locals: &[Ctx]) -> crate::meta::projection::TacticVariables;
     fn lctx(&self) -> Ctx;
     fn set_lctx(&mut self, c: Ctx);
     /// Re-enter an existing local declaration `fvar` in the current context (Lean's `withExistingLocalDecls`).
@@ -496,6 +510,8 @@ pub trait Core: 'static {
     fn push_impl_detail(&mut self, name: Name, ty: Expr, val: Option<Expr>, nondep: bool) -> Expr;
     fn push_local_raw(&mut self, name: Name, ty: Expr, val: Option<Expr>, bi: BI) -> Expr;
     fn ctx_fvars(&self, c: Ctx) -> Vec<u32>;
+    /// Lean's `LocalContext.isSubPrefixOf`: the variables of `a` are in `b`, in their order.
+    fn is_sub_prefix_of(&self, a: Ctx, b: Ctx) -> bool;
     /// Whether variable `x` is in context `c`, and how many variables `c` has.
     fn ctx_contains(&self, c: Ctx, x: u32) -> bool;
     fn local_fvar(&self, c: Ctx, x: u32) -> Option<u32>;
@@ -507,6 +523,8 @@ pub trait Core: 'static {
     /// The last declaration of `c` and its persistent prefix.
     fn ctx_tail(&self, c: Ctx) -> Option<(Ctx, u32)>;
     fn ctx_insts(&self, c: Ctx) -> Vec<u32>;
+    /// The context that ends with the last local instance of `c`, that instance, and the context before it.
+    fn ctx_last_inst(&self, c: Ctx) -> Option<(Ctx, u32, Ctx)>;
     fn ctx_filter_insts(&mut self, c: Ctx, allowed_roots: &[u32]) -> Ctx;
     fn is_custom_inst_ctx(&self, c: Ctx) -> bool;
     fn ctx_erase(&mut self, c: Ctx, xs: &[u32]) -> Ctx;
@@ -1827,6 +1845,9 @@ impl Core for Meta {
     fn opts_mut(&mut self) -> &mut Opts {
         &mut self.opts
     }
+    fn set_opts(&mut self, opts: Opts) {
+        Meta::set_opts(self, opts);
+    }
     fn project_opts(&self) -> Opts {
         self.project_opts
     }
@@ -1909,7 +1930,7 @@ impl Core for Meta {
     fn tactic_version(&mut self) -> crate::meta::projection::TacticVersion {
         crate::meta::projection::TacticVersion::capture(self)
     }
-    fn project_tactic_version(&mut self, version: &crate::meta::projection::TacticVersion, history: &mut crate::meta::projection::History, roots: Vec<Expr>, locals: &[Ctx]) -> crate::meta::projection::Metavariables {
+    fn project_tactic_version(&mut self, version: &crate::meta::projection::TacticVersion, history: &mut crate::meta::projection::History, roots: Vec<Expr>, locals: &[Ctx]) -> crate::meta::projection::TacticVariables {
         version.project(self, history, roots, locals)
     }
     fn lctx(&self) -> Ctx {
@@ -1962,6 +1983,9 @@ impl Core for Meta {
     fn ctx_fvars(&self, c: Ctx) -> Vec<u32> {
         Meta::ctx_fvars(self, c)
     }
+    fn is_sub_prefix_of(&self, a: Ctx, b: Ctx) -> bool {
+        self.is_sub_prefix(a, b, &[])
+    }
     fn local_fvar(&self, c: Ctx, x: u32) -> Option<u32> {
         Meta::local_fvar(self, c, x)
     }
@@ -1985,6 +2009,9 @@ impl Core for Meta {
     }
     fn ctx_insts(&self, c: Ctx) -> Vec<u32> {
         Meta::ctx_insts(self, c)
+    }
+    fn ctx_last_inst(&self, c: Ctx) -> Option<(Ctx, u32, Ctx)> {
+        Meta::ctx_last_inst(self, c)
     }
     fn ctx_filter_insts(&mut self, c: Ctx, allowed_roots: &[u32]) -> Ctx {
         Meta::ctx_filter_insts(self, c, allowed_roots)

@@ -200,7 +200,7 @@ impl Realized {
                 continue;
             }
             let private = e.command.private_realizations.get(n).map(|owner| owner.map(&mut name));
-            names.push((name(*n), e.command.branch_only_realized.contains(n), private));
+            names.push((name(*n), e.command.unreserved_in_proof.contains(n), private));
             if let Some(owner) = e.realization_owner(*n, e.m.env.unseen_index_of(*n)) {
                 owners.push((name(*n), name(owner.name)));
             }
@@ -310,7 +310,7 @@ impl Realized {
                     && (command.realized_by.contains_key(&n) || command.realized_consts.contains(&n)));
                 if on_main { continue; }
                 command.async_realized.insert(n);
-                if branch { command.branch_only_realized.insert(n); }
+                if branch { command.unreserved_in_proof.insert(n); }
                 if let Some(owner) = private { command.private_realizations.insert(n, owner.map(|i| terms.names[i])); }
             }
         }
@@ -712,7 +712,7 @@ impl Job {
         e.suppress_elab_errors = frame.suppress;
         e.parser_view = frame.parser.clone();
         e.replace_ref(frame.reference.clone());
-        e.m.opts = frame.opts;
+        e.m.set_opts(frame.opts);
         Ok(())
     }
 
@@ -745,6 +745,8 @@ impl Job {
                 }
             }
             let main = proof.as_ref().map_or(usize::MAX, |p| p.aux_before);
+            // The owner gets their results.
+            e.finish_logged_tasks();
             let (mut output, roots) = Output::capture(e, self.frame.info_epoch, main)?;
             if let Some(proof) = proof {
                 output.goals_accomplished = self.frame.opts.in_server && !e.task_had_err_or_sorry

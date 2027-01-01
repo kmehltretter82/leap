@@ -207,6 +207,17 @@ impl ParsedHeaderKey {
     }
 }
 
+/// Tells the client of the first errors of a command that isn't finished.
+struct OfRunningCommand { told: Box<dyn FnMut(Vec<Rc<LogMessage>>)> }
+
+impl crate::elab::log::RunningErrors for OfRunningCommand {
+    /// After as many errors Lean ends a file (`maxErrors`).
+    fn room(&self, told: usize) -> usize { crate::elab::log::DEFAULT_MAX_ERRORS.saturating_sub(told) }
+    fn tell(&mut self, new: Vec<Rc<LogMessage>>) { (self.told)(new) }
+    /// The client's are replaced by what it is sent at the command's end.
+    fn begin(&mut self) {}
+}
+
 /// Long-lived incremental elaboration session inside one `lsp-worker` process.
 pub(crate) struct LspSession {
     cx: Cx,
@@ -225,6 +236,8 @@ pub(crate) struct LspSession {
     header_key: ParsedHeaderKey,
     header_end: usize,
     last_text: String,
+    /// Whether no pass has run since the session was opened, on `last_text`.
+    untouched: bool,
     uri: String,
     module_name: String,
     doc_version: i64,
@@ -1541,7 +1554,7 @@ impl LspSession {
         for (key, value) in &cx.e.project_options {
             cx.e.m.project_opts.set(key, value);
         }
-        cx.e.m.opts = cx.e.m.project_opts;
+        cx.e.m.set_opts(cx.e.m.project_opts);
 
         lsp_phase("open: begin module and header");
         let init_params_obj = cx.e.lean_meta_lsp_parse_init_params(&config.init_params_json).ok();
@@ -1587,6 +1600,7 @@ impl LspSession {
             header_key,
             header_end,
             last_text: text.to_owned(),
+            untouched: true,
             uri: config.uri,
             module_name: config.module_name,
             doc_version: 0,
@@ -1741,7 +1755,8 @@ impl LspSession {
         self.cx.e.suppress_elab_errors = false;
         let keep = self.rollback_to(keep, new_text, true).map_or(0, |(k, _)| k);
         let valid_end = self.snapshots[keep].raw_end.min(new_text.len());
-        self.last_text = new_text[..valid_end].to_owned();
+        // The whole of it: the kept commands are as this text has them, with what follows them.
+        self.last_text = new_text.to_owned();
         ElaborateOutcome::Cancelled { valid_end, interrupted_request }
     }
 
@@ -1756,6 +1771,12 @@ impl LspSession {
         self.cx.e.m.kernel.as_ref().and_then(|k| k.internal_failure())
     }
 
+    /// Tell `told` from now on of new errors of a command of `file_map` that isn't finished.
+    pub(crate) fn tell_running_errors(&mut self, file_map: FileMap, mut told: Box<dyn FnMut(Vec<LeanDiagnostic>)>) {
+        let silent = self.silent_diagnostic_support;
+        self.cx.e.tell_errors_so_far(OfRunningCommand { told: Box::new(move |new| told(messages_to_diagnostics(&new, &file_map, silent))) });
+    }
+
     /// Incrementally elaborate `file_map` from the first changed command onward, streaming
     /// progress and diagnostic events through `emit` and cooperatively servicing ready requests
     /// between commands via `poll_action` / `send_response`.
@@ -1764,7 +1785,6 @@ impl LspSession {
         &mut self,
         file_map: &FileMap,
         version: i64,
-        is_initial: bool,
         is_cancelled: &dyn Fn() -> bool,
         mut emit: impl FnMut(ElaborateEvent),
         mut on_command_parsed: impl FnMut(usize, usize, usize),
@@ -1778,7 +1798,9 @@ impl LspSession {
         self.doc_version = version;
         self.doc_file_map = file_map.clone();
         self.snapshots_valid_for_version = false;
-        if !is_initial || self.lean_file_map.is_none() {
+        // The session was opened with this text. An edit can come before the first pass, too.
+        let as_opened = std::mem::take(&mut self.untouched) && new_text == self.last_text;
+        if !as_opened || self.lean_file_map.is_none() {
             self.lean_file_map = self.cx.e.lean_meta_lsp_mk_file_map(new_text).ok();
             self.cx.e.message_form = self.lean_file_map.clone().map(|fm| (fm, self.has_widgets));
         }
@@ -1804,7 +1826,7 @@ impl LspSession {
 
         // 2. Determine how many leading command snapshots can be reused.
         let mut kernel_resubmitted = 0;
-        let keep = if is_initial {
+        let keep = if as_opened {
             0
         } else {
             let diff_pos = first_diff_pos(&self.last_text, new_text).unwrap_or(new_text.len());
@@ -1886,6 +1908,8 @@ impl LspSession {
             extra_names: Vec<crate::name::Name>,
             lint: Option<crate::elab::lean_meta::PendingCommandLint>,
             shown: Option<Shown>,
+            /// Whether the command's syntax isn't complete and the parser's error for it is shown.
+            parse_error: bool,
         }
         /// What was published of a command when its elaboration ended, before its kernel checks and linters. Its finished
         /// messages take the place of these.
@@ -1928,7 +1952,7 @@ impl LspSession {
 
         macro_rules! finish_pending_entry {
             ($pk:expr, $finish_ok:expr, $take_cp:expr, $linters_end:expr) => {{
-                let PendingKernel { snap_idx, cmd_start: prev_cmd_start, env_len: prev_env_len, extra_names, lint, shown } = $pk;
+                let PendingKernel { snap_idx, cmd_start: prev_cmd_start, env_len: prev_env_len, extra_names, lint, shown, parse_error } = $pk;
                 if is_cancelled() {
                     pending_import_lints.clear();
                     let last_idx = snap_idx.saturating_sub(1);
@@ -1956,7 +1980,7 @@ impl LspSession {
                     }
                     match self.cx.e.run_deferred_lint(pending_lint, own_refusals, true) {
                         Ok((msgs, extra_errors, linted_trees, sync_msg_count)) => {
-                            let (rendered, _) = self.cx.e.command_messages_from(msgs, extra_errors, &top_ref);
+                            let (rendered, _) = self.cx.e.command_messages_from(msgs, extra_errors, &top_ref, parse_error);
                             let split = sync_msg_count.min(rendered.len());
                             let finished = [&rendered[..split], &rendered[split..]];
                             let same = |a: &[Rc<LogMessage>], b: &[Rc<LogMessage>]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.shows_as(b));
@@ -2224,6 +2248,7 @@ impl LspSession {
                             extra_names,
                             lint: None,
                             shown: None,
+                            parse_error: false,
                         });
                     }
                     if let Some(t0) = t_k0 {
@@ -2385,7 +2410,8 @@ impl LspSession {
                     let _ = self.cx.e.log_parse_error(pos, end, msg);
                 }
             }
-            let (parse_msgs, _) = self.cx.e.take_command_messages();
+            let (parse_msgs, _) = self.cx.e.take_command_messages(&crate::syntax::Syntax::missing(), false);
+            let parse_error = stx.has_missing() && parse_msgs.iter().any(|m| m.severity == crate::elab::log::Severity::Error);
             cmd_msgs.extend(parse_msgs);
 
             if is_eoi && !self.cx.e.has_end_of_input_elaborator(&stx) {
@@ -2403,7 +2429,7 @@ impl LspSession {
                     .e
                     .elab_eoi(&eoi)
                     .and_then(|()| self.cx.e.lean_meta_frontend_linters(&eoi));
-                let (eoi_msgs, _) = self.cx.e.take_command_messages();
+                let (eoi_msgs, _) = self.cx.e.take_command_messages(&eoi, parse_error);
                 cmd_msgs.extend(eoi_msgs);
                 if is_cancelled() {
                     let last_idx = earliest_unlinted_snap!();
@@ -2564,7 +2590,7 @@ impl LspSession {
                         }
                     }
                     if !deferred {
-                        let (pre_lint_msgs, _) = self.cx.e.take_command_messages();
+                        let (pre_lint_msgs, _) = self.cx.e.take_command_messages(&top_ref, parse_error);
                         cmd_msgs.extend(pre_lint_msgs);
                         flush_import_lints!(false);
                         drain_pending_kernel!();
@@ -2622,7 +2648,7 @@ impl LspSession {
                         if let Err(x) = reported {
                             let _ = self.cx.e.with_ref(&top_ref, |e| e.log_command_exception(x));
                         }
-                        let (post_lint_msgs, _) = self.cx.e.take_command_messages();
+                        let (post_lint_msgs, _) = self.cx.e.take_command_messages(&top_ref, parse_error);
                         report_msgs.extend(post_lint_msgs);
                     }
                 }
@@ -2660,7 +2686,7 @@ impl LspSession {
 
             if broken_off || stopped() {
                 drop(captured_lint);
-                let _ = self.cx.e.take_command_messages();
+                let _ = self.cx.e.take_command_messages(&top_ref, parse_error);
                 let last_idx = earliest_unlinted_snap!();
                 return self.cancelled(last_idx, new_text, None);
             }
@@ -2824,6 +2850,7 @@ impl LspSession {
                         extra_names: import_extra,
                         lint: captured_lint,
                         shown,
+                        parse_error,
                     });
                     if pending_import_lints.len() >= MAX_PENDING_IMPORT_LINTS {
                         flush_import_lints!(true);
@@ -2831,7 +2858,7 @@ impl LspSession {
                 }
             } else if captured_lint.is_some() || !extra_names.is_empty() {
                 let entry = PendingKernel {
-                    snap_idx: new_snap_idx, cmd_start, env_len, extra_names, lint: captured_lint, shown,
+                    snap_idx: new_snap_idx, cmd_start, env_len, extra_names, lint: captured_lint, shown, parse_error,
                 };
                 if submission_failed {
                     // There is no receipt for the failed submission. The command
@@ -2944,7 +2971,7 @@ impl LspSession {
     }
 
     fn file_map_for_text(&mut self, text: &str) -> Result<lean_rt::obj::Obj, String> {
-        if text == self.last_text
+        if text == self.doc_file_map.text()
             && let Some(fm) = &self.lean_file_map
         {
             return Ok(fm.clone());
@@ -3346,7 +3373,7 @@ fn header_info(
     if let Err(x) = e.lean_meta_header_checks(stx) {
         diagnostics.push(fatal_header_diagnostic(file_map, 0, message(e, x)));
     }
-    let (messages, _) = e.take_command_messages();
+    let (messages, _) = e.take_command_messages(&crate::syntax::Syntax::missing(), false);
     diagnostics.extend(messages_to_diagnostics(&messages, file_map, silent_diagnostic_support));
     let trees = build_header_info_trees(e, stx);
     let lean_msgs = extract_lean_messages(&messages);
@@ -3649,17 +3676,26 @@ mod tests {
                 ],
                 libraries: vec![crate::build::plan::WorkspaceLib {
                     pkg_key_name: "other".into(),
+                    name: "Other".into(),
                     src_dir: tmp.join("other"),
                     roots: vec!["Other".into()],
                     globs: vec![crate::build::plan::GlobMeta { kind: "one".into(), name: "Other".into() }],
+                    precompile_modules: false,
+                    should_precompile: false,
                     should_precompile_imports: false,
+                    is_plugin: true,
+                    plugins: Vec::new(),
                 }],
                 exe_roots: vec![crate::build::plan::WorkspaceExe {
                     pkg_key_name: "app".into(),
+                    name: "Tool".into(),
                     root: "Tool".into(),
                     src_file: tmp.join("ws/Tool.lean"),
+                    precompile_modules: false,
                     should_precompile_imports: false,
+                    plugins: Vec::new(),
                 }],
+                root_plugins: Vec::new(),
             },
         };
         let built_ws = super::format_unknown_import("Tool.Missing", &sp, Some(&ws_roots));
@@ -3913,7 +3949,7 @@ mod tests {
         let mut pass = |version: i64, text: &str, is_cancelled: &dyn Fn() -> bool| {
             let mut diags = Diags::new();
             let outcome = sess.elaborate(
-                &super::FileMap::new(text), version, version == 1, is_cancelled, |ev| collect_diags(ev, &mut diags),
+                &super::FileMap::new(text), version, is_cancelled, |ev| collect_diags(ev, &mut diags),
                 |_, _, _| {}, |_| None, |_, _| {},
             );
             (outcome, diags)
@@ -3949,6 +3985,168 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Edits that come faster than a pass over the edited command takes leave the commands above it as they are.
+    #[test]
+    fn cancelled_passes_keep_the_commands_above_the_edit() {
+        const CHILD: &str = "LEAP_TEST_CANCELLED_PASSES_CHILD";
+        const MARKER: &str = "REUSED_COMMANDS=";
+        const ABOVE: usize = 12;
+        if std::env::var_os(CHILD).is_none() {
+            let Some(run_child) = session_child("cancelled_passes_keep_the_commands_above_the_edit", CHILD, MARKER) else { return };
+            assert_eq!(run_child("run"), format!("[{ABOVE},{ABOVE}]"));
+            return;
+        }
+        let above: String = (0..ABOVE).map(|i| format!("theorem above{i} : {i} = {i} := rfl\n")).collect();
+        let text = |typed: &str| format!("import Init\n{above}theorem edited : 1 = 1 := by\n  {typed}\n\ndef below := 1\n");
+        let dir = std::env::temp_dir().join(format!("leap-cancelled-passes-{}", std::process::id()));
+        let mut session = open_session(&dir, &text("skip"));
+        let mut version = 0;
+        let mut pass = |typed: &str, cancelled: bool| {
+            version += 1;
+            session.elaborate(
+                &super::FileMap::new(&text(typed)), version, &|| cancelled, |_| {}, |_, _, _| {}, |_| None, |_, _| {},
+            )
+        };
+        assert!(matches!(pass("skip", false), super::ElaborateOutcome::Done { .. }));
+        let mut reused = Vec::new();
+        // Each character but the last cancels the pass over the one before.
+        for word in ["exact rfl", "decide"] {
+            for end in 1..word.len() {
+                let outcome = pass(&word[..end], true);
+                assert!(matches!(outcome, super::ElaborateOutcome::Cancelled { .. }), "{outcome:?}");
+            }
+            let super::ElaborateOutcome::Done { reused_commands, .. } = pass(word, false) else { panic!("an uncancelled pass ended early") };
+            reused.push(reused_commands);
+        }
+        println!("{MARKER}{}", serde_json::to_string(&reused).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The first pass can be over another text than the session was opened with, when an edit comes before it, and end early
+    /// like any. The file's header can stop parsing for a while, too. The messages are those of the text at the time.
+    #[test]
+    fn an_edit_can_come_before_the_first_pass() {
+        const CHILD: &str = "LEAP_TEST_EARLY_EDIT_CHILD";
+        const MARKER: &str = "EARLY_EDIT=";
+        // The lines move, so that a message at an old place shows.
+        let text = |header: &str, moved: usize, early: &str, below: &str| {
+            format!("{header}\n{}theorem early : 1 = {early} := rfl\ntheorem between : 2 = 2 := rfl\ntheorem below : 3 = {below} := rfl\n", "\n".repeat(moved))
+        };
+        let (opened, edited) = (text("import Init", 0, "1", "3"), text("import Init", 2, "5", "3"));
+        let (below, broken) = (text("import Init", 2, "5", "6"), text("import Init import ?", 1, "1", "3"));
+        // The text each session is opened with, those of its passes, and which of these end after two commands.
+        let sessions: [(&str, &[&str], &[usize]); 5] = [
+            (&edited, &[&edited], &[]),
+            (&opened, &[&edited], &[]),
+            (&below, &[&below], &[]),
+            (&opened, &[&edited, &below], &[0]),
+            (&opened, &[&broken, &edited, &below], &[]),
+        ];
+        let Ok(session) = std::env::var(CHILD) else {
+            let Some(run_child) = session_child("an_edit_can_come_before_the_first_pass", CHILD, MARKER) else { return };
+            let messages: Vec<Diags> = std::thread::scope(|scope| {
+                let runs: Vec<_> = (0..sessions.len()).map(|i| scope.spawn({ let run = &run_child; move || run(&i.to_string()) })).collect();
+                runs.into_iter().map(|run| serde_json::from_str(&run.join().unwrap()).unwrap()).collect()
+            });
+            assert!(messages[0].iter().any(|m| m.0 == 3 && m.2 == Some(1)), "{:?}", messages[0]);
+            assert_eq!(messages[1], messages[0], "an edit before the first pass");
+            assert_eq!(messages[3], messages[2], "and one below it, after the first pass was interrupted");
+            assert_eq!(messages[4], messages[2], "a header that didn't parse, before two edits");
+            return;
+        };
+        let (opened, texts, stops) = sessions[session.parse::<usize>().unwrap()];
+        let dir = std::env::temp_dir().join(format!("leap-early-edit-{}", std::process::id()));
+        let mut session = open_session(&dir, opened);
+        let mut diags = Diags::new();
+        for (i, text) in texts.iter().enumerate() {
+            let parsed = std::cell::Cell::new(0);
+            diags.clear();
+            let outcome = session.elaborate(
+                &super::FileMap::new(text), i as i64 + 2, &|| stops.contains(&i) && parsed.get() > 2, |ev| collect_diags(ev, &mut diags),
+                |_, _, _| parsed.set(parsed.get() + 1), |_| None, |_, _| {},
+            );
+            assert!(match outcome {
+                super::ElaborateOutcome::Fatal => *text == broken,
+                super::ElaborateOutcome::Cancelled { .. } => stops.contains(&i),
+                super::ElaborateOutcome::Done { .. } => *text != broken && !stops.contains(&i),
+                super::ElaborateOutcome::HeaderChanged => false,
+            }, "pass {i}: {outcome:?}");
+        }
+        println!("{MARKER}{}", serde_json::to_string(&diags).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While a command is typed, its syntax lacks the parts that aren't there yet, and it is elaborated all the same. The
+    /// messages are stock Lean's.
+    #[test]
+    fn half_typed_syntax_is_elaborated() {
+        const CHILD: &str = "LEAP_TEST_HALF_TYPED_CHILD";
+        const MARKER: &str = "HALF_TYPED=";
+        let in_proof = |typed: &str| format!("import Init\ntheorem typed (n : Nat) : n = n := by\n{typed}\n");
+        // The last `match` is tried again with the types' indices as discriminants, without the helper declarations of its first
+        // attempt. The second one's error isn't about a pattern's type, and is shown rather than the first one's.
+        let two_attempts = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/match_second_attempt.lean"));
+        let nameless = |keyword: &str| format!("import Init\n{keyword}\n\nprivate def below : Nat := 1\n");
+        let states: [(String, &[(usize, usize, &str)]); 9] = [
+            (two_attempts.into(), &[(22, 2, "Invalid pattern: Too many arguments to `rswitcher`; expected 0 explicit arguments")]),
+            (in_proof("  match"), &[(3, 0, "unexpected end of input")]),
+            (in_proof("  match n"), &[(2, 2, "Missing cases:\n_"), (3, 0, "unexpected end of input; expected 'with'")]),
+            (in_proof("  match n with\n  |"), &[(3, 2, "Invalid pattern"), (4, 0, "unexpected end of input")]),
+            (in_proof("  match n with\n  | 0 => rfl\n  | k"), &[(5, 0, "unexpected end of input; expected '=>'")]),
+            (in_proof("  match n with\n  | 0 => rfl\n  | k + 1 => rfl"), &[]),
+            ("import Init\nsyntax \"foo \" term,+ : term\nmacro_rules | `(foo $\n".into(),
+                &[(2, 19, "unexpected token '$'; expected '`(tactic|', 'do' or no space before spliced term")]),
+            (nameless("opaque"), &[(1, 6, "unexpected token 'private'; expected identifier"), (3, 8, "unexpected token 'def'; expected ':'")]),
+            (nameless("axiom"), &[(1, 5, "unexpected token 'private'; expected identifier"), (3, 8, "unexpected token 'def'; expected ':'")]),
+        ];
+        // With all of Lean imported, a documentation comment alone is the beginning of `register_linter_set`.
+        let of_lean: [(String, &[(usize, usize, &str)]); 1] = [("import Lean\n/-- a\n".into(), &[(2, 0, "unterminated comment")])];
+        if std::env::var_os(CHILD).is_none() {
+            let Some(run_child) = session_child("half_typed_syntax_is_elaborated", CHILD, MARKER) else { return };
+            assert_eq!(run_child("Init"), states.len().to_string());
+            assert_eq!(run_child("Lean"), of_lean.len().to_string());
+            return;
+        }
+        let of = std::env::var(CHILD).unwrap();
+        let states = if of == "Init" { &states[..] } else { &of_lean[..] };
+        let dir = std::env::temp_dir().join(format!("leap-half-typed-{}", std::process::id()));
+        let mut session = open_session(&dir, &format!("import {of}\n"));
+        let mut differ = Vec::new();
+        for (i, (text, expected)) in states.iter().enumerate() {
+            let mut diags = Diags::new();
+            let outcome = session.elaborate(
+                &super::FileMap::new(text), i as i64 + 2, &|| false, |ev| collect_diags(ev, &mut diags), |_, _, _| {}, |_| None, |_, _| {},
+            );
+            assert!(matches!(outcome, super::ElaborateOutcome::Done { .. }), "{text}: {outcome:?}");
+            let mut errors: Vec<_> = diags.iter().filter(|d| d.2 == Some(1)).map(|d| (d.0 as usize, d.1 as usize, &d.3[..])).collect();
+            errors.sort();
+            if errors != *expected { differ.push(format!("{text}: {errors:?}, not {expected:?}")); }
+        }
+        // A complete command's refusal by the kernel is shown although the command dropped it, also after text that isn't a
+        // command.
+        let dropped = r##"import Lean
+open Lean Elab Command
+elab "#add_bad" : command => liftCoreM <| addDecl <| .thmDecl {
+  name := `refused, levelParams := [], type := mkConst ``False, value := mkConst ``True.intro }
+elab "#wrap_bad" : command => do
+  withReader (fun ctx => { ctx with suppressElabErrors := true }) do elabCommand (← `(#add_bad))
+"##;
+        for (i, before) in ["", "set_option Elab.async false\n", ") \n", "set_option Elab.async false\n) \n"].iter().enumerate() {
+            if of == "Init" { break; }
+            let text = format!("{dropped}{before}#wrap_bad\n");
+            let mut diags = Diags::new();
+            session.elaborate(
+                &super::FileMap::new(&text), (states.len() + i) as i64 + 2, &|| false, |ev| collect_diags(ev, &mut diags), |_, _, _| {}, |_| None, |_, _| {},
+            );
+            let line = text.lines().count() as u32 - 1;
+            let shown: Vec<u32> = diags.iter().filter(|d| d.2 == Some(1) && d.3.contains("(kernel)")).map(|d| d.0 as u32).collect();
+            if shown != [line] { differ.push(format!("{before:?}: the refusal is shown in lines {shown:?}, not once in {line}: {diags:?}")); }
+        }
+        assert!(differ.is_empty(), "{}", differ.join("\n"));
+        println!("{MARKER}{}", states.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The editor's text of a message and its form for the info view are made together: writing a goal with its context can
     /// take longer than the proof.
     #[test]
@@ -3968,11 +4166,70 @@ mod tests {
         let mut session = open_session(&dir, &text);
         let mut diags = Diags::new();
         let outcome = session.elaborate(
-            &super::FileMap::new(&text), 1, true, &|| false, |ev| collect_diags(ev, &mut diags), |_, _, _| {}, |_| None, |_, _| {},
+            &super::FileMap::new(&text), 1, &|| false, |ev| collect_diags(ev, &mut diags), |_, _, _| {}, |_| None, |_, _| {},
         );
         assert!(matches!(outcome, super::ElaborateOutcome::Done { .. }), "{outcome:?}");
         let written = std::fs::read_to_string(&written).unwrap_or_default();
         println!("{MARKER}{}", serde_json::to_string(&(written, diags)).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The errors of a theorem's statement and of each step of its proof are told while the proof goes on, but not one that `first` takes
+    /// back, nor those of a command that Lean code runs, which can drop them. Each message is written once.
+    #[test]
+    fn errors_of_a_running_command_are_told() {
+        const CHILD: &str = "LEAP_TEST_RUNNING_ERRORS_CHILD";
+        const MARKER: &str = "RUNNING_ERRORS=";
+        if std::env::var_os(CHILD).is_none() {
+            let Some(run_child) = session_child("errors_of_a_running_command_are_told", CHILD, MARKER) else { return };
+            // The lines of the errors told of before each `look`, of those the file has at its end, and of all that were ever told of.
+            // `quietly` drops the statement's error alone: the proof's (line 34) comes from a task of its own, as in stock Lean.
+            assert_eq!(run_child("run"), "[\"x\",[[7],[11,12],[],[17],[],[],[]],[7,11,12,17,34],[7,11,12,17]]");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("leap-running-errors-{}", std::process::id()));
+        let (looked, written, burst, early) = (dir.join("looked"), dir.join("written"), dir.join("burst"), dir.join("early"));
+        // Each `look` and each time the error is written adds an `x` to a file of its own. `written_early` keeps what `burst` has written by then.
+        let text = format!("import Lean\nopen Lean Elab Tactic\nelab \"look\" : tactic => IO.FS.withFile {looked:?} .append (·.putStr \"x\")\n\
+            elab \"fails\" : tactic => logError (.lazy fun _ => do discard <| (IO.FS.withFile {written:?} .append (·.putStr \"x\")).toBaseIO; return m!\"written\")\n\
+            elab \"burst\" : tactic => do for i in [:150] do logError (.lazy fun _ => do discard <| (IO.FS.withFile {burst:?} .append (·.putStr \"x\")).toBaseIO; return m!\"burst {{i}}\")\n\
+            elab \"written_early\" : tactic => do IO.FS.writeFile {early:?} (← IO.FS.readFile {burst:?})\n\
+            \ntheorem statement (n : Nat) (h : n = (\"a\" : String)) : n = n := by\n  look\n  rfl\n\
+            \ntheorem both (n : Nat) (h : n = (\"b\" : String)) : n = n := by\n  have h : n = (\"c\" : String) := rfl\n  look\n  rfl\n\
+            theorem back (n : Nat) : n = n := by\n  first | (have h : n = (\"d\" : String) := rfl; fail) | look\n  fails\n  look\n  rfl\n\
+            #guard_msgs (drop error) in\ntheorem guarded (n : Nat) (h : n = (\"e\" : String)) : n = n := by\n  look\n  rfl\n\
+            #guard_msgs (drop error) in\ntheorem guarded' (n : Nat) : n = n := by\n  have h : n = (\"f\" : String) := rfl\n  look\n  rfl\n\
+            elab \"quietly \" c:command : command => do\n  let before := (← get).messages\n  Command.elabCommand c\n  modify fun s => {{ s with messages := before }}\n\
+            quietly theorem quiet (n : Nat) (h : n = (\"g\" : String)) : n = n := by\n  have h : n = (\"h\" : String) := rfl\n  look\n  rfl\n\
+            theorem many (n : Nat) : n = n := by\n{}  rfl\n\
+            theorem bursts (n : Nat) (h : n = (\"i\" : String)) : n = n := by\n  burst\n  written_early\n  rfl\n", "  have h : n = (\"m\" : String) := rfl\n".repeat(150));
+        let [many, bursts] = ["theorem many", "theorem bursts"].map(|t| text[..text.find(t).unwrap()].lines().count() as u32);
+        let mut session = open_session(&dir, &text);
+        let file_map = super::FileMap::new(&text);
+        let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(usize, Vec<u32>)>::new()));
+        session.tell_running_errors(file_map.clone(), Box::new({
+            let (told, looked) = (told.clone(), looked.clone());
+            move |errors| told.borrow_mut().push((std::fs::read(&looked).map_or(0, |l| l.len()), errors.iter().map(|d| d.range.start.line).collect()))
+        }));
+        let mut diags = Diags::new();
+        let outcome = session.elaborate(&file_map, 1, &|| false, |ev| collect_diags(ev, &mut diags), |_, _, _| {}, |_| None, |_, _| {});
+        assert!(matches!(outcome, super::ElaborateOutcome::Done { .. }), "{outcome:?}");
+        // What was told of between each look and the one before it.
+        let looks = std::fs::read(&looked).map_or(0, |l| l.len());
+        let told = told.borrow();
+        let at: Vec<Vec<u32>> = (0..looks).map(|k| told.iter().filter(|t| t.0 == k).flat_map(|t| t.1.iter().copied()).collect()).collect();
+        let mut lines: Vec<u32> = diags.iter().filter(|d| d.2 == Some(1) && d.0 < many).map(|d| d.0).collect();
+        lines.sort_unstable();
+        // All that it was ever told of.
+        let ever: Vec<u32> = told.iter().flat_map(|t| t.1.iter().copied()).collect();
+        // Of many errors the first ones are told of, each once.
+        assert_eq!(ever.iter().copied().filter(|l| (many..bursts).contains(l)).collect::<Vec<_>>(), (many + 1..=many + 100).collect::<Vec<_>>());
+        // So they are when one step has them all, and only those are written before the command's end.
+        assert_eq!(ever.iter().copied().filter(|l| *l >= bursts).collect::<Vec<_>>(), [vec![bursts], vec![bursts + 1; 99]].concat());
+        assert_eq!([&early, &burst].map(|file| std::fs::read(file).unwrap().len()), [99, 150]);
+        assert_eq!(diags.iter().filter(|d| d.0 == bursts + 1 && d.2 == Some(1)).count(), 150);
+        let ever: Vec<u32> = ever.into_iter().filter(|l| *l < many).collect();
+        println!("{MARKER}{}", serde_json::to_string(&(std::fs::read_to_string(&written).unwrap_or_default(), at, lines, ever)).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4037,7 +4294,7 @@ mod tests {
                 let text = text(header(version), (document.0, typed, document.2));
                 let mut diags = Diags::new();
                 let outcome = session.elaborate(
-                    &super::FileMap::new(&text), version as i64, version == 1, &|| false, |ev| collect_diags(ev, &mut diags),
+                    &super::FileMap::new(&text), version as i64, &|| false, |ev| collect_diags(ev, &mut diags),
                     |_, _, _| {}, |_| None, |_, _| {},
                 );
                 assert!(matches!(outcome, super::ElaborateOutcome::Done { .. }), "{outcome:?}");
@@ -4072,7 +4329,7 @@ mod tests {
             let text = text(version as u32);
             let shown = std::cell::RefCell::new(Diags::new());
             let outcome = sess.elaborate(
-                &super::FileMap::new(&text), version, version == 1, &|| false, |ev| collect_diags(ev, &mut shown.borrow_mut()),
+                &super::FileMap::new(&text), version, &|| false, |ev| collect_diags(ev, &mut shown.borrow_mut()),
                 |start, _, _| {
                     let errors = shown.borrow().iter().filter(|d| d.2 == Some(1)).count();
                     assert_eq!(errors, text[..start].matches("wrong").count() + text[..start].matches("open").count(), "version {version}, at byte {start}");
@@ -4136,7 +4393,7 @@ theorem lazy : True := by
             let text = if version < 4 { text(1, version as u32) } else { text(version as u32, 3) };
             let (mut shown, mut made) = (Diags::new(), std::collections::BTreeSet::new());
             let outcome = sess.elaborate(
-                &super::FileMap::new(&text), version, version == 1, &|| false,
+                &super::FileMap::new(&text), version, &|| false,
                 |ev| {
                     collect_diags(ev, &mut shown);
                     made.extend(shown.iter().filter(|d| d.3.starts_with("made at")).map(|d| d.3.clone()));
@@ -4192,7 +4449,7 @@ theorem lazy : True := by
         sess.silent_diagnostic_support = true;
         let mut diags = Diags::new();
         let outcome = sess.elaborate(
-            &super::FileMap::new(text), 1, true, &|| false, |ev| collect_diags(ev, &mut diags), |_, _, _| {}, |_| None, |_, _| {},
+            &super::FileMap::new(text), 1, &|| false, |ev| collect_diags(ev, &mut diags), |_, _, _| {}, |_| None, |_, _| {},
         );
         assert!(matches!(outcome, super::ElaborateOutcome::Done { .. }), "{outcome:?}");
         assert!(diags.iter().all(|d| d.3 == "Goals accomplished!"), "{diags:?}");
@@ -4218,7 +4475,7 @@ theorem lazy : True := by
         let mut version = 0;
         let mut pass = |sess: &mut super::LspSession, text: &str| {
             version += 1;
-            sess.elaborate(&super::FileMap::new(text), version, version == 1, &|| false, |_| {}, |_, _, _| {}, |_| None, |_, _| {})
+            sess.elaborate(&super::FileMap::new(text), version, &|| false, |_| {}, |_, _, _| {}, |_| None, |_, _| {})
         };
         let uri = sess.uri.clone();
         let send = |sess: &mut super::LspSession, method: &str, params: serde_json::Value| {
@@ -4291,7 +4548,7 @@ theorem lazy : True := by
                 left.get() == 0
             };
             let outcome = sess.elaborate(
-                &super::FileMap::new(text), version, version == 1, &is_cancelled, |ev| collect_diags(ev, &mut diags),
+                &super::FileMap::new(text), version, &is_cancelled, |ev| collect_diags(ev, &mut diags),
                 |_, _, _| {}, |_| None, |_, _| {},
             );
             (matches!(outcome, super::ElaborateOutcome::Done { .. }), diags)
@@ -4352,7 +4609,6 @@ theorem lazy : True := by
             let outcome = sess.elaborate(
                 &fm2,
                 2,
-                true,
                 &|| false,
                 |ev| collect_diags(ev, &mut clean_diags),
                 |_, _, _| {},
@@ -4407,7 +4663,6 @@ theorem lazy : True := by
             let outcome = sess.elaborate(
                 &fm1,
                 version,
-                version == 1,
                 &is_cancelled,
                 |_| {},
                 |_, _, _| {},
@@ -4453,7 +4708,6 @@ theorem lazy : True := by
         let outcome2 = sess.elaborate(
             &fm2,
             7,
-            false,
             &|| false,
             |ev| collect_diags(ev, &mut v2_diags),
             |_, _, _| {},
