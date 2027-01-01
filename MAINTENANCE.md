@@ -45,6 +45,13 @@ is the verified toolchain set with its `leap-elab`, and `logs` has a failed buil
 Last, it builds all of Mathlib from source with that Leap, at the revisions
 [the Mathlib check](bench/check-mathlib.py) pins.
 
+When all of that passed, the run adds two files to the release `VERSION-builds`, named after the
+commit: `leap-*` with `leap-elab`, its native library, the toolchain set and the license texts,
+and `mathlib-*` with all of Mathlib as that `leap-elab` compiled it. Another repository's checks
+can use them on the same runner: unpack `mathlib-*` into `~/.cache/leap`, check Mathlib and its
+dependencies out at the pinned revisions, and build with that `leap-elab`. A different build of
+Leap does not accept these compiled modules.
+
 ## Bootstrapping the support code
 
 A maintainer building Leap itself can use the matching Lake installation to
