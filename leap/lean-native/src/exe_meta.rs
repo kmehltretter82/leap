@@ -1261,13 +1261,14 @@ pub fn extract_world_deltas_from_images(images: &Images) -> Vec<(ModuleWorldDelt
     let mut uses_lean = vec![false; nmods];
     let mut closures: Vec<ModSet> = vec![ModSet::default(); nmods];
 
-    for (idx, m) in images.modules().iter().enumerate() {
+    for (idx, _m) in images.modules().iter().enumerate() {
         let mname = &mod_names[idx];
         let is_core = mname.is_in_namespace("Init")
             || mname.is_in_namespace("Std")
             || mname.is_in_namespace("Lean")
             || mname.is_in_namespace("Lake");
-        let mut is_mod = read_is_module(m.ir.root());
+        let ir = images.ir(idx);
+        let mut is_mod = read_is_module(ir.root());
         let olean_parts = images.olean(idx).ok();
         let olean_slice = olean_parts.as_ref().map_or(&[][..], |p| p.as_slice());
         for part in olean_slice {
@@ -1276,14 +1277,15 @@ pub fn extract_world_deltas_from_images(images: &Images) -> Vec<(ModuleWorldDelt
             }
         }
         let mut tables = Vec::with_capacity(1 + olean_slice.len());
-        tables.push(m.ir.root().field(module_data::ENTRIES));
+        tables.push(ir.root().field(module_data::ENTRIES));
         for part in olean_slice {
             tables.push(part.root().field(module_data::ENTRIES));
         }
-        let ir_decls: Vec<Ref<'_, IrDecl>> = Images::ir_decls(m)
+        let ir_decls: Vec<Ref<'_, IrDecl>> = images
+            .ir_decls(idx)
             .map(|arr| arr.iter().collect())
             .unwrap_or_default();
-        let mut imps = read_imports(m.ir.root(), &known, &empty_pkgs);
+        let mut imps = read_imports(ir.root(), &known, &empty_pkgs);
         for part in olean_slice {
             imps.extend(read_imports(part.root(), &known, &empty_pkgs));
         }
@@ -2445,7 +2447,9 @@ pub fn extract_exe_program<'a>(
         let mname = ExeName::from_lean(images.module_name(idx));
         let pkg = world.module_pkgs.get(&mname).and_then(|p| p.clone());
         let is_module = world.module_is_module.get(&mname).copied().unwrap_or(false);
-        let decls: Vec<Ref<'a, IrDecl>> = Images::ir_decls(m)
+        let ir = images.ir(idx);
+        let decls: Vec<Ref<'a, IrDecl>> = images
+            .ir_decls(idx)
             .map(|a| a.iter().collect())
             .unwrap_or_default();
 
@@ -2472,7 +2476,7 @@ pub fn extract_exe_program<'a>(
                 merge_imports(part.root());
             }
         }
-        merge_imports(m.ir.root());
+        merge_imports(ir.root());
 
         // Match `EmitC.lean:1029` (`usesModuleFrom env `Lean`): ignore comptime-only (`meta`) imports.
         let uses_lean_pkg = imports.iter().any(|imp| {
@@ -2514,7 +2518,7 @@ pub fn extract_exe_program<'a>(
             }
             read_meta_ext(root, &mut meta_decls);
         };
-        collect(m.ir.root());
+        collect(ir.root());
         if let Ok(parts) = images.olean(idx) {
             for part in parts {
                 collect(part.root());
@@ -2549,7 +2553,7 @@ pub fn extract_exe_program<'a>(
         };
 
         let mut fp = blake3::Hasher::new();
-        fp.update(&m.ir.fingerprint);
+        fp.update(&m.ir_fingerprint());
         if let Ok(parts) = images.olean(idx) {
             for part in parts {
                 fp.update(&part.fingerprint);

@@ -34,10 +34,12 @@ struct ImageEntryTable {
     deferred: Option<(Images, String)>,
 }
 
-/// A module's exported and private entries of an extension: from the images' directory, or of the module's deferred
-/// cold parts, read on first use (`lean_rt::images::Images::cold_entries`).
+/// A module's exported and private entries of an extension: already resolved, lazily resolved from a
+/// cached `(part, offset)` location (mapping that module's deferred `.olean` only when queried), or
+/// of the module's deferred cold parts (`lean_rt::images::Images::cold_entries`).
 enum ImageEntryRow {
     Ready([Option<Persistent>; 2]),
+    Lazy([Option<(u8, u64)>; 2], [std::sync::OnceLock<Persistent>; 2]),
     Deferred(std::sync::OnceLock<[Option<Persistent>; 2]>),
 }
 
@@ -46,10 +48,7 @@ impl ImageEntryTable {
         Self::with_deferred(entries, Vec::new(), None)
     }
 
-    /// The table of `entries` and of the modules `deferred`, whose cold parts in `images` may hold extension `ext`'s
-    /// entries.
-    fn with_deferred(entries: impl ExactSizeIterator<Item = (usize, [Option<Persistent>; 2])>, deferred: Vec<usize>, source: Option<(Images, String)>) -> Self {
-        let mut rows: Vec<(usize, ImageEntryRow)> = entries.map(|(m, arrays)| (m, ImageEntryRow::Ready(arrays))).collect();
+    fn build(mut rows: Vec<(usize, ImageEntryRow)>, deferred: Vec<usize>, source: Option<(Images, String)>) -> Self {
         if !deferred.is_empty() {
             rows.extend(deferred.into_iter().map(|m| (m, ImageEntryRow::Deferred(std::sync::OnceLock::new()))));
             rows.sort_by_key(|&(m, _)| m);
@@ -66,20 +65,49 @@ impl ImageEntryTable {
         Self { blocks, present, rows, deferred: source }
     }
 
+    /// The table of `entries` and of the modules `deferred`, whose cold parts in `images` may hold extension `ext`'s
+    /// entries.
+    fn with_deferred(entries: impl ExactSizeIterator<Item = (usize, [Option<Persistent>; 2])>, deferred: Vec<usize>, source: Option<(Images, String)>) -> Self {
+        let rows: Vec<(usize, ImageEntryRow)> = entries.map(|(m, arrays)| (m, ImageEntryRow::Ready(arrays))).collect();
+        Self::build(rows, deferred, source)
+    }
+
+    /// The table backed by unresolved `LOEI0002` `(part, offset)` locations, mapping each module's deferred `.olean`
+    /// only when `get(module, private)` actually reads that module.
+    fn with_lazy_and_deferred(
+        locs: Vec<(usize, [Option<(u8, u64)>; 2])>,
+        deferred: Vec<usize>,
+        source: (Images, String),
+    ) -> Self {
+        let rows: Vec<(usize, ImageEntryRow)> = locs
+            .into_iter()
+            .map(|(m, loc)| (m, ImageEntryRow::Lazy(loc, [std::sync::OnceLock::new(), std::sync::OnceLock::new()])))
+            .collect();
+        Self::build(rows, deferred, Some(source))
+    }
+
     #[inline]
     fn get(&self, module: usize, private: bool) -> Option<Persistent> {
         let &(mask, base) = self.blocks.get(module / 64)?;
         let bit = 1u64 << (module % 64);
         if mask & bit == 0 { return None; }
         let row = base + (mask & (bit - 1)).count_ones() as usize;
-        let arrays = match &self.rows[row] {
-            ImageEntryRow::Ready(arrays) => arrays,
+        let idx = usize::from(private);
+        match &self.rows[row] {
+            ImageEntryRow::Ready(arrays) => arrays[idx],
+            ImageEntryRow::Lazy(locs, cells) => locs[idx].map(|loc| {
+                *cells[idx].get_or_init(|| {
+                    let (images, ext) = self.deferred.as_ref().expect("a lazy row's images");
+                    images
+                        .resolve_entry_loc(module, loc)
+                        .unwrap_or_else(|e| panic!("resolving {ext} entries for module {module}: {e}"))
+                })
+            }),
             ImageEntryRow::Deferred(cell) => cell.get_or_init(|| {
                 let (images, ext) = self.deferred.as_ref().expect("a deferred row's images");
                 images.cold_entries(module, ext)
-            }),
-        };
-        arrays[usize::from(private)]
+            })[idx],
+        }
     }
 
     /// Whether the module's part has a nonempty entry array.
@@ -1564,6 +1592,10 @@ pub struct Exts {
     extra_owners: NameMap<usize>,
     /// The images' IR regions by address (begin, end, image), for the image that holds a declaration (`extra_owner`).
     ir_regions: Vec<(usize, usize, usize)>,
+    /// Whether `ir_regions` has been seeded with already-mapped IR and signature regions.
+    ir_regions_seeded: bool,
+    /// Cursor into `Images::ir_mapped_since` for incrementally indexing deferred IR regions.
+    ir_regions_cursor: usize,
     /// On-demand cache of IR declarations requested by `visible_build_ir_decl` (only decls actually queried by the interpreter).
     build_ir_cache: hashbrown::HashTable<CachedIrDecl>,
     /// Function IDs in dependency images that collide across two dependency modules (`rt.ir_dup_collisions`),
@@ -2980,14 +3012,19 @@ fn build_imported<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Imported> {
                         image_pos.insert(i, k);
                         let has_ir_part = rt.host.im.modules()[i].has_ir_part;
                         if e.has_data {
-                            let parts = rt.host.im.olean(i).map_err(|err| lean_rt::interp::Trap(format!("{err}")))?;
-                            let root = parts[if e.import_all { 2 } else { 0 }].root();
-                            let target_is_module = root.scalar_field::<u8>(7, 0) != 0;
-                            let d = if rt.host.exts.is_artifact_module[i] { artifact_module_data(rt, i, Some(OLeanLevel::declaration(e.import_all)), root).to_owned() } else { root.to_owned() };
-                            (d, target_is_module, has_ir_part)
+                            if rt.host.exts.is_artifact_module[i] {
+                                let target_is_module = rt.host.im.modules()[i].is_module
+                                    .expect("artifact image records is_module");
+                                (artifact_module_data(rt, i, Some(OLeanLevel::declaration(e.import_all))).to_owned(), target_is_module, has_ir_part)
+                            } else {
+                                let parts = rt.host.im.olean(i).map_err(|err| lean_rt::interp::Trap(format!("{err}")))?;
+                                let root = parts[if e.import_all { 2 } else { 0 }].root();
+                                let target_is_module = root.scalar_field::<u8>(7, 0) != 0;
+                                (root.to_owned(), target_is_module, has_ir_part)
+                            }
                         } else {
-                            let root = rt.host.im.modules()[i].ir.root();
-                            let d = if super::artifact_ir(&rt.host.im.module_name(i).to_string()) { artifact_module_data(rt, i, None, root).to_owned() } else { root.to_owned() };
+                            let root = rt.host.im.ir(i).root();
+                            let d = if super::artifact_ir(&rt.host.im.module_name(i).to_string()) { artifact_module_data(rt, i, None).to_owned() } else { root.to_owned() };
                             (d, root.scalar_field::<u8>(7, 0) != 0, has_ir_part)
                         }
                     }
@@ -3017,10 +3054,17 @@ fn build_imported<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Imported> {
                 modules.push(imp.to_owned());
                 srcs.push((src, Some(OLeanLevel::declaration(true))));
                 image_pos.insert(i, i);
-                let parts = rt.host.im.olean(i).map_err(|err| lean_rt::interp::Trap(format!("{err}")))?;
-                let root = parts[2].root();
-                ir_loaded.push(rt.host.im.modules()[i].has_ir_part && root.scalar_field::<u8>(7, 0) != 0);
-                data.push(if rt.host.exts.is_artifact_module[i] { artifact_module_data(rt, i, Some(OLeanLevel::Private), root).to_owned() } else { root.to_owned() });
+                if rt.host.exts.is_artifact_module[i] {
+                    let m = &rt.host.im.modules()[i];
+                    let is_mod = m.is_module.expect("artifact image records is_module");
+                    ir_loaded.push(m.has_ir_part && is_mod);
+                    data.push(artifact_module_data(rt, i, Some(OLeanLevel::Private)).to_owned());
+                } else {
+                    let parts = rt.host.im.olean(i).map_err(|err| lean_rt::interp::Trap(format!("{err}")))?;
+                    let root = parts[2].root();
+                    ir_loaded.push(rt.host.im.modules()[i].has_ir_part && root.scalar_field::<u8>(7, 0) != 0);
+                    data.push(root.to_owned());
+                }
             }
             (true, Vec::new())
         }
@@ -3050,12 +3094,8 @@ fn build_module_data<C: Core>(rt: &mut Rt<H<C>>, m: Name, id: ModuleId, level: O
         return Ok(d.clone());
     }
     let is_module = rt.elab().m.module_is_module(m).expect("a build module's isModule flag");
-    let empty = || empty_array().to_owned();
-    // `ModuleData`: imports, constNames, constants, extraConstNames, entries, constTrie?, extraConstTrie? (materialized lazily); isModule.
-    let mut root = Obj::ctor(0, [empty(), empty(), empty(), empty(), empty(), Obj::scalar(0), Obj::scalar(0)], 1);
-    root.set_scalar_field::<u8>(7, 0, is_module as u8);
     let source = if level.is_some() { ModuleDataSource::Build(m) } else { ModuleDataSource::Ir(m, id) };
-    let d = State::of(module_data_external(rt, source, level == Some(OLeanLevel::Private), root.persist()));
+    let d = State::of(module_data_external(rt, source, level == Some(OLeanLevel::Private), is_module));
     let text = rt.elab().m.st_ref().names.module_text(m);
     let content = rt.host.exts.artifacts.module_names.ids.get(text.as_str())
         .and_then(|id| rt.host.exts.artifacts.module_entries_content.get(id))
@@ -7461,7 +7501,7 @@ pub(crate) fn ir_head<C: Core>(rt: &mut Rt<H<C>>, definer: Name, f: Name, via: b
         }
     }
     let Some(&i) = module_indices(rt).get(&text) else { return Ok(None) };
-    let root = rt.host.im.modules()[i].ir.root();
+    let root = rt.host.im.ir(i).root();
     let data = root.downcast::<lean_rt::views::ModuleData>().map_err(|e| Trap(format!("{text}'s IR: {e}")))?;
     let head = super::stock::ir_heads_at(rt, data, &[f])?.pop().flatten();
     Ok(head.map(|(sig, v)| (sig, if via { v } else { None })))
@@ -7620,11 +7660,9 @@ pub fn warm_imported_image_caches<C: Core>(rt: &mut Rt<H<C>>) {
         let src = Src::Image(u32::try_from(i).expect("image module index"));
         let _ = imported_module_cached(rt, src, native, true, true, false, IrPhases::All, true);
         let _ = imported_module_cached(rt, src, native, false, true, false, IrPhases::All, true);
-        if rt.host.exts.is_artifact_module[i]
-            && let Some(parts) = rt.host.im.modules()[i].mapped_olean()
-        {
-            let _ = artifact_module_data(rt, i, Some(OLeanLevel::Private), parts[2].root());
-            let _ = artifact_module_data(rt, i, Some(OLeanLevel::Exported), parts[0].root());
+        if rt.host.exts.is_artifact_module[i] {
+            let _ = artifact_module_data(rt, i, Some(OLeanLevel::Private));
+            let _ = artifact_module_data(rt, i, Some(OLeanLevel::Exported));
         }
     }
     rt.host.exts.name_cache_len = rt.elab().m.st_ref().names.len();
@@ -7706,12 +7744,12 @@ pub fn warm_precompiled_module<C: Core>(rt: &mut Rt<H<C>>, module: &str) {
 /// External objects standing for an artifact image's `ModuleData` at a level ([`artifact_module_data`]).
 pub const K_MODULE_DATA: usize = 13;
 
-/// A `ModuleData` at a level: its module, whether the level is the private one, its root (an artifact image's part,
-/// or a build module's fields but its constants) and the fields made so far (null until made).
+/// A `ModuleData` at a level: its module, whether the level is the private one, its `isModule` flag,
+/// and the fields made so far (null until made).
 struct ModuleDataView {
     source: ModuleDataSource,
     private: bool,
-    root: Ref<'static>,
+    is_module: bool,
     fields: [Option<Ref<'static>>; 7],
 }
 
@@ -7719,21 +7757,26 @@ struct ModuleDataView {
 #[derive(Clone, Copy)]
 enum ModuleDataSource { Image(usize), ImageIr(usize), Build(Name), Ir(Name, ModuleId) }
 
-/// The `ModuleData` Lean code gets for artifact image `i` at the level imported (private, exported or IR only), `root` its
-/// part: an external object whose fields are made on first projection ([`module_data_field`]), so that a module whose
-/// Lean code reads no import's constants pays nothing for them. One per image and level, persistent.
-fn artifact_module_data<C: Core>(rt: &mut Rt<H<C>>, i: usize, level: Option<OLeanLevel>, root: Ref<'static>) -> Ref<'static> {
+/// The `ModuleData` Lean code gets for artifact image `i` at the level imported (private, exported or IR only): an
+/// external object whose fields are made on first projection ([`module_data_field`]), so that a module whose Lean code
+/// reads no import's constants or raw entries pays nothing for them and leaves deferred `Section::Entries` unmapped.
+/// One per image and level, persistent.
+fn artifact_module_data<C: Core>(rt: &mut Rt<H<C>>, i: usize, level: Option<OLeanLevel>) -> Ref<'static> {
     if let Some(&o) = rt.host.exts.module_data_objects.get(&(i, level)) { return o; }
-    let source = if level.is_some() { ModuleDataSource::Image(i) } else { ModuleDataSource::ImageIr(i) };
-    let o = super::handles::uncounted(|| module_data_external(rt, source, level == Some(OLeanLevel::Private), root));
+    let (source, is_module) = if level.is_some() {
+        (ModuleDataSource::Image(i), rt.host.im.modules()[i].is_module.expect("artifact image records is_module"))
+    } else {
+        (ModuleDataSource::ImageIr(i), rt.host.im.ir(i).root().scalar_field::<u8>(7, 0) != 0)
+    };
+    let o = super::handles::uncounted(|| module_data_external(rt, source, level == Some(OLeanLevel::Private), is_module));
     rt.host.exts.module_data_objects.insert((i, level), o);
     o
 }
 
-/// A persistent `ModuleData` external object of `source` at level `private`, `root` its part.
-fn module_data_external<C: Core>(rt: &mut Rt<H<C>>, source: ModuleDataSource, private: bool, root: Ref<'static>) -> Ref<'static> {
+/// A persistent `ModuleData` external object of `source` at level `private`.
+fn module_data_external<C: Core>(rt: &mut Rt<H<C>>, source: ModuleDataSource, private: bool, is_module: bool) -> Ref<'static> {
     let k = rt.host.exts.module_data_views.len();
-    rt.host.exts.module_data_views.push(ModuleDataView { source, private, root, fields: [None; 7] });
+    rt.host.exts.module_data_views.push(ModuleDataView { source, private, is_module, fields: [None; 7] });
     Obj::external_fields(K_MODULE_DATA, k, 0).persist()
 }
 
@@ -7746,7 +7789,7 @@ pub(super) fn module_data_field<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>, i: usize
     let Some((_, k)) = o.external_word() else { return trap("a ModuleData that is not an external object") };
     let field = *rt.host.exts.module_data_views[k].fields.get(i).ok_or_else(|| Trap(format!("ModuleData field {i}")))?;
     if let Some(field) = field { return Ok(field); }
-    let ModuleDataView { source, private, root, .. } = rt.host.exts.module_data_views[k];
+    let ModuleDataView { source, private, .. } = rt.host.exts.module_data_views[k];
     let field = import_work(rt, |rt| -> R<Ref<'static>> {
     let field = match source {
         // `ModuleData.setupTries`
@@ -7778,7 +7821,11 @@ pub(super) fn module_data_field<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>, i: usize
                         let fields = entries.iter().map(|&(ext, es)| (rt.host.exts.artifacts.ext_names.name(ext), es.get())).collect();
                         module_data_entries(fields)
                     }
-                    _ => root.field(i),
+                    lean_rt::region::module_data::CONST_NAMES
+                    | lean_rt::region::module_data::CONSTANTS => empty_array(),
+                    lean_rt::region::module_data::CONST_TRIE
+                    | lean_rt::region::module_data::EXTRA_CONST_TRIE => Ref::scalar(0),
+                    _ => return Err(Trap(format!("ModuleData field {i}"))),
                 }
             }
             lean_rt::region::module_data::CONST_NAMES => part_constant_names(rt, m, private)?.persist(),
@@ -7812,8 +7859,19 @@ pub(super) fn module_data_field<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>, i: usize
             _ => return Err(Trap(format!("ModuleData field {i}"))),
         },
         ModuleDataSource::Image(image) => match i {
-            lean_rt::region::module_data::IMPORTS
-            | lean_rt::region::module_data::ENTRIES => root.field(i),
+            lean_rt::region::module_data::IMPORTS => {
+                let m = &rt.host.im.modules()[image];
+                if m.ir_provided {
+                    m.imports_array()
+                } else {
+                    let parts = rt.host.im.olean(image).map_err(|err| Trap(format!("{err}")))?;
+                    parts[if private { 2 } else { 0 }].root().field(i)
+                }
+            }
+            lean_rt::region::module_data::ENTRIES => {
+                let parts = rt.host.im.olean(image).map_err(|err| Trap(format!("{err}")))?;
+                parts[if private { 2 } else { 0 }].root().field(i)
+            }
             lean_rt::region::module_data::CONST_NAMES => {
                 let module = image_module(rt, image);
                 part_constant_names(rt, module, private)?.persist()
@@ -7829,10 +7887,10 @@ pub(super) fn module_data_field<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>, i: usize
         ModuleDataSource::ImageIr(image) => match i {
             lean_rt::region::module_data::EXTRA_CONST_NAMES => ir_extra_names(rt, Src::Image(image as u32))?,
             lean_rt::region::module_data::ENTRIES => {
-                let entries = root.field(i);
+                let entries = rt.host.im.ir(image).root().field(i);
                 module_data_entries((0..entries.array_size()).map(|k| entries.array_get(k)).map(|e| (name_text(e.field(0)), e.field(1))).collect())
             }
-            _ => root.field(i),
+            _ => rt.host.im.ir(image).root().field(i),
         },
     };
     Ok(field)
@@ -7900,18 +7958,46 @@ pub(super) fn indexed_constant_obj<C: Core>(h: &mut H<C>, i: usize, axiom: bool)
 /// `ModuleData.isModule` of the `ModuleData` external `o` (borrowed; [`artifact_module_data`]): its part's.
 pub(super) fn module_data_is_module<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>) -> u64 {
     let Some((_, k)) = o.external_word() else { return 0 };
-    rt.host.exts.module_data_views[k].root.scalar_field::<u8>(7, 0) as u64
+    rt.host.exts.module_data_views[k].is_module as u64
 }
 
 impl Exts {
-    /// Index the address ranges of the mapped IR and signature parts without reading either part.
+    fn ensure_is_build_image(&mut self, images: &Images) {
+        if self.is_build_image.is_empty() {
+            self.is_build_image = images.modules().iter().map(|m| super::is_build_module(&m.name.to_string())).collect();
+        }
+    }
+
+    /// Index the address ranges of the mapped IR and signature parts without reading either part,
+    /// syncing newly mapped deferred IR regions incrementally in O(new IRs).
     fn ensure_ir_regions(&mut self, images: &Images) {
-        if !self.ir_regions.is_empty() { return; }
-        self.ir_regions = images.modules().iter().enumerate()
-            .flat_map(|(i, m)| [Some(m.ir), m.ir_sig].into_iter().flatten().map(move |r| (r.begin, r.begin + r.size, i)))
-            .collect();
-        self.ir_regions.sort_unstable();
-        self.is_build_image = images.modules().iter().map(|m| super::is_build_module(&m.name.to_string())).collect();
+        if !self.ir_regions_seeded {
+            self.ir_regions_seeded = true;
+            self.ir_regions_cursor = images.ir_logged();
+            self.ir_regions = images.modules().iter().enumerate()
+                .flat_map(|(i, m)| [m.mapped_ir(), m.ir_sig].into_iter().flatten().map(move |r| (r.begin, r.begin + r.size, i)))
+                .collect();
+            self.ir_regions.sort_unstable();
+            self.ensure_is_build_image(images);
+            return;
+        }
+        if images.ir_logged() == self.ir_regions_cursor {
+            return;
+        }
+        let mut added = Vec::new();
+        self.ir_regions_cursor = images.ir_mapped_since(self.ir_regions_cursor, &mut added);
+        if added.len() <= 16 {
+            for item in added {
+                let pos = self.ir_regions.partition_point(|r| r.0 < item.0);
+                if self.ir_regions.get(pos).is_none_or(|r| *r != item) {
+                    self.ir_regions.insert(pos, item);
+                }
+            }
+        } else {
+            self.ir_regions.extend(added);
+            self.ir_regions.sort_unstable();
+            self.ir_regions.dedup();
+        }
     }
 }
 
@@ -7932,6 +8018,11 @@ fn extra_owner<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<usize> {
     if let Some(&i) = rt.host.exts.extra_owners.get(&lean_rt::name::AnyNameRef(n)) { return Some(i); }
     let n_name = n.downcast::<lean::Name>().ok()?;
     let id = rt.find_name(n_name)? as usize;
+    if let Some((i, _)) = rt.fns.quick_decl_location(id) {
+        rt.host.exts.ensure_is_build_image(&rt.host.im);
+        if rt.host.exts.is_build_image.get(i).copied().unwrap_or(false) { return None; }
+        return Some(i);
+    }
     let fun = &rt.fns[id];
     let (name, declaration) = (fun.name(), fun.head.as_ref()?.source_addr());
     rt.host.exts.ensure_ir_regions(&rt.host.im);
@@ -7968,7 +8059,7 @@ fn ir_extra_names<C: Core>(rt: &mut Rt<H<C>>, src: Src) -> R<Ref<'static>> {
         Src::Image(i) if super::artifact_ir(&rt.host.im.module_name(i as usize).to_string()) => {
             ir_entries(rt, i as usize, EXTRA_CONST_NAMES_EXT).map_or_else(empty_array, |names| names.get())
         }
-        Src::Image(i) => rt.host.im.modules()[i as usize].ir.root().field(lean_rt::region::module_data::EXTRA_CONST_NAMES),
+        Src::Image(i) => rt.host.im.ir(i as usize).root().field(lean_rt::region::module_data::EXTRA_CONST_NAMES),
         Src::Build(_, id) => module_ir_entries_by_id(rt, id, EXTRA_CONST_NAMES_EXT).unwrap_or_else(empty_array),
     })
 }
@@ -8025,10 +8116,20 @@ fn image_entry_table<C: Core>(rt: &mut Rt<H<C>>, name: &str) -> R<std::rc::Rc<Im
     match slot {
         std::collections::hash_map::Entry::Occupied(e) => Ok(e.get().clone()),
         std::collections::hash_map::Entry::Vacant(e) => {
-            let entries = rt.host.im.extension_entries(name).map_err(|e| lean_rt::interp::Trap(e.to_string()))?;
             let deferred = rt.host.im.deferred_cold(name);
-            let source = (!deferred.is_empty()).then(|| (rt.host.im.clone(), name.to_string()));
-            Ok(e.insert(std::rc::Rc::new(ImageEntryTable::with_deferred(entries, deferred, source))).clone())
+            let table = if let Some(locs) = rt
+                .host
+                .im
+                .extension_entry_locations(name)
+                .map_err(|e| lean_rt::interp::Trap(e.to_string()))?
+            {
+                ImageEntryTable::with_lazy_and_deferred(locs, deferred, (rt.host.im.clone(), name.to_string()))
+            } else {
+                let entries = rt.host.im.extension_entries(name).map_err(|e| lean_rt::interp::Trap(e.to_string()))?;
+                let source = (!deferred.is_empty()).then(|| (rt.host.im.clone(), name.to_string()));
+                ImageEntryTable::with_deferred(entries, deferred, source)
+            };
+            Ok(e.insert(std::rc::Rc::new(table)).clone())
         }
     }
 }
@@ -11700,8 +11801,8 @@ fn summary_scoped_state<C: Core>(
     }
     let consts = imported_projection(env_view).into_obj();
     let summary_table = image_entry_table(rt, &summary_name)?;
-    let has_ir_summary = rt.host.im.ir_entry_directory().is_ok_and(|d| d.contains_key(summary_name.as_str()));
-    let has_ir_ext = rt.host.im.ir_entry_directory().is_ok_and(|d| d.contains_key(ext_name));
+    let has_ir_summary = rt.host.im.has_ir_extension(summary_name.as_str()).unwrap_or(false);
+    let has_ir_ext = rt.host.im.has_ir_extension(ext_name).unwrap_or(false);
 
     let summary_build = if has_project_entries(rt, &summary_name) {
         collect_project_entries(rt, &summary_name)
@@ -12114,7 +12215,7 @@ fn namespaces_ext_state<C: Core>(
 ) -> R<Option<(Obj, ImportPurity)>> {
     let build_entries = build(rt);
     let build_map: FxHashMap<ModuleId, Ref<'static>> = build_entries.into_iter().collect();
-    let has_ir_ext = rt.host.im.ir_entry_directory().is_ok_and(|d| d.contains_key(NAMESPACES_EXT));
+    let has_ir_ext = rt.host.im.has_ir_extension(NAMESPACES_EXT).unwrap_or(false);
     let (n_srcs, srcs, modules_arr) = {
         let view = imported(rt, module)?;
         let header = view.header.ref_handle().downcast::<lean::EnvironmentHeader>().map_err(Trap)?;
@@ -12316,7 +12417,7 @@ fn spec_cache_ext_state<C: Core>(
         return Ok(st.clone());
     }
     let image_table = image_entry_table(rt, SPEC_CACHE_EXT)?;
-    let has_ir_ext = rt.host.im.ir_entry_directory().is_ok_and(|d| d.contains_key(SPEC_CACHE_EXT));
+    let has_ir_ext = rt.host.im.has_ir_extension(SPEC_CACHE_EXT).unwrap_or(false);
     let project = rt.host.exts.states.project.clone();
     let empty = Persistent::empty_array().get();
     let (img_with_data, img_no_data, build_positions, builds_without_data): (
@@ -14056,7 +14157,7 @@ pub(super) fn module_functions<C: Core>(rt: &mut Rt<H<C>>, definer: Name) -> Opt
     let text = rt.elab().m.st_ref().names.module_text(definer);
     let ext = "Lean.IR.declMapExt";
     if let Some(&i) = module_indices(rt).get(&text) {
-        return Images::ir_decls(&rt.host.im.modules()[i]).map(|ds| ds.erase());
+        return rt.host.im.ir_decls(i).map(|ds| ds.erase());
     }
     module_ir_entries(rt, &text, ext)
 }
@@ -14201,8 +14302,8 @@ pub(super) fn register_dep_dup_fids<C: Core>(rt: &mut Rt<H<C>>) {
     let mut entries: Vec<(u32, usize, usize)> = Vec::new();
     for (a, b) in pairs {
         let (Some(da), Some(db)) = (
-            Images::ir_decls(&rt.host.im.modules()[a as usize]),
-            Images::ir_decls(&rt.host.im.modules()[b as usize]),
+            rt.host.im.ir_decls(a as usize),
+            rt.host.im.ir_decls(b as usize),
         ) else {
             continue;
         };
@@ -14329,7 +14430,7 @@ pub fn visible_dep_ir_decl<C: Core>(rt: &mut Rt<H<C>>, f: u32, n: Ref<'_>) -> Op
                 owners.iter().copied().find(|&i| rt.host.exts.scope_sees_image(scope, i))
             })
         })?;
-    let decls = Images::ir_decls(&rt.host.im.modules()[img])?;
+    let decls = rt.host.im.ir_decls(img)?;
     lookup_ir_decl(decls.erase(), n)
 }
 
@@ -14692,7 +14793,7 @@ fn bind_isolated_closure_target_inner<C: Core>(rt: &mut Rt<H<C>>, g: u32, cur: N
                     }
                 }
                 Src::Image(i) => {
-                    if let Some(decls) = Images::ir_decls(&rt.host.im.modules()[i as usize])
+                    if let Some(decls) = rt.host.im.ir_decls(i as usize)
                         && let Some(ir) = lookup_ir_decl(decls.erase(), m.erase())
                     {
                         return Ok(Some(ir.downcast::<lean::IrDecl>().map_err(Trap)?.to_owned()));
@@ -15171,12 +15272,9 @@ fn prepopulate_build_header_entries<C: Core>(rt: &mut Rt<H<C>>, module: &str, id
         }
     }
     if !super::precompiled::is_precompiled(module) {
-        let empty = || empty_array().to_owned();
         for private in [false, true] {
             if rt.host.exts.build_data.get(&(native.0, Some(OLeanLevel::declaration(private)))).is_none() {
-                let mut root = Obj::ctor(0, [empty(), empty(), empty(), empty(), empty(), Obj::scalar(0), Obj::scalar(0)], 1);
-                root.set_scalar_field::<u8>(7, 0, is_module as u8);
-                let d = State::of(module_data_external(rt, ModuleDataSource::Build(native), private, root.persist()));
+                let d = State::of(module_data_external(rt, ModuleDataSource::Build(native), private, is_module));
                 rt.host.exts.build_data.insert((native.0, Some(OLeanLevel::declaration(private))), d);
             }
         }
