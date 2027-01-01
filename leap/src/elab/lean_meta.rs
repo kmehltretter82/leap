@@ -5032,8 +5032,9 @@ pub(crate) struct FrontendLinterCheckpoint {
     declared_realizations: Option<env::State>,
 }
 
+const FRONTEND_LINT_COMMANDS: &str = "_private.LeapMeta.0.Leap.frontendLintCommands";
 const FRONTEND_LINTER_REFS: [&str; 2] = [
-    "_private.LeapMeta.0.Leap.frontendLintCommands",
+    FRONTEND_LINT_COMMANDS,
     "_private.LeapMeta.0.Leap.frontendLinterStates",
 ];
 
