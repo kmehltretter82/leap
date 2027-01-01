@@ -311,7 +311,8 @@ struct Known {
     parser_mk: Name,
     bool_true: Name,
     bool_false: Name,
-    decidable_intro: Name,
+    is_true: Name,
+    is_false: Name,
     nat_zero: Name,
     nat_succ: Name,
     list_nil: Name,
@@ -358,7 +359,8 @@ impl Builtins {
             parser_mk: names.of("Lean.Parser.Parser.mk"),
             bool_true: names.of("Bool.true"),
             bool_false: names.of("Bool.false"),
-            decidable_intro: names.of("Decidable.intro"),
+            is_true: names.of("Decidable.isTrue"),
+            is_false: names.of("Decidable.isFalse"),
             nat_zero: names.of("Nat.zero"),
             nat_succ: names.of("Nat.succ"),
             list_nil: names.of("List.nil"),
@@ -1008,9 +1010,9 @@ impl<'a, 'b> Eval<'a, 'b> {
     fn of_bool(&self, b: bool) -> V {
         V::App(Head::Ctor(if b { self.kn.bool_true } else { self.kn.bool_false }), Rc::new(Vec::new()))
     }
-    /// A decision: `Decidable.intro` (`Decidable` is a structure of the Boolean and its reflection proof).
+    /// An inductive decision carries the proposition and its evidence, both erased.
     fn decide(&self, b: bool) -> V {
-        V::App(Head::Ctor(self.kn.decidable_intro), Rc::new(vec![Self::val(V::Erased), Self::val(self.of_bool(b)), Self::val(V::Erased)]))
+        V::App(Head::Ctor(if b { self.kn.is_true } else { self.kn.is_false }), Rc::new(vec![Self::val(V::Erased), Self::val(V::Erased)]))
     }
 
     /// The parser the definition of combinator `c` applied to `args` unfolds to.

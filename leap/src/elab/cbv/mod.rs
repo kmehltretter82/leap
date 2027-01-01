@@ -237,12 +237,12 @@ impl<C: Core> Elab<C> {
             });
         };
         match b {
-            Builtin::Ite => self.cbv_simp_ite(cbv, cx, e),
-            Builtin::DIte => self.cbv_simp_dite(cbv, cx, e),
-            Builtin::Decide => self.cbv_simp_decide(cbv, cx, e),
+            Builtin::Ite => self.cbv_simp_ite(cx, e),
+            Builtin::DIte => self.cbv_simp_dite(cx, e),
+            Builtin::Decide => self.cbv_simp_decide(cx, e),
             Builtin::Cond => self.cbv_simp_cond(cx, e),
             Builtin::DecidableRec => {
-                let r = self.sym_simp_interlaced(cx, e, &[false, false, false, true])?;
+                let r = self.sym_simp_interlaced(cx, e, &[false, false, false, false, true])?;
                 self.sym_and_then(cx, e, r, |me, cx, e| me.cbv_reduce_rec_matcher(cbv, cx, e))
             }
             Builtin::Or => self.cbv_simp_or(cx, e),
