@@ -95,9 +95,6 @@ impl Input {
         };
         let mut layer = Meta::<Native>::enter(e).ok_or("no command runtime")?;
         let rt = &mut layer.rt;
-        if super::has_stateful_linters(rt) {
-            return Err("stateful linters need the preceding command".into());
-        }
         let mut roots = env::reader::Roots::default();
         let frozen = roots.add(lint.frozen_env.borrow());
         let info = lint.info.roots(&mut roots);

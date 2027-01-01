@@ -2347,9 +2347,6 @@ private initialize commandPosRef : IO.Ref String.Pos.Raw ← IO.mkRef 0
 def setCommandPos (pos : Nat) : BaseIO Unit :=
   commandPosRef.set ⟨pos⟩
 
-/-- Preserve the stateful linters' results across commands, including a guarded command's linters. -/
-private initialize frontendLinterStates : IO.Ref (Option (Task (Array Command.LinterState))) ← IO.mkRef none
-
 /-- The frame's command context and state: one scope with the frame's namespace, open declarations, options,
 universe names and visibility (`public section`, `meta section`, `noncomputable section`). -/
 def FrameSpec.command (s : FrameSpec) : IO (Command.Context × Command.State) := do
@@ -2364,7 +2361,6 @@ def FrameSpec.command (s : FrameSpec) : IO (Command.Context × Command.State) :=
     maxRecDepth := maxRecDepth.get opts
     messages := ← currentMessages
     snapshotTasks := ← currentSnapshotTasks
-    prevLinterStates := ← frontendLinterStates.get
     scopes := mkScope s.scopeHeader opts s.currNamespace s.openDecls s.levelNames s.varDecls s.varUIds s.includedVars s.omittedVars
       s.isNoncomputableSection s.isPublic s.isMetaSection s.expose :: s.outerScopes
     nextMacroScope := s.nextMacroScope, usedQuotCtxts := s.usedQuotCtxts
@@ -2426,7 +2422,6 @@ private def runCommandWith {α : Type} (s : FrameSpec) (cmd : Command.CommandEla
     setAuxDeclNGen st.auxDeclNGen
     commitMessages initial st.messages
     commitSnapshotTasks initialTasks st.snapshotTasks
-    frontendLinterStates.set st.prevLinterStates
     -- The scopes the command leaves, when it changed them (`modifyScope`, scope commands it ran).
     let scopes := if sameObject st.scopes scopes0 then none else some st.scopes
     forwardedLazyInfo.set <| st.infoState.lazyAssignment.toList.toArray.map fun (m, t) => (m, t.get)
@@ -5055,11 +5050,9 @@ def collectGuardedCommand (stx : Syntax) (opts : Options) (traces : List Name) :
   frontendLintCommands.modify (·.push stx)
   return true
 
-/-- Run the file frontend's linters with the completed command's messages and info trees, as `elabCommandTopLevel`
-runs them (`runLintersAsync`, `runStatefulLintersAsync`): under `Elab.async` in snapshot tasks of the command's, which
-run once its other snapshot tasks are done and put the info trees the linters made in a `LinterInfoGroup` node of the
-command's tree; otherwise in place, the proof trees of the command's asynchronous theorems still the holes `lazy`
-fills (`elabAsync`'s `lazyAssignment`). -/
+/-- Run the command and module linters as Lean 4.33's `elabCommandTopLevel` does.
+With `Elab.async`, one snapshot task runs the linters after the other tasks complete.
+The proof trees of asynchronous theorems are supplied by `lazy`. -/
 def runFrontendLinters (s : FrameSpec) (stx : Syntax) (guarded : Bool) (trees : Array InfoTree) (lazy : Array (MVarId × InfoTree)) :
     IO CommandOutput := do
   let result ← runCommand s (fun stx => do
@@ -5071,17 +5064,14 @@ def runFrontendLinters (s : FrameSpec) (stx : Syntax) (guarded : Bool) (trees : 
     let linted ← try
       unless guarded do
         Command.runLintersAsync stx (← frontendLintCommands.get)
-        Command.runStatefulLintersAsync stx
       getInfoState
     finally
       modifyInfoState fun _ => old
-    -- In the language server, keep the post-lint trees (including linter `TryThisInfo` / hint leaves)
-    -- so `textDocument/codeAction` can offer linter quick-fixes.
+    -- In the language server, retain the command tree with its proof holes filled.
     if Elab.inServer.get (← getOptions) then
       let resolved := linted.substituteLazy.get
       modifyInfoState fun _ => { old with trees := resolved.trees }
-    -- `Language.Lean`'s report of the command's info tree under `trace.Elab.info`, after its messages, once the
-    -- linters' trees are in it.
+    -- `Language.Lean` reports the command's resolved info tree after its messages.
     if checkTraceOption (← inheritedTraceOptions.get) (← getOptions) `Elab.info then
       let fileName ← getFileName
       let pos := (← getFileMap).toPosition (stx.getPos?.getD 0)
@@ -5113,7 +5103,6 @@ def runHeaderChecks (env : Environment) (opts : Options) (header : Syntax) : IO 
 /-- The file frontend's linter state at the start of a module's elaboration, as a `lean` process starts it. -/
 def resetFrontendLinters (_ : Unit) : IO Unit := do
   frontendLintCommands.set #[]
-  frontendLinterStates.set none
 
 /-- The trees of `s`'s info state and `s` with them replaced by `ts`. -/
 def commandInfoTrees (s : Command.State) : Array Elab.InfoTree := s.infoState.trees.toArray

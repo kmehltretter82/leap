@@ -22356,7 +22356,7 @@ impl Shape for CommandState {
     #[inline]
     fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
         match Ctor::of(o) {
-            Ctor::Heap { tag: 0, objs: 12, size } if size >= 104 => { todo.push::<Any>(o, 0); todo.push::<MessageLog>(o, 1); todo.push::<List<CommandScope>>(o, 2); todo.push::<TreeImpl<Name, Any>>(o, 3); todo.push::<Nat>(o, 4); todo.push::<Nat>(o, 5); todo.push::<NameGenerator>(o, 6); todo.push::<DeclNameGenerator>(o, 7); todo.push::<InfoState>(o, 8); todo.push::<Any>(o, 9); todo.push::<Array<Any>>(o, 10); todo.push::<Opt<Any>>(o, 11); Ok(()) }
+            Ctor::Heap { tag: 0, objs: 11, size } if size >= 96 => { todo.push::<Any>(o, 0); todo.push::<MessageLog>(o, 1); todo.push::<List<CommandScope>>(o, 2); todo.push::<TreeImpl<Name, Any>>(o, 3); todo.push::<Nat>(o, 4); todo.push::<Nat>(o, 5); todo.push::<NameGenerator>(o, 6); todo.push::<DeclNameGenerator>(o, 7); todo.push::<InfoState>(o, 8); todo.push::<Any>(o, 9); todo.push::<Array<Any>>(o, 10); Ok(()) }
             c => Err(crate::verified::bad_shape("a Lean.Elab.Command.State", c)),
         }
     }
@@ -22367,46 +22367,43 @@ impl Erasable for CommandState {}
 impl<'a> Ref<'a, CommandState> {
     /// `env : Lean.Environment`
     #[inline(always)]
-    pub fn env(self) -> Ref<'a, Any> { unsafe { self.obj_field(0, 12, 0) } }
+    pub fn env(self) -> Ref<'a, Any> { unsafe { self.obj_field(0, 11, 0) } }
     /// `messages : Lean.MessageLog`
     #[inline(always)]
-    pub fn messages(self) -> Ref<'a, MessageLog> { unsafe { self.obj_field(0, 12, 1) } }
+    pub fn messages(self) -> Ref<'a, MessageLog> { unsafe { self.obj_field(0, 11, 1) } }
     /// `scopes : List Lean.Elab.Command.Scope`
     #[inline(always)]
-    pub fn scopes(self) -> Ref<'a, List<CommandScope>> { unsafe { self.obj_field(0, 12, 2) } }
+    pub fn scopes(self) -> Ref<'a, List<CommandScope>> { unsafe { self.obj_field(0, 11, 2) } }
     /// `used_quot_ctxts : Lean.NameSet`
     #[inline(always)]
-    pub fn used_quot_ctxts(self) -> Ref<'a, TreeImpl<Name, Any>> { unsafe { self.obj_field(0, 12, 3) } }
+    pub fn used_quot_ctxts(self) -> Ref<'a, TreeImpl<Name, Any>> { unsafe { self.obj_field(0, 11, 3) } }
     /// `next_macro_scope : Nat`
     #[inline(always)]
-    pub fn next_macro_scope(self) -> Ref<'a, Nat> { unsafe { self.obj_field(0, 12, 4) } }
+    pub fn next_macro_scope(self) -> Ref<'a, Nat> { unsafe { self.obj_field(0, 11, 4) } }
     /// `max_rec_depth : Nat`
     #[inline(always)]
-    pub fn max_rec_depth(self) -> Ref<'a, Nat> { unsafe { self.obj_field(0, 12, 5) } }
+    pub fn max_rec_depth(self) -> Ref<'a, Nat> { unsafe { self.obj_field(0, 11, 5) } }
     /// `ngen : Lean.NameGenerator`
     #[inline(always)]
-    pub fn ngen(self) -> Ref<'a, NameGenerator> { unsafe { self.obj_field(0, 12, 6) } }
+    pub fn ngen(self) -> Ref<'a, NameGenerator> { unsafe { self.obj_field(0, 11, 6) } }
     /// `aux_decl_n_gen : Lean.DeclNameGenerator`
     #[inline(always)]
-    pub fn aux_decl_n_gen(self) -> Ref<'a, DeclNameGenerator> { unsafe { self.obj_field(0, 12, 7) } }
+    pub fn aux_decl_n_gen(self) -> Ref<'a, DeclNameGenerator> { unsafe { self.obj_field(0, 11, 7) } }
     /// `info_state : Lean.Elab.InfoState`
     #[inline(always)]
-    pub fn info_state(self) -> Ref<'a, InfoState> { unsafe { self.obj_field(0, 12, 8) } }
+    pub fn info_state(self) -> Ref<'a, InfoState> { unsafe { self.obj_field(0, 11, 8) } }
     /// `trace_state : Lean.TraceState`
     #[inline(always)]
-    pub fn trace_state(self) -> Ref<'a, Any> { unsafe { self.obj_field(0, 12, 9) } }
+    pub fn trace_state(self) -> Ref<'a, Any> { unsafe { self.obj_field(0, 11, 9) } }
     /// `snapshot_tasks : Array (Lean.Language.SnapshotTask Lean.Language.SnapshotTree)`
     #[inline(always)]
-    pub fn snapshot_tasks(self) -> Ref<'a, Array<Any>> { unsafe { self.obj_field(0, 12, 10) } }
-    /// `prev_linter_states : Option (Task (Array Lean.Elab.Command.LinterState))`
-    #[inline(always)]
-    pub fn prev_linter_states(self) -> Ref<'a, Opt<Any>> { unsafe { self.obj_field(0, 12, 11) } }
+    pub fn snapshot_tasks(self) -> Ref<'a, Array<Any>> { unsafe { self.obj_field(0, 11, 10) } }
 }
 
 impl Obj<CommandState> {
     /// `Lean.Elab.Command.State.mk`
-    pub fn new(env: Obj<Any>, messages: Obj<MessageLog>, scopes: Obj<List<CommandScope>>, used_quot_ctxts: Obj<TreeImpl<Name, Any>>, next_macro_scope: Obj<Nat>, max_rec_depth: Obj<Nat>, ngen: Obj<NameGenerator>, aux_decl_n_gen: Obj<DeclNameGenerator>, info_state: Obj<InfoState>, trace_state: Obj<Any>, snapshot_tasks: Obj<Array<Any>>, prev_linter_states: Obj<Opt<Any>>) -> Self {
-        let mut o = Obj::ctor::<12>(0, [env.erase_any(), messages.erase_any(), scopes.erase_any(), used_quot_ctxts.erase_any(), next_macro_scope.erase_any(), max_rec_depth.erase_any(), ngen.erase_any(), aux_decl_n_gen.erase_any(), info_state.erase_any(), trace_state.erase_any(), snapshot_tasks.erase_any(), prev_linter_states.erase_any()], 0);
+    pub fn new(env: Obj<Any>, messages: Obj<MessageLog>, scopes: Obj<List<CommandScope>>, used_quot_ctxts: Obj<TreeImpl<Name, Any>>, next_macro_scope: Obj<Nat>, max_rec_depth: Obj<Nat>, ngen: Obj<NameGenerator>, aux_decl_n_gen: Obj<DeclNameGenerator>, info_state: Obj<InfoState>, trace_state: Obj<Any>, snapshot_tasks: Obj<Array<Any>>) -> Self {
+        let mut o = Obj::ctor::<11>(0, [env.erase_any(), messages.erase_any(), scopes.erase_any(), used_quot_ctxts.erase_any(), next_macro_scope.erase_any(), max_rec_depth.erase_any(), ngen.erase_any(), aux_decl_n_gen.erase_any(), info_state.erase_any(), trace_state.erase_any(), snapshot_tasks.erase_any()], 0);
         unsafe { o.cast() }
     }
 }
@@ -22541,17 +22538,6 @@ impl CommandStateMut {
     pub fn try_update_snapshot_tasks<E>(mut self, f: impl FnOnce(Obj<Array<Any>>) -> Result<Obj<Array<Any>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(10, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
     #[inline(always)]
     pub fn set_snapshot_tasks(&mut self, v: Obj<Array<Any>>) { self.0.set_field(10, v.erase_any()) }
-    /// `prev_linter_states : Option (Task (Array Lean.Elab.Command.LinterState))`, replaced by `v`: the old value.
-    #[inline(always)]
-    pub fn replace_prev_linter_states(&mut self, v: Obj<Opt<Any>>) -> Obj<Opt<Any>> { unsafe { self.0.replace_field(11, v.erase_any()).cast() } }
-    /// `prev_linter_states : Option (Task (Array Lean.Elab.Command.LinterState))`, given to `f`, which gives the new value.
-    #[inline(always)]
-    pub fn update_prev_linter_states(&mut self, f: impl FnOnce(Obj<Opt<Any>>) -> Obj<Opt<Any>>) { unsafe { self.0.update_field(11, |old| f(old.cast()).erase_any()) } }
-    /// `prev_linter_states : Option (Task (Array Lean.Elab.Command.LinterState))`, given to `f`, which gives the new value or an error, which drops the whole value.
-    #[inline(always)]
-    pub fn try_update_prev_linter_states<E>(mut self, f: impl FnOnce(Obj<Opt<Any>>) -> Result<Obj<Opt<Any>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(11, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
-    #[inline(always)]
-    pub fn set_prev_linter_states(&mut self, v: Obj<Opt<Any>>) { self.0.set_field(11, v.erase_any()) }
 }
 
 impl Obj<CommandState> {
@@ -41411,7 +41397,7 @@ pub const LAYOUTS: &[Layout] = &[
     Layout { name: "Lean.Elab.Term.State.mk", cidx: 0, size: 7, usize: 0, ssize: 0 },
     Layout { name: "Lean.Elab.Tactic.Context.mk", cidx: 0, size: 1, usize: 0, ssize: 1 },
     Layout { name: "Lean.Elab.Command.Context.mk", cidx: 0, size: 10, usize: 0, ssize: 1 },
-    Layout { name: "Lean.Elab.Command.State.mk", cidx: 0, size: 12, usize: 0, ssize: 0 },
+    Layout { name: "Lean.Elab.Command.State.mk", cidx: 0, size: 11, usize: 0, ssize: 0 },
     Layout { name: "Lean.Elab.AutoBoundImplicitContext.mk", cidx: 0, size: 1, usize: 0, ssize: 1 },
     Layout { name: "Leap.NativeLetRec.mk", cidx: 0, size: 15, usize: 0, ssize: 0 },
     Layout { name: "Lean.Elab.Term.SavedState.mk", cidx: 0, size: 2, usize: 0, ssize: 0 },

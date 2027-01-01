@@ -5024,17 +5024,15 @@ fn install_source_file<C: Core>(
     Ok(())
 }
 
-/// Checkpoint of `LeapMeta`'s cross-command frontend linter `IO.Ref`s
-/// (`frontendLintCommands`, `frontendLinterStates`).
+/// Checkpoint of `LeapMeta`'s commands accumulated for the module linters.
 #[derive(Clone)]
 pub(crate) struct FrontendLinterCheckpoint {
     refs: Vec<(Obj<lean_rt::view::StRef<Any>>, env::State)>,
     declared_realizations: Option<env::State>,
 }
 
-const FRONTEND_LINTER_REFS: [&str; 2] = [
+const FRONTEND_LINTER_REFS: [&str; 1] = [
     "_private.LeapMeta.0.Leap.frontendLintCommands",
-    "_private.LeapMeta.0.Leap.frontendLinterStates",
 ];
 
 const COMMAND_POS_REF: &str = "_private.LeapMeta.0.Leap.commandPosRef";
@@ -8459,14 +8457,6 @@ fn syntax_has_kind(stx: &crate::syntax::Syntax, kind: Name) -> bool {
     }
 }
 
-fn has_stateful_linters<C: Core>(rt: &mut Rt<MetaHost<C>>) -> bool {
-    let Some(f) = rt.find_str("Lean.Elab.Command.statefulLintersRef") else { return false };
-    let Ok(r) = rt.call_objs(f, Vec::new()) else { return false };
-    let Some(cell) = r.borrow().as_any_ref() else { return false };
-    let arr = cell.get_owned();
-    arr.borrow().as_array().is_some_and(|a| a.len() > 0)
-}
-
 pub(crate) use info::CommandInfo;
 
 pub(crate) enum LintInput<'a> {
@@ -9147,22 +9137,19 @@ impl<C: Core> Elab<C> {
         let guard_kind = self.m.n("Lean.guardMsgsCmd");
         let is_guard = syntax_has_kind(top_ref, guard_kind);
         let module = self.module;
-        let (frozen_env, has_stateful) = {
+        let frozen_env = {
             let mut meta = Meta::enter(self).expect("prepared linters have an active Lean runtime");
-            let has_stateful = !is_guard && has_stateful_linters(&mut meta.rt);
             let frozen = env::freeze_current(&mut meta.rt, module);
             drop(meta);
-            let frozen = frozen.map_err(|Trap(t)| crate::meta::Ex::error(format!("freeze lint context: {t}")))?;
-            (frozen, has_stateful)
+            frozen.map_err(|Trap(t)| crate::meta::Ex::error(format!("freeze lint context: {t}")))?
         };
         self.clear_linted_trees();
-        // Stock Lean 4.35 `runLintersAsync` and `runStatefulLintersAsync` each advance the parent
-        // command's `auxDeclNGen` via `wrapAsync` when spawning their linter task (both skipped
-        // only for `#guard_msgs`; partial syntax under `suppressElabErrors` still runs both).
+        // Lean 4.33's `runLintersAsync` spawns one task through `wrapAsyncAsSnapshot`.
+        // Its `wrapAsync` advances the parent command's `auxDeclNGen` once.
         let command_aux_name_idx = self.with_command_aux_names(|me| {
             let idx = me.aux_name_idx;
             if !is_guard {
-                me.aux_name_idx += 1 + usize::from(has_stateful);
+                me.aux_name_idx += 1;
             }
             idx
         });

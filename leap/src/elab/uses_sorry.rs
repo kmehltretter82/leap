@@ -157,13 +157,13 @@ impl<C: Core> Elab<C> {
     }
 
     /// Prepare the command's messages and `snapshot_tasks` for asynchronous frontend linters
-    /// (`Command.runLintersAsync` / `Command.runStatefulLintersAsync`):
+    /// (`Command.runLintersAsync`):
     /// - synchronous kernel refusals (`!declared_async`) are spliced into `self.messages` at their
     ///   exact command positions;
     /// - asynchronous kernel refusals resolve their `addDecl` markers in place inside
     ///   `self.messages.snapshot_tasks`, leaving `self.messages` with only the command's own
     ///   messages so `runLintersAsync` marks command and task logs reported separately
-    ///   (`Command.lean:509,569-574`).
+    ///   (`Command.lean:380-388`).
     pub(crate) fn prepare_async_linter_tasks(&mut self, mut refusals: Vec<crate::kernel::worker::Refusal>) -> R<()> {
         let mut sync_refusals: Vec<(usize, u64, crate::kernel::worker::Refusal)> = Vec::new();
         let mut async_refusals: Vec<crate::kernel::worker::Refusal> = Vec::new();
