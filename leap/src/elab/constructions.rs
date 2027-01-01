@@ -265,6 +265,16 @@ impl<C: Core> Elab<C> {
         let name = self.m.st().names.str(ind, "ctorIdx");
         Ok(Some(Const { name, lparams: c.lparams.clone(), ty, kind: Kind::Def { value, hints, all: Block::Alone, partial: false }, unsafe_: c.unsafe_ }))
     }
+
+    /// Lean 4.33's `mkCtorIdx` also constructs the deprecated `I.toCtorIdx` abbreviation for enumerations.
+    pub(super) fn mk_to_ctor_idx(&mut self, ind: Name, idx: &Const) -> Option<Const> {
+        if !self.is_enum_type(ind) { return None; }
+        let name = self.m.st().names.str(ind, "toCtorIdx");
+        let us = self.lparam_levels(idx);
+        let value = self.m.st().cnst(idx.name, &us);
+        let kind = Kind::Def { value, hints: Hints::Abbrev, all: Block::Alone, partial: false };
+        Some(Const { name, lparams: idx.lparams.clone(), ty: idx.ty, kind, unsafe_: idx.unsafe_ })
+    }
 }
 
 

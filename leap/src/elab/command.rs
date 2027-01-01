@@ -2416,6 +2416,7 @@ impl<C: Core> Elab<C> {
         }
         if let Some(c) = self.mk_ctor_idx(ind)? {
             let n = c.name;
+            let alias = self.mk_to_ctor_idx(ind, &c);
             self.add_derived(c, index_export, &["completionBlackList", "protected"])?;
             if self.command.marked_meta.contains(&ind) {
                 self.mark_meta(n);
@@ -2427,6 +2428,28 @@ impl<C: Core> Elab<C> {
             self.compile_later(&[n]);
             // `mkCtorIdx`'s `enableRealizationsForConst`.
             self.enable_realizations(n);
+            if let Some(alias) = alias {
+                let old = alias.name;
+                self.add_derived(alias, index_export, &[])?;
+                if self.command.marked_meta.contains(&ind) {
+                    self.mark_meta(old);
+                }
+                self.compile_later(&[old]);
+                self.lean_meta_compile()?;
+                self.tag_construction(old, &["completionBlackList", "protected", "reducible"]);
+                if super::lean_meta::in_file_build() {
+                    // Set the same replacement and date as Lean.Linter.setDeprecated in 4.33's mkCtorIdx.
+                    use super::stx_tmpl::Bind::One;
+                    let replacement = self.ds_cident(n);
+                    let since = self.ds_str("2025-08-25");
+                    let attr = self.stx(
+                        r#"(Lean.Parser.Term.attrInstance (Lean.Parser.Term.attrKind (null))
+                            (Lean.deprecated "deprecated" (null $replacement) (null) (null "(" "since" ":=" $since ")")))"#,
+                        &[("replacement", One(replacement)), ("since", One(since))],
+                    );
+                    self.lean_attribute(old, &attr, "deprecated")?;
+                }
+            }
         }
         Ok(())
     }
