@@ -14,11 +14,14 @@ mod tests {
     #[test]
     fn replay_is_once_and_only_for_eligible_failures() {
         let hard = exceeded(Exceeded::FrameStore);
+        let mut timed = Config::DEFAULT.scoped();
+        assert!(timed.replay(&exceeded(Exceeded::Heartbeats)));
+        assert!(!timed.replay(&hard));
         let mut config = Config::DEFAULT.scoped();
         assert!(config.replay(&hard));
         assert!(!config.replay(&hard));
         let internal = Error::Internal(Diagnostic::resource(KernelException::ExcessiveMemory, "internal"));
-        for error in [exceeded(Exceeded::Cancelled), exceeded(Exceeded::Heartbeats), internal] {
+        for error in [exceeded(Exceeded::Cancelled), internal] {
             let mut config = Config::DEFAULT.scoped();
             assert!(!config.replay(&error));
             assert!(!config.replay(&hard));
@@ -162,7 +165,7 @@ mod tests {
             }
             let export = crate::fixtures::text!("tests/checkBeats");
             let input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
-            with_limits(5000, 0, &UNSET, || input.read_and_check(export.as_bytes(), None).0).unwrap();
+            with_limits(2100, 0, &UNSET, || input.read_and_check(export.as_bytes(), None).0).unwrap();
         }).unwrap().join().unwrap();
     }
 
