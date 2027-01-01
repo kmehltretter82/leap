@@ -26,6 +26,10 @@ Limits (what this check does not inspect):
   `registrations_bind_toolchain_functions` and `calls-check.py`.
 - File names ending in common extensions (`.lean`, `.olean`, `.o`, etc.) and the first display-name argument
   of `config_eval.rs`'s `.qg(k, display, full)`.
+- Because a name is accepted if it appears in any of the checked Lean namespaces (constants, unmangled private
+  constants, modules, IR declarations, environment extensions, options/trace classes, constant namespaces, or
+  `Lean.Parser.*`), a removed constant whose name still exists in another of those sets (such as a namespace or
+  unmangled private name) is not flagged.
 """
 from __future__ import annotations
 
@@ -72,7 +76,7 @@ PAT_OMEGA = re.compile(rf'(?:\.|::|\b)(?:{"|".join(OMEGA_CONST_FNS)})\s*\(\s*"([
 PAT_NAME_TABLE = re.compile(r'^\s*[a-z0-9_]+\s*=\s*"([A-Z][A-Za-z0-9_.]*)"\s*,', re.M)
 PAT_QG_DISPLAY = re.compile(r'\.qg\s*\([^,\n]+,\s*"([^"]+)"')
 
-# Non-constant qualified strings or cross-version fallback names intentionally present in non-test Rust.
+# Non-constant qualified strings intentionally present in non-test Rust (error labels, syntax kinds, RPC names).
 # Every entry must stay referenced in the scanned sources (stale entries fail the check).
 NON_CONST_NAMES: dict[str, str] = {
     # Error-context path labels in leap/src/build/leanchecker_stream.rs and olean_safe.rs.
@@ -94,39 +98,6 @@ NON_CONST_NAMES: dict[str, str] = {
     "Lean.Expr.binder": "error path label in leanchecker_stream.rs",
     "ModuleData.constants": "error path label in olean_safe.rs",
     "ModuleData.imports": "error path label in olean_safe.rs",
-    # Legacy/cross-version read-only extern allowlist entries in leap/lean-native/src/exe_borrow.rs.
-    "Array.fget": "legacy extern allowlist entry in exe_borrow.rs",
-    "Array.fgetBorrowed": "legacy extern allowlist entry in exe_borrow.rs",
-    "ByteArray.decLt": "legacy extern allowlist entry in exe_borrow.rs",
-    "ByteArray.fget": "legacy extern allowlist entry in exe_borrow.rs",
-    "ByteArray.lt": "legacy extern allowlist entry in exe_borrow.rs",
-    "FloatArray.fget": "legacy extern allowlist entry in exe_borrow.rs",
-    "Int.div": "legacy extern allowlist entry in exe_borrow.rs",
-    "Int.mod": "legacy extern allowlist entry in exe_borrow.rs",
-    "Lean.Name.hashPtr": "legacy extern allowlist entry in exe_borrow.rs",
-    "Nat.hash": "legacy extern allowlist entry in exe_borrow.rs",
-    "Std.HashMap.mkIdx": "legacy extern allowlist entry in exe_borrow.rs",
-    "Std.HashSet.mkIdx": "legacy extern allowlist entry in exe_borrow.rs",
-    "String.beq": "legacy extern allowlist entry in exe_borrow.rs",
-    "String.decLt": "legacy extern allowlist entry in exe_borrow.rs",
-    "String.getByteFast": "legacy extern allowlist entry in exe_borrow.rs",
-    "String.lt": "legacy extern allowlist entry in exe_borrow.rs",
-    "String.memcmp": "legacy extern allowlist entry in exe_borrow.rs",
-    "String.ugetByteFast": "legacy extern allowlist entry in exe_borrow.rs",
-    "UInt64.mixHash": "legacy extern allowlist entry in exe_borrow.rs",
-    "USize.mixHash": "legacy extern allowlist entry in exe_borrow.rs",
-    # Fallback compiler-generated lambda names in leap/src/elab/lean_meta/terms/transform.rs.
-    "Lean.Meta.transform._lam_0": "fallback closure name in terms/transform.rs",
-    "Lean.Meta.transform._lam_0._boxed": "fallback closure name in terms/transform.rs",
-    "Lean.Meta.transform._lam_1": "fallback closure name in terms/transform.rs",
-    "Lean.Meta.transform._lam_1._boxed": "fallback closure name in terms/transform.rs",
-    "Lean.Meta.transformWithCache._lam_1": "fallback closure name in terms/transform.rs",
-    "Lean.Meta.transformWithCache._lam_1._boxed": "fallback closure name in terms/transform.rs",
-    # Legacy instance method fast-path patterns in leap/lean-native/src/emit.rs.
-    "Lean.instBEqLMVarId.beq": "legacy fast-path match arm in emit.rs",
-    "Lean.instBEqName.beq": "legacy fast-path match arm in emit.rs",
-    "Lean.instHashableLMVarId.hash": "legacy fast-path match arm in emit.rs",
-    "Lean.instHashableName.hash": "legacy fast-path match arm in emit.rs",
     # Synthetic syntax node kinds (quoted names in Lean, not constants).
     "Lean.Parser.Command.noncomputableSection": "syntax node kind in kinds.rs/syntax_cmds/check.rs",
     "Lean.Parser.Term.havePatDecl": "syntax node kind in tactic.rs",
