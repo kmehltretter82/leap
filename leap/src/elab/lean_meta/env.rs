@@ -13447,8 +13447,7 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
     // is split into `Section::Ir` while the remaining private entries stay in `Section::Entries`/`Section::ColdEntries`.
     let ir = if is_module {
         let entries = lean_rt::calls::export_ir_entries(rt, env_root.clone().into_obj())?.erase();
-        let names = extra_names(rt, true)?;
-        Obj::array(elements(entries.borrow()).chain(names)).into_raw()
+        with_entry(entries.borrow(), extra_names(rt, true)?).into_raw()
     } else {
         sorted(legacy_ir).into_raw()
     };
@@ -15232,7 +15231,11 @@ fn extra_names_entry(names: Obj) -> Obj {
     Obj::ctor(0, [Obj::<lean::Name>::of_str(EXTRA_CONST_NAMES_EXT).erase(), names], 0)
 }
 
-fn elements(array: Ref<'_>) -> impl Iterator<Item = Obj> + '_ { (0..array.array_size()).map(move |k| array.array_get(k).to_owned()) }
+/// The entries `entries` (borrowed) and after them `entry`.
+fn with_entry(entries: Ref<'_>, entry: Option<Obj>) -> Obj {
+    let all: Vec<Obj> = (0..entries.array_size()).map(|k| entries.array_get(k).to_owned()).chain(entry).collect();
+    Obj::array(all.into_iter())
+}
 
 /// The entries of a module of stock's build, from the `ModuleData` of its `.olean` parts `levels` (exported, server,
 /// private) and of its `.ir` (none outside the module system), all borrowed: `(entries_root, cold_root, cold_exts, ir_root)`
@@ -15242,7 +15245,7 @@ pub fn stock_export(levels: [Ref<'_>; 3], ir: Option<Ref<'_>>) -> (O, Option<O>,
     fn entries(r: Ref<'_>) -> Obj {
         let names = r.field(lean_rt::region::module_data::EXTRA_CONST_NAMES);
         let names = (names.array_size() != 0).then(|| extra_names_entry(names.to_owned()));
-        Obj::array(elements(r.field(lean_rt::region::module_data::ENTRIES)).chain(names))
+        with_entry(r.field(lean_rt::region::module_data::ENTRIES), names)
     }
     match ir {
         Some(ir) => {
