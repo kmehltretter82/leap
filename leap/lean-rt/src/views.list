@@ -256,7 +256,6 @@ Lean.PrettyPrinter.Formatter.State as FormatterState
 Lean.ModuleHeader
 _private.Lean.Meta.Tactic.Grind.EMatchTheorem.0.Lean.Meta.Grind.SelectM.State as GrindSelectState
 Std.Tactic.BVDecide.LRAT.Action as LratAction
-Std.Sat.CNF.Clause as CnfClause
 IO.Process.StdioConfig as IoStdioConfig
 IO.Process.SpawnArgs as IoSpawnArgs
 IO.Process.Output as IoProcessOutput
