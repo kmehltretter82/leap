@@ -118,7 +118,7 @@ v4.37.0	v4.36.0	port	Lean/Environment.lean	34927517b622	0f279fd363ea	80c6e8cc58c
 v4.37.0	v4.36.0	port	Lean/Level.lean	d263f44d173c	-	8270fbc01b4f	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Meta/Basic.lean	efc434e4bca0	3af0be1aba9b	b312938f83d6	no ported function that the merge changes differs
 v4.37.0	v4.36.0	port	Lean/Meta/DiscrTree/Main.lean	aab785048426	ba50752bf5ce	4fb6d4ed1689	4.37 moves the loops into Trie with the same order; getMatchLiberal is the same
-v4.37.0	v4.36.0	port	Lean/Meta/ExprDefEq.lean	1718097895b2	48de213ae2b1	32ec8bc818c3	4.37 adds stringLitToCtor, Float literal defeq, and partial-ctor expandIfNeeded; lean-4.36 matches 4.36 (with Meta.check trace restored)
+v4.37.0	v4.36.0	port	Lean/Meta/ExprDefEq.lean	1718097895b2	48de213ae2b1	32ec8bc818c3	4.37 adds Float literal defeq and partial-ctor expandIfNeeded; lean-4.36 matches 4.36 (with Meta.check trace restored)
 v4.37.0	v4.36.0	port	Lean/Meta/InferType.lean	8a3b91e03a03	81b8012fafcc	1ce87ba63863	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Meta/Match/MatchEqs.lean	9a37f6903038	56179ba596e4	07c4082f3dda	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Meta/Match/SimpH.lean	bb208622fef3	0cd3875fe5f6	46bdddb2214f	4.37 also closes distinct Float literals; the merge leaves lean-4.36's version as it was
@@ -202,7 +202,7 @@ v4.37.0	v4.36.0	cited	Lean.Meta.DiscrTree.createNodes	60b7cb37169d	37317a0ac1a4	
 v4.37.0	v4.36.0	cited	Lean.Meta.DiscrTree.getUnify	9eadaf4587a2	610fe8e9f6a1	4c872024a54a	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	cited	Lean.Meta.Grind.NormSymEntry.declName?	26424f49f884	-	c198183ee02c	4.37 only; leap 4.36 leaves grind's normalizer entries to Lean
 v4.37.0	v4.36.0	cited	Lean.Meta.Match.injectionAny	f1dfc4ef7a43	d5ce9514deb0	65a4d6a7f7dd	lean-4.36's own code, which this merge leaves as it was
-v4.37.0	v4.36.0	cited	Lean.Meta.Match.processValue	c14a9b2af917	797253740720	95fe0da8f7bd	4.37 adds unifyFloatValues and isSafeBitVecWidth; lean-4.36 matches stock 4.36 (with CaseValues tags and intro_subst_eq withContext restored)
+v4.37.0	v4.36.0	cited	Lean.Meta.Match.processValue	c14a9b2af917	797253740720	95fe0da8f7bd	4.37 adds unifyFloatValues; lean-4.36 matches stock 4.36 (with CaseValues tags and intro_subst_eq withContext restored)
 v4.37.0	v4.36.0	cited	Lean.Meta.Match.proveCondEqThm	e812525ca0fa	6a15d75a3e1d	f3c2d150ade6	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	cited	Lean.Meta.Match.withCleanLCtxFor	575f16a8caaa	96180b660deb	b8a066fc1171	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	cited	Lean.Meta.MatcherApp.transform	f2aea180fcbd	c6e3ba79ad4e	a88d5165e3c6	lean-4.36's own code, which this merge leaves as it was
