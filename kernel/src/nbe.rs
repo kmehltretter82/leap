@@ -567,6 +567,9 @@ pub(crate) struct Store {
     /// Keep the mark with the store, including across clears that retain
     /// signatures or native decisions.
     pub(crate) speculative: bool,
+    /// This store has seen a scoped retry or an optional numeral refusal.
+    /// Later jobs can observe its choices even after a successful check.
+    pub(crate) diverged: bool,
     pub(crate) proof_eta: ProofEta,
     /// Peak capacity of discarded passes, charged at job completion.
     discarded_peak: usize,
@@ -675,6 +678,7 @@ impl Default for Store {
             complete_envs: Default::default(),
             sparse_bytes: 0,
             speculative: false,
+            diverged: false,
             proof_eta: ProofEta::Ordinary,
             discarded_peak: 0,
             wide: None,
@@ -760,6 +764,7 @@ impl Store {
             complete_envs,
             sparse_bytes,
             speculative: _,
+            diverged: _,
             proof_eta: _,
             discarded_peak,
             wide,
@@ -882,6 +887,7 @@ impl Store {
         *self = Self {
             seed: self.seed.take(),
             speculative: self.speculative,
+            diverged: self.diverged,
             proof_eta: self.proof_eta,
             native: std::mem::take(&mut self.native),
             signatures: std::mem::take(&mut self.signatures),
@@ -897,6 +903,7 @@ impl Store {
         *self = Self {
             seed: self.seed.take(),
             speculative: self.speculative,
+            diverged: self.diverged,
             proof_eta: self.proof_eta,
             native: std::mem::take(&mut self.native),
             verdict_known: self.verdict_known,
@@ -1037,6 +1044,7 @@ impl Store {
             complete_envs,
             sparse_bytes,
             speculative: _,
+            diverged: _,
             proof_eta: _,
             discarded_peak: _,
             wide: _,
@@ -1183,6 +1191,7 @@ impl Store {
             complete_envs,
             sparse_bytes,
             speculative: _,
+            diverged: _,
             proof_eta: _,
             discarded_peak: _,
             wide: _,
@@ -2340,6 +2349,7 @@ impl<'a> Engine<'a> {
     #[cold]
     fn native_range(&mut self) {
         if self.config.scoped && self.probe.is_some() {
+            self.s.diverged = true;
             self.aborted = Some(ProbeAbort::NativeRange);
         }
     }
@@ -7247,6 +7257,7 @@ impl<'a> Engine<'a> {
     /// start another retry. Restore the pass even on cancellation or native demand.
     fn retry_argument(&mut self, a: V, b: V) -> Result<bool> {
         let search = self.spine_search;
+        self.s.diverged = true;
         self.spine_search = SpineSearch::Scoped;
         self.probe = Some(PROBE_BUDGET);
         let result = self.conv(a, b);

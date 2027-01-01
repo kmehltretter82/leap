@@ -32,9 +32,11 @@ impl Config {
 
     /// Consume the one replay before another engine or native restart can run.
     /// Even a successful probe can change the work left for a later comparison.
-    /// A timeout replays with the original limits before ordinary limit recovery.
-    pub(crate) fn replay(&mut self, error: &Error) -> bool {
+    /// Without a change of search in this store, the first pass already
+    /// followed the original order, including its limit recovery.
+    pub(crate) fn replay(&mut self, error: &Error, diverged: bool) -> bool {
         std::mem::take(&mut self.scoped)
+            && diverged
             && !matches!(error, Error::Internal(_))
             && !matches!(error.exception(), KernelException::Interrupted)
     }

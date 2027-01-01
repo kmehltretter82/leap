@@ -81,7 +81,7 @@ pub(crate) fn check_declaration(
                 let frames = en.budget.frames_exhausted();
                 (t, store) = en.into_parts();
                 let Err(error) = r else { break Ok(()) };
-                if config.replay(&error) {
+                if config.replay(&error, store.diverged) {
                     // Start again in pooled order, including wide inference.
                     // A clean bounded pass can examine additional arguments.
                     drop(error);

@@ -38,7 +38,8 @@ def generate(root: Path):
         invoke("lean", ["-o", source.stem + ".olean", source.name], work)
         for roots in [
             ["Box"], ["ShortBox"], ["checkDiscard"], ["shortDiscard"], ["shortShift"],
-            ["queued"], ["queuedEq"], ["checkBeats"], ["FreshBox"], ["fresh"],
+            ["queued"], ["queuedEq"], ["checkBeats"], ["FreshBox"], ["fresh"], ["NestedFresh"],
+            ["leftTerm", "rightTerm"],
             ["seedWarm", "warmOnly"], ["seedAnd", "combo2"], ["firstWarm", "queuedEq"],
             ["discardOuter", "risk", "slowA", "shortA", "fastB"],
         ]:

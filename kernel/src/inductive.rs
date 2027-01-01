@@ -872,7 +872,7 @@ fn check_block_with_store(
     let attempt = input.with_saved_decls(
         |result| matches!(result, Ok(None)),
         |input| match generate_nested(input, search, checks, &inds, &ctors, &recnames, &recursors) {
-            Err(error) if search.replay(&error) => Ok(None),
+            Err(error) if search.replay(&error, checks.diverged) => Ok(None),
             result => result.map(Some),
         },
     )?;
@@ -2586,7 +2586,7 @@ impl Nested {
     /// rank; all-ordinary blocks are already ordered by `group_order`.
     #[cold]
     #[inline(never)]
-    fn check_zero_rank(&self, input: &mut Input, result: Level) -> Result<()> {
+    fn check_zero_rank(&self, input: &mut Input, result: Level, diverged: &mut bool) -> Result<()> {
         if input.t.positive(result) {
             return Ok(());
         }
@@ -2610,14 +2610,14 @@ impl Nested {
         // The template run may only write to `input.t` (rewound below) and stores it owns.
         let names_before = input.env.names().len();
         let t_cp = input.t.checkpoint();
-        let res = self.check_zero_rank_inner(input);
+        let res = self.check_zero_rank_inner(input, diverged);
         input.t.rewind(t_cp);
         debug_assert_eq!(input.env.names().len(), names_before);
         res
     }
     #[cold]
     #[inline(never)]
-    fn check_zero_rank_inner(&self, input: &mut Input) -> Result<()> {
+    fn check_zero_rank_inner(&self, input: &mut Input, diverged: &mut bool) -> Result<()> {
         let ngroups = self.groups.len();
         let mut group_of: FxHashMap<Name, usize> = FxHashMap::default();
         for g in 0..ngroups {
@@ -2657,7 +2657,7 @@ impl Nested {
             let family = if k_nested == 0 {
                 self.zero_rank_ordinary_family(input, k_np, &k_all, &g_auxs)?
             } else {
-                self.zero_rank_nested_family(input, k_np, &k_all, &g_auxs, &us, &p_args, &mut target_map)?
+                self.zero_rank_nested_family(input, diverged, k_np, &k_all, &g_auxs, &us, &p_args, &mut target_map)?
             };
             // R3 & R4: find matched head mentions and record unmatched auxiliary mentions as constraints.
             zero_rank_scan_family(&input.t, self.np, g, &family, &target_map, &group_of, &mut edges)?;
@@ -2693,6 +2693,7 @@ impl Nested {
     fn zero_rank_nested_family(
         &self,
         input: &mut Input,
+        diverged: &mut bool,
         k_np: usize,
         k_all: &[Name],
         g_auxs: &[Name],
@@ -2735,7 +2736,10 @@ impl Nested {
             });
         }
         let mut tmpl_checks = Store::default();
-        let mut tmpl = Nested::new_template(input, self.config, &mut tmpl_checks, &k_inds, &k_ctors, k_all.to_vec())?;
+        let template = Nested::new_template(input, self.config, &mut tmpl_checks, &k_inds, &k_ctors, k_all.to_vec());
+        // The template owns its values, but its search is part of this package.
+        *diverged |= tmpl_checks.diverged;
+        let mut tmpl = template?;
         tmpl.replace_ctors(input)?;
         // R2: instantiate each template auxiliary at G's levels and parameters and look it up.
         let mut found_pairs: Vec<(Name, Name)> = Vec::with_capacity(tmpl.mapping.len());
@@ -3893,7 +3897,7 @@ fn generate_nested(
         input.with_saved_decls(Result::is_ok, |input| {
             generate_auxiliary(input, config, checks, &nested, inds, ctors, &auxrecnames, &recmap)
         })?;
-    nested.check_zero_rank(input, result)?;
+    nested.check_zero_rank(input, result, &mut checks.diverged)?;
     // Check the original constructors, including their nested parameters,
     // with only the group's formers declared, so they cannot mention the
     // group's constructors or recursors.

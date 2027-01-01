@@ -46,6 +46,15 @@ def useWork (n : Nat) : Nat := Nat.rec (motive := fun _ => Nat) n (fun _ _ => n)
 set_option maxRecDepth 8192 in
 theorem fresh : (useWork (discardOuter slowA) = useWork (discardOuter fastB)) ∧ (risk (useWork 1) = risk 1) := And.intro rfl rfl
 set_option maxRecDepth 8192 in
+inductive NestedFresh where
+  | mk (h : Fin (useWork (discardOuter slowA))) (p : @Eq (Fin (useWork (discardOuter fastB))) h h)
+       (g : Fin (risk (useWork 1))) (q : @Eq (Fin (risk 1)) g g) (children : List NestedFresh) : NestedFresh
+
+set_option maxRecDepth 8192 in
 inductive FreshBox where
   | mk (h : Fin (useWork (discardOuter slowA))) (p : @Eq (Fin (useWork (discardOuter fastB))) h h)
        (g : Fin (risk (useWork 1))) (q : @Eq (Fin (risk 1)) g g) : FreshBox
+
+-- Resolve native power before the comparison which can skip unfolding work.
+def leftTerm := (Nat.pow 0 1, useWork (discardOuter slowA), risk (useWork 1))
+def rightTerm := (0, useWork (discardOuter fastB), risk 1)

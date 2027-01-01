@@ -45,11 +45,16 @@ mod tests {
             if compact {
                 env.enable_compact_name_intern(16);
             }
+            let prefix = env.str_name(0, "«a");
+            let owner = env.str_name(prefix, "b»");
             let root = env.str_name(0, "Root");
             let n = env.names().len();
             let aux = env.str_name(root, "aux");
             let index = env.num_name(aux, 7u32.into());
+            let alias = env.str_name(0, "«a».«b»");
+            assert_eq!(env.names()[owner as usize], env.names()[alias as usize]);
             env.rewind_package_names(n);
+            assert_eq!(env.name_map()[&env.names()[owner as usize]], owner);
             assert_eq!(env.str_name(0, "Root"), root);
             assert!(!env.name_map().contains_key("Root.aux"));
             assert_eq!(env.str_name(root, "other"), aux);
