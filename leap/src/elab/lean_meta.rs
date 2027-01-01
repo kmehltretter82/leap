@@ -5560,10 +5560,10 @@ pub(crate) fn export_module_entries<C: Core>(e: &mut Elab<C>, consts: &[crate::n
     let Some(mut meta) = Meta::enter(e) else { return Ok(None); };
     assert!(file_build(), "module entries outside a file build");
     let rt = &mut meta.rt;
-    let (entries_raw, cold_raw, cold_entries_exts, ir_raw) = env::module_export(rt, is_module, consts, order).map_err(|Trap(t)| format!("meta layer: exporting entries: {t}"))?;
-    let entries_root = env::State::adopt(entries_raw);
-    let cold_root = cold_raw.map(env::State::adopt);
-    let ir_root = env::State::adopt(ir_raw);
+    let (entries_root, cold_root, cold_entries_exts, ir_root) = with_export_context(rt, |rt| {
+        let (entries, cold, exts, ir) = env::module_export(rt, is_module, consts, order)?;
+        Ok((env::State::adopt(entries), cold.map(env::State::adopt), exts, env::State::adopt(ir)))
+    }).map_err(|Trap(t)| format!("meta layer: exporting entries: {t}"))?;
     let (ir_exts, ir_decls) = ir_summary(ir_root.ref_handle());
     let entries = compact_entries(rt, &module, entries_root.ref_handle())?;
     let cold_entries = cold_root.as_ref().map(|r| compact_entries(rt, &format!("{module}#cold"), r.ref_handle())).transpose()?;
@@ -5959,27 +5959,35 @@ impl StockImages {
 pub fn stock_records<C: Core>(rt: &mut Rt<MetaHost<C>>, env: Ref<'_>, levels: [Ref<'_, lean_rt::views::ModuleData>; 3], module: crate::name::Name) -> lean_rt::interp::R<Vec<String>> {
     let levels = Obj::array_of(levels.into_iter().map(|l| l.to_owned()));
     let name = syntax::lean_name_owned(&mut rt.host, module);
-    // The simp keys of `no_index` theorems run Lean's `MetaM`, whose contexts extend a frame's base: one of its own,
-    // which the engine leaves as it was. A stock module's conversion runs outside any frame.
+    let out = with_export_context(rt, |rt| {
+        lean_rt::calls::stock_module_records(rt, env.to_owned(), levels.borrow(), name, lean_rt::typed::Erased)
+    })?;
+    drop(levels);
+    let out = io_value(rt, out, "a stock module's records")?;
+    Ok(out.borrow().iter().map(|line| line.as_str().to_owned()).collect())
+}
+
+/// Both export paths run outside a native frame. The simp keys of `no_index` theorems and Lean 4.34's
+/// LibrarySuggestions export functions run MetaM. Give them a private base, undo their metavariables on
+/// success or failure, and reject any change to the environment.
+fn with_export_context<C: Core, T>(
+    rt: &mut Rt<MetaHost<C>>,
+    export: impl FnOnce(&mut Rt<MetaHost<C>>) -> lean_rt::interp::R<T>,
+) -> lean_rt::interp::R<T> {
     if !rt.host.sync.versions.is_empty() {
-        return lean_rt::interp::trap("a stock module's records inside a native frame");
+        return lean_rt::interp::trap("module export inside a native frame");
     }
-    // The records read the environment and change nothing in it: the frame's metavariables are undone, and an
-    // environment the conversion changed traps.
     let saved = rt.elab().m.save();
     let stamp = { let e = rt.elab(); (e.m.environment_stamp(), e.aux_decls.len(), e.compile_queue.len(), e.new_entries.len()) };
-    let base = state::record_base(rt);
-    let out = base.and_then(|_| lean_rt::calls::stock_module_records(rt, env.to_owned(), levels.borrow(), name, lean_rt::typed::Erased));
+    let out = state::record_base(rt).and_then(|_| export(rt));
     rt.host.sync.clear();
     let e = rt.elab();
     e.m.restore(saved);
     let after = (e.m.environment_stamp(), e.aux_decls.len(), e.compile_queue.len(), e.new_entries.len());
-    drop(levels);
     if after != stamp {
-        return lean_rt::interp::trap(format!("a stock module's records changed the environment: {stamp:?} to {after:?}"));
+        return lean_rt::interp::trap(format!("module export changed the environment: {stamp:?} to {after:?}"));
     }
-    let out = io_value(rt, out?, "a stock module's records")?;
-    Ok(out.borrow().iter().map(|line| line.as_str().to_owned()).collect())
+    out
 }
 
 /// The objects reachable from `root` as a compacted region at `module`'s preferred address.
