@@ -769,6 +769,13 @@ impl<C: Core> Elab<C> {
         } else {
             None
         };
+        // The older parser declares the right operand as sepBy1. The
+        // quotation `$heq ▸ $h` matches one term inside the null node.
+        let tail = stx.arg(2);
+        if tail.kind() != self.k.null || tail.nargs() != 1 {
+            return Err(Ex::unsupported_syntax());
+        }
+        let hs = tail.arg(0);
         self.synthesize(Postpone::Yes)?;
         let mut heq = self.without_err_to_sorry(|elab| {
             elab.with_synthesize(|elab| elab.elab(&stx.arg(0), None))
@@ -811,7 +818,6 @@ impl<C: Core> Elab<C> {
                     std::mem::swap(&mut lhs, &mut rhs);
                 }
                 let hexp = self.m.st().instantiate1(abst, lhs);
-                let hs = stx.arg(2);
                 let h0 = self.elab(&hs, Some(hexp))?;
                 let (h, bad_motive) = match self.ensure_has_type(Some(hexp), h0) {
                     Ok(h) => (h, false),
@@ -864,7 +870,7 @@ impl<C: Core> Elab<C> {
                 self.mk_eq_rec(motive, h, heq)
             }
             None => {
-                let h = self.elab(&stx.arg(2), None)?;
+                let h = self.elab(&hs, None)?;
                 let hty = self.m.infer(h)?;
                 let mut abst = self.m.kabstract(hty, lhs, &Occurrences::All)?;
                 if self.m.st().ex.lbr(abst) == 0 {
