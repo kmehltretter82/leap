@@ -2382,7 +2382,7 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    /// Lean's `mkAuxConstructions` for the inductive types `types` of a block: for each, `casesOn`, `recOn`,
+    /// Lean's `mkAuxConstructions` for the inductive types `types` of a block: for each, `recOn`, `casesOn`,
     /// `ctorIdx`, `ctorElimType`, `ctorElim` and the constructors' `elim`, `noConfusion` and `below`, with their
     /// records; then each one's `brecOn`.
     pub(super) fn add_constructions(
@@ -2474,11 +2474,11 @@ impl<C: Core> Elab<C> {
         let has_eq = self.constructions_see(self.m.k().eq, public);
         let has_heq = self.constructions_see(self.m.k().heq, public);
         let has_nat = self.constructions_see(self.m.k().nat, public);
+        let c = self.mk_rec_on(ind)?;
+        self.add_derived(c, exported, &["reducible", "auxRecursor", "protected"])?;
         if has_unit {
             self.add_cases_on(ind, exported)?;
         }
-        let c = self.mk_rec_on(ind)?;
-        self.add_derived(c, exported, &["reducible", "protected", "auxRecursor"])?;
         if has_nat {
             self.add_ctor_idx(ind, index_export)?;
             self.add_ctor_elims(ind, index_export)?;
