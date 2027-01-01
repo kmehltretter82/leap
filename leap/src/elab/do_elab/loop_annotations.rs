@@ -145,7 +145,7 @@ impl<C: Core> Elab<C> {
         self.elab_ensuring(&scoped, Some(ty))
     }
 
-    fn collection_invariant(&mut self, ctx: &DoCtx<C>, g: &ForInApp<'_>, clause: &Syntax, alpha: Expr, membership: bool) -> R<Expr> {
+    pub(super) fn collection_invariant(&mut self, ctx: &DoCtx<C>, g: &ForInApp<'_>, clause: &Syntax, alpha: Expr, membership: bool) -> R<Expr> {
         let (binders, body) = self.invariant_parts(clause)?;
         let name = self.n(if membership { "Std.Internal.PureForIn'" } else { "Std.Internal.PureForIn" });
         if self.m.find(name).is_some() {

@@ -46,15 +46,14 @@ impl<C: Core> Elab<C> {
     /// `elabDoFor`.
     pub(super) fn elab_do_for(&mut self, ctx: &DoCtx<C>, stx: &Syntax, dec: DoCont<C>) -> R<Expr> {
         let invariant = stx.arg(2).args().first().cloned();
-        let decreasing = stx.arg(3).args().first().cloned();
-        for clause in invariant.iter().chain(&decreasing) {
+        if let Some(clause) = &invariant {
             self.warn_intrinsic_syntax(&clause.arg(0), "clause")?;
         }
         let decls: Vec<Syntax> = stx.arg(1).args().iter().filter(|d| d.atom_val().is_none()).cloned().collect();
         let [d] = decls.as_slice() else { return err("`for` over several collections not expanded") };
         let Some(x) = d.arg(1).ident_name() else { return err("`for` with a pattern not expanded") };
         let h = (d.arg(0).nargs() > 0).then(|| d.arg(0).arg(0).ident_name().unwrap());
-        let body = stx.arg(5);
+        let body = stx.arg(4);
         let dec = self.ensure_unit_at(ctx, dec, &stx.arg(0))?;
         self.check_mut_shadowing(ctx, &[d.arg(1)])?;
         let mi = ctx.mi;
@@ -141,9 +140,9 @@ impl<C: Core> Elab<C> {
         })();
         self.m.set_lctx(lctx);
         let body_e = body_e?;
-        let for_in = if invariant.is_some() || decreasing.is_some() {
+        let for_in = if let Some(clause) = &invariant {
             let g = ForInApp { xs, init: pre_s, body: body_e, sigma, muts: &loop_muts, early_return: re };
-            self.annotated_for_in(ctx, &g, rho, alpha, h.is_some(), invariant.as_ref(), decreasing.as_ref())?
+            self.collection_invariant(ctx, &g, clause, alpha, h.is_some())?
         } else {
             self.m.st().app(app, body_e)
         };

@@ -167,11 +167,11 @@ impl<C: Core> Elab<C> {
             return Ok(ControlInfo::pure().alternative(i));
         }
         if k == kk.do_for {
-            let i = self.control_info_seq(&stx.arg(5))?;
+            let i = self.control_info_seq(&stx.arg(4))?;
             return Ok(ControlInfo { num_regular_exits: 1, continues: false, breaks: false, no_fallthrough: false, ..i });
         }
         if k == kk.do_repeat {
-            let i = self.control_info_seq(&stx.arg(3))?;
+            let i = self.control_info_seq(&stx.arg(1))?;
             return Ok(ControlInfo { num_regular_exits: u8::from(i.breaks), continues: false, breaks: false, no_fallthrough: !i.breaks, ..i });
         }
         if k == kk.do_try {

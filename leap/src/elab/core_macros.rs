@@ -354,7 +354,7 @@ impl<C: Core> Elab<C> {
     /// is already in target form (`Ok(None)`); patterns, holes and multi-collection `for` loops desugar to
     /// nested `match`es and `Std.toStream`/`Std.Stream.next?` loops.
     fn do_for_macro(&mut self, stx: &Syntax, sc: u64) -> R<Option<Syntax>> {
-        let [for_kw, decls_sep, inv_opt, dec_opt, do_kw, body] = stx.args() else { return Ok(None) };
+        let [for_kw, decls_sep, inv_opt, do_kw, body] = stx.args() else { return Ok(None) };
         if for_kw.atom_val() != Some("for") || do_kw.atom_val() != Some("do") {
             return Ok(None);
         }
@@ -487,7 +487,6 @@ impl<C: Core> Elab<C> {
             for_kw.clone(),
             null(self, vec![first_decl]),
             inv_opt.clone(),
-            dec_opt.clone(),
             Syntax::atom("do"),
             body,
         ]);
