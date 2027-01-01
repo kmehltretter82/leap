@@ -60,6 +60,16 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_still_interrupts_a_spent_frame_budget() {
+        static CANCELLED: AtomicBool = AtomicBool::new(true);
+        let mut budget = Budget::from(Limits { cancel: CancelToken(&CANCELLED), ..Limits::none() });
+        let error = budget.exhaust_frames();
+        assert!(matches!(error.exception(), KernelException::ExcessiveMemory));
+        assert!(matches!(budget.beat().unwrap_err().exception(), KernelException::Interrupted));
+        assert!(matches!(budget.finish(Ok(())).unwrap_err().exception(), KernelException::Interrupted));
+    }
+
+    #[test]
     fn a_check_stops_at_its_limits() {
         static CANCELLED: AtomicBool = AtomicBool::new(true);
         assert!(declare_unfolding(0, &UNSET).is_ok());
@@ -113,6 +123,26 @@ mod tests {
             let error = declare_deep_value(1, wide_spine).unwrap_err();
             assert!(matches!(error.exception(), KernelException::DeepRecursion), "{error:?}");
         }
+    }
+
+    #[test]
+    fn compare_arguments_before_reducing_deep_subtraction() {
+        static CANCELLED: AtomicBool = AtomicBool::new(true);
+        let export = crate::fixtures::text!("tests/limits/probe-depth");
+        std::thread::Builder::new().stack_size(crate::parse::STACK_BYTES).spawn(move || {
+            let check = |beats, cancel| {
+                let input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+                with_limits(beats, 6300, cancel, || input.read_and_check(export.as_bytes(), None).0)
+            };
+            // Unfolding hits the depth limit with the larger allowance and
+            // the heartbeat limit with the smaller one.
+            check(1_000_000_000, &UNSET).unwrap();
+            check(75_000, &UNSET).unwrap();
+            let timeout = check(1_000, &UNSET).unwrap_err();
+            assert!(matches!(timeout.exception(), KernelException::DeterministicTimeout), "{timeout:?}");
+            let interrupted = check(75_000, &CANCELLED).unwrap_err();
+            assert!(matches!(interrupted.exception(), KernelException::Interrupted), "{interrupted:?}");
+        }).unwrap().join().unwrap();
     }
 }
 

@@ -90,6 +90,12 @@ fn simp_decl_origin_stored_proof() {
     check_project(&[("CompPoly", include_str!("../fixtures/simp_decl_origin_stored_proof.lean"))]);
 }
 
+/// A stored local simp theorem keeps the index built by its caller.
+#[test]
+fn simp_term_index() {
+    check_project(&[("Aeneas", include_str!("../fixtures/simp_term_index.lean"))]);
+}
+
 /// Records Lean code drops with an environment leave the module's log before later ones: those stay in the states.
 #[test]
 fn grind_attribute_after_dropped_records() {
@@ -181,6 +187,13 @@ fn linters_read_stock_info_trees() {
     let positions: Vec<&str> = messages.lines().filter(|l| l.contains("cmdPos is")).collect();
     assert_eq!(positions.len(), 1, "{messages}");
     assert!(positions[0].ends_with("cmdPos is the command's first token: true"), "{messages}");
+}
+
+/// A `local notation3` in a `module` file keeps its rule when Mathlib's linters read the command's info trees, some of
+/// whose environments lack the rule.
+#[test]
+fn local_notation3_after_mathlib_linters() {
+    check_project(&[("CompPoly", include_str!("../fixtures/local_notation3_linters.lean"))]);
 }
 
 /// `simp`'s discharger decides a hypothesis's parts, not the hypothesis with its metavariables, as stock's does: the
@@ -419,7 +432,14 @@ fn decreasing_by_uses_private_lemma() {
 /// `decide +kernel` gets the kernel's verdict on its lemma within the tactic.
 #[test]
 fn decide_kernel_checks_its_lemma_in_the_tactic() {
-    check_project(&[("CompPoly", include_str!("../fixtures/decide_kernel_verdict.lean"))]);
+    let project = check_project(&[("CompPoly", include_str!("../fixtures/decide_kernel_verdict.lean"))]);
+    let out = project.0.join("readers");
+    let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_WORKERS", "2".into())]);
+    assert_eq!(statuses(&out, &log), ["CompPoly"], "{log}");
+    assert!(log.contains("resumed=1 ") || log.contains("resumed=2 "), "{log}");
+    for file in ["CompPoly.bin", "CompPoly.jsonl"] {
+        assert_eq!(std::fs::read(project.0.join("out").join(file)).unwrap(), std::fs::read(out.join(file)).unwrap());
+    }
 }
 
 /// `evalTactic`'s `Elab.step` trace node for each tactic step.
@@ -449,7 +469,9 @@ fn trivial_expands_as_its_macro() {
 /// Lean tactics read the same scoped simproc erasures as native `simp`.
 #[test]
 fn scoped_simproc_erasure_is_visible_to_lean_tactics() {
-    check_project(&[("CompPoly", include_str!("../fixtures/scoped_simproc_erasure.lean"))]);
+    let project = check_project(&[("CompPoly", include_str!("../fixtures/scoped_simproc_erasure.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
+    assert_eq!(messages.matches("dupLogProc fired").count(), 2, "expected dupLogProc to fire once per example:\n{messages}");
 }
 
 /// A hypothesis whose statement applies a `let`-bound predicate rewrites the predicate's occurrences to `True`, with or
@@ -463,6 +485,25 @@ fn simp_uses_a_let_predicate_hypothesis() {
 #[test]
 fn simp_callbacks_record_no_simp_set_extension() {
     check_project(&[("CompPoly", include_str!("../fixtures/extra_mod_uses_simp_callback_sets.lean"))]);
+}
+
+/// A `simp` callback's entry `MetavarContext` stays pinned across periodic `Sync::collect_versions()`
+/// sweeps when Lean derives and restores a newer context (e.g. `withoutModifyingElabMetaStateWithInfo`).
+#[test]
+fn simp_callback_checkpoint_survives_version_collection() {
+    check_project(&[("CompPoly", include_str!("../fixtures/simp_callback_version_gc.lean"))]);
+}
+
+/// Callback and frame `MetavarContext` floors prevent rollback below entry across erasures, replacements,
+/// delayed unshadowing, declaration removal, depth drops, error exits, and instantiation path compression.
+#[test]
+fn mctx_floor_reconciles_mutations_and_compression() {
+    check_project(&[("CompPoly", include_str!("../fixtures/mctx_floor_reconcile.lean"))]);
+}
+
+#[test]
+fn erased_declarations_and_kept_assignments_match_lean() {
+    check_project(&[("CompPoly", include_str!("../fixtures/kept_assignments.lean"))]);
 }
 
 /// Each of Lean code's frontend runs (`IO.processCommands`, Lake's `lakefile.lean` elaboration) names its
@@ -728,4 +769,208 @@ fn simp_local_proof_arguments_are_wildcards() {
 #[test]
 fn simp_congr_fun_unfolds_let_abbreviated_function_type() {
     check_project(&[("CompPoly", include_str!("../fixtures/simp_congr_fun_let_type.lean"))]);
+}
+
+/// Erasing a custom simp rule updates its own set in native tactics and in Lean for the current scope.
+#[test]
+fn simp_erase_uses_the_registered_set() {
+    check_project(&[
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/simp_erase_sets.lean")),
+        ("CompPoly", include_str!("../fixtures/simp_erase_set_use.lean")),
+    ]);
+}
+
+/// Repeated library searches preserve candidate order and append the local star lemmas once per query.
+/// Later batches use the first query’s environment across rollbacks and realizations.
+#[test]
+fn library_search_reuses_the_imported_tree_across_queries() {
+    check_project(&[("CompPoly", include_str!("../fixtures/library_search_queries.lean"))]);
+}
+
+/// `Rewrites.rwFindDecls` and `rw?` match stock Lean across `Eq`, `Iff`, equational lemmas (`eq_1`),
+/// reducible aliases, projections, name/deprecated filters, local+imported order, and repeated queries.
+#[test]
+fn rewrites_search_matches_stock() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/rewrites_search_import.lean")),
+        ("AeneasMeta", include_str!("../fixtures/rewrites_search_queries.lean")),
+    ]);
+}
+
+/// `solve_by_elim` matches stock Lean on elaborating failing lemma terms, `(config := ...)` resetting
+/// earlier options, scope-dependent enum names like bare `default`, and multiple `@[symm]` lemmas.
+#[test]
+fn solve_by_elim_edge_cases_match_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/solve_by_elim_edge_cases.lean"))]);
+}
+
+/// Native `with_reducible_and_instances`, `with_implicit`, `with_unfolding_all`, `with_unfolding_none`,
+/// `with_annotate_state`, and `end_local_scope` match stock Lean across nested scopes.
+#[test]
+fn wrapper_builtins_match_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/wrapper_builtins.lean"))]);
+}
+
+/// The first search opens imported telescopes in the scope that initialized the tree.
+/// A hidden binder type fails even if the result is a single wildcard.
+#[test]
+fn library_search_checks_binder_visibility_when_exporting() {
+    check_project(&[
+        ("CompPoly.Fields.BN254", include_str!("../fixtures/library_search_visibility_import.lean")),
+        ("CompPoly", include_str!("../fixtures/library_search_visibility.lean")),
+    ]);
+}
+
+/// Conditional match equation proving (`proveCondEqThm`) handles `simpIfTarget` and `splitIfTarget?` + `trySubst` natively.
+#[test]
+fn match_cond_eq_if_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/match_cond_eq_if.lean"))]);
+}
+
+#[test]
+fn match_cond_eq_simp_if_state_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/match_cond_eq_simp_if_state.lean"))]);
+}
+
+/// Native `fun_induction` and `fun_cases` match stock Lean across explicit args, bare-identifier call
+/// collection, `generalizing`, non-fvar/let target generalization, `tactic.fun_induction.unfolding`,
+/// multi-LHS alternatives, imported definitions, and error paths.
+#[test]
+fn fun_induction_cases_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/fun_induction_cases.lean"))]);
+}
+
+/// Native `@[grind]` E-matching pattern extraction and `@[grind inj]` match stock Lean across all
+/// modifiers, definitions, inductive predicates, symbol priorities, offset/ground/generalized patterns,
+/// scoped/local/lia sets, `by grind` round-trip execution, and `#guard_msgs` error parity.
+#[test]
+fn grind_attr_ematch_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/grind_attr_ematch.lean"))]);
+}
+
+/// Realizing functional induction and cases principles for imported `.olean` recursive definitions
+/// via `Lean.Meta.getFunInduct?` matches stock Lean.
+#[test]
+fn fun_induction_imported_realize_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/fun_induction_imported_realize.lean"))]);
+}
+
+/// Equal-priority simp rules on projections of local variables follow Lean's key order.
+#[test]
+fn simp_fvar_order() {
+    check_project(&[("CompPoly", include_str!("../fixtures/simp_fvar_order.lean"))]);
+}
+
+/// Inferred E-matching parameters keep their first pattern. Visible suggestions include the patterns in search order.
+#[test]
+fn grind_param_suggestions() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/grind_param_suggestions.lean"))]);
+}
+
+/// Check every parsed action, printed certificate and error against the toolchain's own LRAT code.
+#[test]
+fn lrat_codec_matches_stock() {
+    let fixture = Project::temporary("lrat");
+    let root = &fixture.0;
+    let (_, home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lean");
+    let lean = root.join("bin/lean");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_leap-elab"), &lean).unwrap();
+    std::fs::write(root.join("Lrat.lean"), include_str!("../fixtures/lrat_codec.lean")).unwrap();
+    let run = |bin: &PathBuf| {
+        let out = run_fixture_command(Command::new(bin).current_dir(root).arg("Lrat.lean")
+            .env("HOME", &home).env("ELAN_HOME", &elan).env("LEAP_TOOLCHAIN", toolchain_set())
+            .env("LEAP_BUILD_CACHE", run_cache()).env("LEAN_BACKTRACE", "0").env_remove("XDG_CACHE_HOME")
+            .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let expected = run(&stock);
+    let actual = run(&lean);
+    assert_eq!(expected.lines().filter(|l| l.starts_with("ok ") || l.starts_with("error ")).count(), 2263);
+    for (i, (a, b)) in actual.split_inclusive('\n').zip(expected.split_inclusive('\n')).enumerate() {
+        assert_eq!(a, b, "LRAT output line {}", i + 1);
+    }
+    assert_eq!(actual.len(), expected.len());
+}
+
+/// Check LRAT verification (`verifyCert` and `Internal.check`), trimming, and DIMACS output against stock Lean.
+#[test]
+fn lrat_checker_matches_stock() {
+    let fixture = Project::temporary("lrat-checker");
+    let root = &fixture.0;
+    let (_, home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lean");
+    let lean = root.join("bin/lean");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_leap-elab"), &lean).unwrap();
+    std::fs::write(root.join("LratChecker.lean"), include_str!("../fixtures/lrat_checker.lean")).unwrap();
+    let run = |bin: &PathBuf| {
+        let out = run_fixture_command(Command::new(bin).current_dir(root).arg("LratChecker.lean")
+            .env("HOME", &home).env("ELAN_HOME", &elan).env("LEAP_TOOLCHAIN", toolchain_set())
+            .env("LEAP_BUILD_CACHE", run_cache()).env("LEAN_BACKTRACE", "0").env_remove("XDG_CACHE_HOME")
+            .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let expected = run(&stock);
+    let actual = run(&lean);
+    assert!(expected.lines().count() >= 25, "unexpectedly short output:\n{expected}");
+    for (i, (a, b)) in actual.split_inclusive('\n').zip(expected.split_inclusive('\n')).enumerate() {
+        assert_eq!(a, b, "LRAT checker output line {}", i + 1);
+    }
+    assert_eq!(actual.len(), expected.len());
+}
+
+/// A goal keeps its type when Lean code returns a context built from a version that nothing refers to any more.
+#[test]
+fn contexts_built_from_released_versions_keep_their_goals() {
+    check_project(&[("CompPoly", include_str!("../fixtures/contexts_from_released_versions.lean"))]);
+}
+
+/// A number of 2^64 or more that is added to a term is an offset like a small one, for unification and for `cases`.
+#[test]
+fn big_numbers_are_offsets() {
+    check_project(&[("CompPoly", include_str!("../fixtures/big_nat_offsets.lean"))]);
+}
+
+/// Patterns, `cases` and `injection` read a literal of 2^64 or more like a small one, and a sum of offsets doesn't wrap around.
+#[test]
+fn big_numbers_are_literals() {
+    check_project(&[("CompPoly", include_str!("../fixtures/big_nat_literals.lean"))]);
+}
+
+/// `rename` leaves nothing of its pattern behind, whose instances may still wait for a type, and `decide +kernel`'s error can be
+/// caught where the elaborator reaches `maxRecDepth`.
+#[test]
+fn rename_forgets_its_pattern() {
+    check_project(&[("CompPoly", include_str!("../fixtures/rename_patterns.lean"))]);
+}
+
+/// A tactic that fails where `whnf` reached `maxRecDepth` reports the limit, which `first` and `try … catch` let through and
+/// `tryCatchRuntimeEx` catches, and `decide +kernel` the kernel's error.
+#[test]
+fn tactics_report_the_recursion_limit() {
+    for (module, source, expected) in [
+        ("CompPoly", include_str!("../fixtures/errors_at_rec_depth.lean"), include_str!("../fixtures/errors_at_rec_depth.messages")),
+        ("Aeneas", include_str!("../fixtures/limits_in_lean_code.lean"), include_str!("../fixtures/limits_in_lean_code.messages")),
+    ] {
+        let project = fixture_failing(&[(module, source)]);
+        let out = project.0.join("out");
+        let stderr = run_build(&project, &out, module, &[]);
+        let messages = std::fs::read_to_string(out.join(format!("{module}.messages"))).unwrap_or_else(|e| panic!("{e}: {stderr}"));
+        assert_eq!(messages, expected, "{module}");
+    }
+}
+
+/// `open … in` before a tactic that Lean code has the elaborator run: the linter of `open` runs as a command, and the
+/// tactics around it keep their metavariables.
+#[test]
+fn open_in_a_nested_tactic_keeps_the_metavariables_around_it() {
+    check_project(&[("Aeneas", include_str!("../fixtures/open_in_nested_tactic.lean"))]);
+}
+
+/// Nested stuck matches with metavariables are reduced once for each level, not twice.
+#[test]
+fn nested_stuck_matches_stay_within_the_heartbeats() {
+    check_project(&[("CompPoly", include_str!("../fixtures/nested_stuck_matches.lean"))]);
 }

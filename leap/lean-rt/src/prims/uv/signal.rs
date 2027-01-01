@@ -102,6 +102,7 @@ fn platform_signal(n: i32) -> i32 {
 crate::prim! {
     /// `Signal.mk (signum : Int32) (repeating : Bool)`.
     pub(crate) fn signal_mk(rt, signum: u32, repeating: u8, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let uv = match UvHandle::signal() {
             Ok(uv) => uv,
             Err(r) => return uv_fail(r),
@@ -132,6 +133,7 @@ fn start<H: Host>(rt: &mut Rt<H>, obj: Ref<'_, Handle<Signal>>) -> R<Obj> {
 crate::prim! {
     /// `Signal.next (signal : @&)`: the promise of the next delivery, starting the handler the first time.
     pub(crate) fn signal_next(rt, obj: Ref<Handle<Signal>>, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let s = obj.state();
         let promise = match (s.repeating, s.state.get()) {
             (_, State::Initial) => return start(rt, obj),
@@ -152,6 +154,7 @@ crate::prim! {
 crate::prim! {
     /// `Signal.stop (signal : @&)`.
     pub(crate) fn signal_stop(rt, obj: Ref<Handle<Signal>>, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let s = obj.state();
         if s.state.get() != State::Running {
             return unit();
@@ -166,6 +169,7 @@ crate::prim! {
 crate::prim! {
     /// `Signal.cancel (signal : @&)`: the pending promise is dropped; a one-shot handler stops and can start again.
     pub(crate) fn signal_cancel(rt, obj: Ref<Handle<Signal>>, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let s = obj.state();
         if s.state.get() == State::Running && s.promise().is_some() {
             drop(s.promise.take());

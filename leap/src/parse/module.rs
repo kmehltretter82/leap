@@ -1,7 +1,7 @@
 //! Parsing a file (`Lean/Parser/Module.lean`): the header, then one command at a time from where the last one
 //! stopped, recovering from errors as stock does; and the [`Frontend`] a driver runs a file with, which keeps
 //! the parser state between commands.
-use super::engine::{Antiquot, Arg, Ctx, Engine, Graph, Interp, Kinds, P, Pid, Scope, St, line_starts};
+use super::engine::{Antiquot, Arg, Ctx, DepCheck, Engine, Graph, Interp, Kinds, P, Pid, Scope, St, line_starts};
 use super::eval::{Preds, Rt, V};
 use super::tokens::TokenTable;
 use super::parsers::{Parsers, Src};
@@ -10,10 +10,11 @@ use super::stx::{Info, Stx};
 use crate::name::{Name, Names};
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A file being parsed, and where its next command starts (`ModuleParserState`).
 pub struct File {
-    pub src: Rc<str>,
+    pub src: Arc<str>,
     pub(crate) lines: Vec<u32>,
     pub pos: u32,
     pub recovering: bool,
@@ -24,11 +25,19 @@ pub struct File {
     /// Parser declarations the last command named that are not read yet: read them
     /// (`Parsers::parser_of_decl`), [`File::rewind`] and parse the command again.
     pub needed: Vec<Name>,
+    pub needed_unsupported: Vec<(Pid, Name)>,
     pub needed_scoped: Vec<Name>,
     pub needed_lean_binds: Vec<Pid>,
     /// The errors parsing the last command reported (`parseCommand`'s messages): where each is, where its range ends,
     /// and its text.
     pub errors: Vec<(u32, Option<u32>, String)>,
+    /// Where the text ends that decided how the last command was parsed: text that is the same up to there gives the same
+    /// command. What comes after a command can be part of it, or end it.
+    pub looked_to: usize,
+    /// Whether the last command ran a parser function in Lean ([`St::opaque`]): `looked_to` leaves out what that read.
+    opaque: bool,
+    /// Whether names were resolved in the elaborator's environment to parse the last command ([`St::resolves`]).
+    resolves: bool,
     /// The options `doc.verso` and `doc.verso.module` of the scope the next command is parsed in (the parser
     /// context's `options`).
     pub verso: bool,
@@ -36,16 +45,36 @@ pub struct File {
 }
 
 /// Where a file's next command starts, to parse it again.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Mark {
     pos: u32,
     recovering: bool,
     has_leading: bool,
 }
 
+/// How a command was parsed, to tell whether an edited text still has it.
+#[derive(Clone, Copy)]
+pub struct Parsed {
+    /// [`File::looked_to`].
+    pub looked_to: usize,
+    /// [`File::opaque`].
+    pub opaque: bool,
+    syntax: u64,
+    /// Whether it can't be told from parsing it again that it is the same: it has parse errors, which can name what comes
+    /// after it, ran a parser that isn't supported, or one in Lean, which can read anything, or names were resolved in an
+    /// environment that later commands can have changed.
+    unsure: bool,
+    verso: (bool, Option<bool>),
+}
+
 impl File {
     pub fn new(src: &str) -> File {
-        File { src: src.into(), lines: line_starts(src), pos: 0, recovering: false, has_leading: true, unsupported: FxHashMap::default(), lean_error: None, needed: Vec::new(), needed_scoped: Vec::new(), needed_lean_binds: Vec::new(), errors: Vec::new(), verso: false, verso_module: None }
+        File { src: src.into(), lines: line_starts(src), pos: 0, recovering: false, has_leading: true, unsupported: FxHashMap::default(), lean_error: None, needed: Vec::new(), needed_unsupported: Vec::new(), needed_scoped: Vec::new(), needed_lean_binds: Vec::new(), errors: Vec::new(), looked_to: 0, opaque: false, resolves: false, verso: false, verso_module: None }
+    }
+
+    /// How the last command was parsed.
+    pub fn parsed(&self, stx: &Stx) -> Parsed {
+        Parsed { looked_to: self.looked_to, opaque: self.opaque, syntax: stx.fingerprint(), unsure: !self.errors.is_empty() || !self.unsupported.is_empty() || self.opaque || self.resolves, verso: (self.verso, self.verso_module) }
     }
 
     pub fn mark(&self) -> Mark {
@@ -57,7 +86,7 @@ impl File {
 
     /// `parseHeader` (`Lean/Parser/Module.lean:67–115`).
     pub fn header(&mut self, ps: &Parsers, rt: &mut dyn Interp) -> Stx {
-        let scope = Rc::new(Scope { tokens: ps.header_tokens.clone(), ..ps.builtin.clone() });
+        let scope = Arc::new(Scope { tokens: ps.header_tokens.clone(), ..ps.builtin.clone() });
         let c = Parsers::ctx(scope);
         let mut e = Engine::new(&ps.g, rt, &ps.k, &self.src, &self.lines, ps.antiquot_expr);
         let mut s = St::new(self.src.len(), 0);
@@ -82,11 +111,23 @@ impl File {
     }
 
     /// `parseCommand`: the next command in `scope`.
-    pub fn command(&mut self, ps: &Parsers, rt: &mut dyn Interp, scope: &Rc<Scope>) -> Stx {
+    pub fn command(&mut self, ps: &Parsers, rt: &mut dyn Interp, scope: &Arc<Scope>) -> Stx {
+        self.command_with_deps(ps, rt, scope, None)
+    }
+
+    pub(super) fn command_with_deps(
+        &mut self,
+        ps: &Parsers,
+        rt: &mut dyn Interp,
+        scope: &Arc<Scope>,
+        dep_check: Option<DepCheck<'_>>,
+    ) -> Stx {
         let c = Ctx { verso: self.verso, verso_module: self.verso_module, ..Parsers::ctx(scope.clone()) };
         let mut e = Engine::new(&ps.g, rt, &ps.k, &self.src, &self.lines, ps.antiquot_expr);
+        e.dep_check = dep_check;
         let mut stx;
         self.errors.clear();
+        let (mut reached, mut opaque, mut resolves) = (self.pos, false, false);
         loop {
             if self.pos as usize >= self.src.len() {
                 let p = self.pos;
@@ -100,6 +141,9 @@ impl File {
             if !s.has_error() {
                 e.run(ps.command, &c, &mut s);
             }
+            reached = reached.max(s.reached).max(s.pos);
+            opaque |= s.opaque;
+            resolves |= s.resolves;
             for (pos, trailing, err) in s.recovered.drain(..) {
                 self.errors.push(err.report(pos, trailing));
             }
@@ -126,8 +170,12 @@ impl File {
                 break;
             }
         }
+        reached = reached.max(self.pos);
+        (self.opaque, self.resolves) = (opaque, resolves);
+        self.looked_to = super::lex::Lexer::new(&self.src, &scope.tokens).looks_to(reached as usize);
         self.lean_error = e.lean_error.take();
         self.needed = std::mem::take(&mut e.needed);
+        self.needed_unsupported = std::mem::take(&mut e.needed_unsupported);
         self.needed_scoped = std::mem::take(&mut e.needed_scoped);
         self.needed_lean_binds = std::mem::take(&mut e.needed_lean_binds);
         for (n, k) in e.unsupported.drain() {
@@ -159,7 +207,7 @@ pub fn header_is_module(header: &Stx) -> bool {
 }
 
 /// The modules a parsed header imports, `Init` first unless it says `prelude` (Lean's
-/// `HeaderSyntax.imports`).
+/// `HeaderSyntax.imports`), named as the build's plan names them (`A.«x-y»`).
 pub fn header_imports(names: &Names, header: &Stx) -> Vec<Import> {
     let a = header.args();
     let prelude = a.get(1).is_some_and(|p| !p.args().is_empty());
@@ -169,7 +217,7 @@ pub fn header_imports(names: &Names, header: &Stx) -> Vec<Import> {
     for i in a.get(2).map(Stx::args).unwrap_or_default() {
         if let Some(m) = i.args().iter().find_map(|a| if let Stx::Ident(_, _, m, _) = a { Some(*m) } else { None }) {
             let present = |index| i.args().get(index).is_some_and(|p: &Stx| !p.args().is_empty());
-            out.push(Import { module: names.display(m), exported: !is_module || present(0), all: present(3) });
+            out.push(Import { module: names.module_text(m), exported: !is_module || present(0), all: present(3) });
         }
     }
     out
@@ -192,19 +240,39 @@ pub enum Kind {
 pub struct Frontend {
     pub file: File,
     /// The parser state, innermost scope last.
-    pub scopes: Vec<Rc<Scope>>,
+    pub scopes: Vec<Arc<Scope>>,
     /// Whether each scope delimits local entries (`ScopedEnvExtension.State.delimitsLocal`), innermost last.
     pub delimits_local: Vec<bool>,
     /// The modules the header imports.
     pub imports: Vec<Import>,
     /// Whether the header declares `module` (`globalLevel != .private`).
     pub is_module: bool,
+    /// Categories present in the imported scope (plus any imported scoped categories materialized later).
+    /// Cached imported parsers check `DeclDep::Cat` lazily against this set on first dispatch (stock
+    /// captures `s.categories` at each `OLeanEntry.toEntry` in import order; these differ only if a
+    /// later-imported module declares a category referenced by an earlier module's parser, or if a
+    /// scoped parser depends on a category from another module).
+    imported_cats: rustc_hash::FxHashSet<Name>,
+    /// First `Pid` allocated after the imported scope was constructed; parsers at or above this id
+    /// were compiled locally for this module and skip imported-dependency checks.
+    local_pid_start: Pid,
+    /// Per-module memo of lazy first-dispatch dependency checks for cached imported parser `Pid`s.
+    checked_pids: FxHashMap<Pid, Option<Arc<str>>>,
 }
 
 /// A frontend's parser state (`Frontend::save`).
 pub struct Saved {
-    scopes: Vec<Rc<Scope>>,
+    scopes: Vec<Arc<Scope>>,
     delimits_local: Vec<bool>,
+    imported_cats: rustc_hash::FxHashSet<Name>,
+}
+
+impl Saved {
+    /// Whether a command is parsed the same in both states.
+    pub fn same(&self, o: &Saved) -> bool {
+        self.scopes.len() == o.scopes.len() && self.scopes.iter().zip(&o.scopes).all(|(a, b)| Arc::ptr_eq(a, b))
+            && self.delimits_local == o.delimits_local && self.imported_cats == o.imported_cats
+    }
 }
 
 impl Frontend {
@@ -218,23 +286,53 @@ impl Frontend {
         };
         let is_module = header_is_module(&header);
         let imports = header_imports(src.names(), &header);
-        (Frontend { file, scopes: Vec::new(), delimits_local: Vec::new(), imports, is_module }, header)
+        (Frontend {
+            file,
+            scopes: Vec::new(),
+            delimits_local: Vec::new(),
+            imports,
+            is_module,
+            imported_cats: Default::default(),
+            local_pid_start: 0,
+            checked_pids: FxHashMap::default(),
+        }, header)
+    }
+
+    /// Build a `Frontend` directly from parsed imports (used by unit tests).
+    #[cfg(test)]
+    pub(crate) fn for_test(text: &str, imports: Vec<Import>, is_module: bool) -> Frontend {
+        Frontend {
+            file: File::new(text),
+            scopes: Vec::new(),
+            delimits_local: Vec::new(),
+            imports,
+            is_module,
+            imported_cats: Default::default(),
+            local_pid_start: 0,
+            checked_pids: FxHashMap::default(),
+        }
     }
 
     /// The parser state the file starts from: what its imports declare.
     pub fn start(&mut self, ps: &mut Parsers, src: &mut Src, export: &Export) {
-        self.scopes = vec![Rc::new(ps.scope(src, export, &self.imports, self.is_module))];
+        self.scopes = vec![Arc::new(ps.scope(src, export, &self.imports, self.is_module))];
         self.delimits_local = vec![true];
+        self.imported_cats = self.scope().cats.keys().copied().collect();
+        self.local_pid_start = ps.g.next_pid();
+        self.checked_pids.clear();
     }
 
     /// Like [`Frontend::start`], for a single-module build that does not reuse prefix scopes.
     pub fn start_once(&mut self, ps: &mut Parsers, src: &mut Src, export: &Export) {
-        self.scopes = vec![Rc::new(ps.scope_once(src, export, &self.imports, self.is_module))];
+        self.scopes = vec![Arc::new(ps.scope_once(src, export, &self.imports, self.is_module))];
         self.delimits_local = vec![true];
+        self.imported_cats = self.scope().cats.keys().copied().collect();
+        self.local_pid_start = ps.g.next_pid();
+        self.checked_pids.clear();
     }
 
     /// The parser state in force.
-    pub fn scope(&self) -> &Rc<Scope> {
+    pub fn scope(&self) -> &Arc<Scope> {
         self.scopes.last().expect("parser state")
     }
 
@@ -247,10 +345,16 @@ impl Frontend {
                 let mut preds = Preds::new(ps.command_memo());
                 let mut rt = Rt::new(src, &ps.k, self.file.src.clone(), &mut preds);
                 let scope = self.scope().clone();
-                self.file.command(ps, &mut rt, &scope)
+                let dep_check = Some(DepCheck {
+                    ps,
+                    imported_cats: &self.imported_cats,
+                    local_pid_start: self.local_pid_start,
+                    checked: &mut self.checked_pids,
+                });
+                self.file.command_with_deps(ps, &mut rt, &scope, dep_check)
             };
             if let Some(failure) = self.file.lean_error.take() { ps.failures.push(failure); }
-            if self.file.needed.is_empty() && self.file.needed_scoped.is_empty() && self.file.needed_lean_binds.is_empty() {
+            if self.file.needed.is_empty() && self.file.needed_unsupported.is_empty() && self.file.needed_scoped.is_empty() && self.file.needed_lean_binds.is_empty() {
                 return stx;
             }
             for pid in std::mem::take(&mut self.file.needed_lean_binds) {
@@ -261,24 +365,27 @@ impl Frontend {
             for ns in std::mem::take(&mut self.file.needed_scoped) {
                 self.materialize_scoped(ps, src, ns);
             }
-            let cats = self.scope().cats.keys().copied().collect();
-            for d in std::mem::take(&mut self.file.needed) {
-                if ps.unreadable_without_lean(d) {
-                    match ps.read_in_lean(src, d) {
-                        Ok(upgraded) => {
-                            for (pid, first, tokens) in upgraded {
-                                for scope in &mut self.scopes {
-                                    if scope.needs_reindex(pid, &first, &tokens) {
-                                        Rc::make_mut(scope).reindex_parser(pid, &first, &tokens);
-                                    }
+            for (pid, d) in std::mem::take(&mut self.file.needed_unsupported) {
+                match ps.read_in_lean_pid(src, pid, d) {
+                    Ok(upgraded) => {
+                        for (pid, first, tokens) in upgraded {
+                            for scope in &mut self.scopes {
+                                if scope.needs_reindex(pid, &first, &tokens) {
+                                    Arc::make_mut(scope).reindex_parser(pid, &first, &tokens);
                                 }
                             }
                         }
-                        Err(e) => ps.failures.push((d, e)),
                     }
-                } else if let Err(e) = ps.parser_of_decl(src, &cats, d) {
-                    ps.failures.push((d, e));
-                    ps.mark_unsupported(d);
+                    Err(e) => ps.failures.push((d, e)),
+                }
+            }
+            if !self.file.needed.is_empty() {
+                let cats = self.scope().cats.keys().copied().collect();
+                for d in std::mem::take(&mut self.file.needed) {
+                    if let Err(e) = ps.parser_of_decl(src, &cats, d) {
+                        ps.failures.push((d, e));
+                        ps.mark_unsupported(src, d);
+                    }
                 }
             }
             self.file.rewind(mark);
@@ -305,6 +412,7 @@ impl Frontend {
         match e {
             Entry::Parser { decl, .. } => {
                 let (_, p) = ps.parser_of_decl(src, &cats, *decl)?;
+                super::parsers::complete_info(&mut ps.g, src, p)?;
                 let info = ps.g.info(p);
                 entries.extend(info.tokens.iter().map(|t| (Entry::Token(t.clone()), kind)));
                 entries.extend(super::kind_set::order(src.names(), &info.kinds).into_iter().map(|k| (Entry::Kind(k), Kind::Global)));
@@ -318,7 +426,7 @@ impl Frontend {
             // Lean's `stateStackModify`: the top, and each level below a top that does not delimit local entries.
             let local_from = self.delimits_local.iter().rposition(|&d| d).unwrap_or(0);
             for (i, s) in self.scopes.iter_mut().enumerate() {
-                let s = Rc::make_mut(s);
+                let s = Arc::make_mut(s);
                 match kind {
                     Kind::Global => s.apply(&x),
                     Kind::Scoped(ns) => {
@@ -340,13 +448,33 @@ impl Frontend {
 
     /// The parser state, for `Frontend::restore`.
     pub fn save(&self) -> Saved {
-        Saved { scopes: self.scopes.clone(), delimits_local: self.delimits_local.clone() }
+        Saved {
+            scopes: self.scopes.clone(),
+            delimits_local: self.delimits_local.clone(),
+            imported_cats: self.imported_cats.clone(),
+        }
+    }
+
+    /// Whether the command that begins at `start` in the file's text now is the one `before` was, which ended at `end`, in the
+    /// parser state that it was parsed in: then how it is parsed now.
+    pub fn parses_again(&mut self, ps: &mut Parsers, src: &mut Src, start: Mark, end: Mark, before: &Parsed) -> Option<Parsed> {
+        if before.unsure { return None; }
+        let state = self.save();
+        self.file.rewind(start);
+        self.file.unsupported.clear();
+        (self.file.verso, self.file.verso_module) = before.verso;
+        let stx = self.next_command(ps, src);
+        let now = self.file.parsed(&stx);
+        // The command can bring entries of a namespace into force that weren't when it was first parsed.
+        (!now.unsure && now.syntax == before.syntax && self.file.mark() == end && self.save().same(&state)).then_some(now)
     }
 
     /// Go back to the parser state `save` gave.
     pub fn restore(&mut self, s: &Saved) {
         self.scopes.clone_from(&s.scopes);
         self.delimits_local.clone_from(&s.delimits_local);
+        self.imported_cats.clone_from(&s.imported_cats);
+        self.checked_pids.clear();
     }
 
     /// `activateScoped`: the entries scoped to `ns` come into force in the current scope.
@@ -356,22 +484,42 @@ impl Frontend {
         };
         let mut cats: rustc_hash::FxHashSet<Name> = self.scope().cats.keys().copied().collect();
         let mut compiled = im::Vector::new();
-        for (module, e) in raw.iter() {
-            match ps.read(src, &cats, e) {
-                Ok(x) => {
-                    if let crate::parse::engine::Scoped::Category(c, _) = &x {
-                        cats.insert(*c);
+        for item in raw.iter() {
+            match item {
+                crate::parse::engine::DeferredScoped::Flat(flat_entry) => {
+                    let prev_len = compiled.len();
+                    ps.decode_deferred_flat(*flat_entry, &mut compiled);
+                    for entry in compiled.iter().skip(prev_len) {
+                        if let crate::parse::engine::Scoped::Category(c, _) = entry {
+                            cats.insert(*c);
+                            self.imported_cats.insert(*c);
+                        }
                     }
-                    compiled.push_back(x);
                 }
-                Err(err) => {
-                    ps.failures.push((Name::ANON, format!("{module}: {err}")));
+                crate::parse::engine::DeferredScoped::Decoded(entry) => {
+                    if let crate::parse::engine::Scoped::Category(c, _) = entry {
+                        cats.insert(*c);
+                        self.imported_cats.insert(*c);
+                    }
+                    ps.push_deferred_scoped(entry.clone(), &mut compiled);
                 }
+                crate::parse::engine::DeferredScoped::Raw(module, e) => match ps.read_imported(src, &cats, Some(&**module), e) {
+                    Ok((x, _)) => {
+                        if let crate::parse::engine::Scoped::Category(c, _) = &x {
+                            cats.insert(*c);
+                            self.imported_cats.insert(*c);
+                        }
+                        compiled.push_back(x);
+                    }
+                    Err(err) => {
+                        ps.failures.push((Name::ANON, format!("{module}: {err}")));
+                    }
+                },
             }
         }
         for scope_rc in &mut self.scopes {
             if scope_rc.deferred_scoped.contains_key(&ns) {
-                let s = Rc::make_mut(scope_rc);
+                let s = Arc::make_mut(scope_rc);
                 s.deferred_scoped.remove(&ns);
                 if !compiled.is_empty() {
                     let mut combined = compiled.clone();
@@ -389,14 +537,14 @@ impl Frontend {
             return;
         }
         self.materialize_scoped(ps, src, ns);
-        Rc::make_mut(self.scopes.last_mut().expect("parser state")).activate(ns);
+        Arc::make_mut(self.scopes.last_mut().expect("parser state")).activate(ns);
     }
 
     pub fn activate(&mut self, ns: Name) {
         if self.scope().active.contains(&ns) {
             return;
         }
-        Rc::make_mut(self.scopes.last_mut().expect("parser state")).activate(ns);
+        Arc::make_mut(self.scopes.last_mut().expect("parser state")).activate(ns);
     }
     pub fn push_scope(&mut self) {
         let top = self.scope().clone();
@@ -499,43 +647,6 @@ pub fn strip_hash_lang(source: &str) -> Result<&str, String> {
         return Ok(&rest[end_line..]);
     }
     Ok(source)
-}
-
-/// Iterative round-trippable module name spelling for `plan::Import.module`: escapes every
-/// non-identifier component with `«...»` (including pseudo-syntax like `#A.B`) so `«#A.B»` and
-/// `«#A».B` stay distinct without quadratic prefix copying.
-fn format_plan_module_name(names: &Names, n: Name) -> String {
-    let parts = names.parts(n);
-    if parts.is_empty() {
-        return "[anonymous]".into();
-    }
-    use super::chars::{is_id_first, is_id_rest};
-    use std::fmt::Write;
-    let mut out = String::new();
-    for (i, part) in parts.into_iter().enumerate() {
-        if i > 0 {
-            out.push('.');
-        }
-        match part {
-            crate::name::Part::Str(sym) => {
-                let s = names.sym_str(sym);
-                let mut cs = s.chars();
-                if cs.next().is_some_and(is_id_first) && cs.all(is_id_rest) {
-                    out.push_str(s);
-                } else if s.contains('»') {
-                    out.push_str(s);
-                } else {
-                    out.push('«');
-                    out.push_str(s);
-                    out.push('»');
-                }
-            }
-            crate::name::Part::Num(k) => {
-                let _ = write!(out, "{k}");
-            }
-        }
-    }
-    out
 }
 
 /// Semantic import-modifier validation from `Lean.Parser.parseHeader` (`Lean/Parser/Module.lean:87–108`).
@@ -669,6 +780,7 @@ impl Interp for NullInterp<'_> {
         Ok(false)
     }
     fn is_parser_decl(&mut self, _: Name) -> bool { false }
+    fn decl_identity(&self, _: Name) -> Option<(u32, Name)> { None }
     fn resolve_parser(&mut self, _: Name, _: &[Name]) -> Vec<Name> { Vec::new() }
     fn resolve_namespace(&mut self, _: Name, _: &[Name]) -> Vec<Name> { Vec::new() }
     fn lean_run(&mut self, _: u32, _: &str, _: &Ctx, _: &mut St, _: &mut dyn FnMut(&mut dyn Interp, Pid, &str, &Ctx, &mut St)) -> Result<(), String> {
@@ -680,7 +792,7 @@ impl Interp for NullInterp<'_> {
 struct RawHeaderGrammar {
     g: Graph,
     k: Kinds,
-    scope: Rc<Scope>,
+    scope: Arc<Scope>,
     header: Pid,
     antiquot_expr: Pid,
     names: Names,
@@ -844,7 +956,7 @@ impl RawHeaderGrammar {
         for &tk in HEADER_BUILTIN_TOKENS {
             tokens.insert(tk);
         }
-        let scope = Rc::new(Scope {
+        let scope = Arc::new(Scope {
             tokens,
             cats: Default::default(),
             scoped: Default::default(),
@@ -859,6 +971,11 @@ impl RawHeaderGrammar {
 thread_local! {
     static RAW_HEADER_GRAMMAR: std::cell::RefCell<RawHeaderGrammar> =
         std::cell::RefCell::new(RawHeaderGrammar::new());
+}
+
+/// Whether a parsed header without errors is a module's of the module system, and its imports, as a plan has them.
+pub(crate) fn header_of(names: &mut Names, stx: &Stx) -> Result<(bool, Vec<crate::build::plan::Import>), Vec<(usize, Option<usize>, String)>> {
+    finish_raw_header(names, stx, Vec::new())
 }
 
 /// Extract `(is_module, imports)` or diagnostics from a parsed `Lean.Parser.Module.header` tree
@@ -922,7 +1039,7 @@ fn finish_raw_header(
             return Err(anon_err());
         }
         imports.push(crate::build::plan::Import {
-            module: format_plan_module_name(names, *m),
+            module: names.module_text(*m),
             import_all: has_all,
             is_exported: !is_module || has_pub,
             is_meta: has_meta,
@@ -939,9 +1056,9 @@ pub fn parse_raw_header_with_parsers(
     ps: &Parsers,
     rt: &mut dyn Interp,
 ) -> Result<(bool, Vec<crate::build::plan::Import>), Vec<(usize, Option<usize>, String)>> {
-    let src_rc: Rc<str> = source.into();
+    let src_rc: Arc<str> = source.into();
     let lines = line_starts(source);
-    let scope = Rc::new(Scope { tokens: ps.header_tokens.clone(), ..ps.builtin.clone() });
+    let scope = Arc::new(Scope { tokens: ps.header_tokens.clone(), ..ps.builtin.clone() });
     let c = Parsers::ctx(scope);
     let mut e = Engine::new(&ps.g, rt, &ps.k, &src_rc, &lines, ps.antiquot_expr);
     let mut s = St::new(source.len(), 0);
@@ -969,7 +1086,7 @@ pub fn parse_raw_header_or_builtin(
 ) -> Result<(bool, Vec<crate::build::plan::Import>), Vec<(usize, Option<usize>, String)>> {
     let (res, saw_nested_antiquot) = RAW_HEADER_GRAMMAR.with(|cell| {
         let RawHeaderGrammar { g, k, scope, header, antiquot_expr, names } = &mut *cell.borrow_mut();
-        let src_rc: Rc<str> = source.into();
+        let src_rc: Arc<str> = source.into();
         let lines = line_starts(source);
         let c = Parsers::ctx(scope.clone());
         let mut rt = NullInterp { names, saw_nested_antiquot: false };
@@ -996,6 +1113,33 @@ pub fn parse_raw_header_or_builtin(
         return builtin_res;
     }
     res
+}
+
+/// Parse a Lean file header with the standalone `Parser.parseHeader` grammar (`HEADER_BUILTIN_TOKENS`,
+/// `identWithPartialTrailingDot`) and pass the resulting `Lean.Parser.Module.header` syntax tree
+/// (including partial/erroneous headers, as stock `Parser.parseHeader` returns) to `f`.
+pub fn with_parsed_raw_header<R>(source: &str, f: impl FnOnce(&Names, &Stx) -> R) -> R {
+    RAW_HEADER_GRAMMAR.with(|cell| {
+        let RawHeaderGrammar { g, k, scope, header, antiquot_expr, names } = &mut *cell.borrow_mut();
+        let src_rc: Arc<str> = source.into();
+        let lines = line_starts(source);
+        let c = Parsers::ctx(scope.clone());
+        let mut rt = NullInterp { names, saw_nested_antiquot: false };
+        let mut e = Engine::new(g, &mut rt, k, &src_rc, &lines, *antiquot_expr);
+        let mut s = St::new(source.len(), 0);
+        e.whitespace(&c, &mut s);
+        if !s.has_error() {
+            e.run(*header, &c, &mut s);
+        }
+        let stx = if s.size() == 0 { Stx::Missing } else { s.back() };
+        f(rt.names, &stx)
+    })
+}
+
+/// Byte offset of the first header token (`HeaderSyntax.startPos`), or `0` when the file has no
+/// header tokens, computed with the standalone `Parser.parseHeader` grammar.
+pub fn raw_header_start_pos(source: &str) -> usize {
+    with_parsed_raw_header(source, |_, stx| stx.head_info().and_then(Info::pos).unwrap_or(0) as usize)
 }
 
 /// Parse a Lean file header with Lean's full `Parser.parseHeader` grammar and error reporting
@@ -1164,7 +1308,7 @@ mod raw_header_tests {
         let set = crate::build::deps::DependencySet::load(&lean_dir);
         let snap = std::env::temp_dir().join(format!("leap-header-tokens-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&snap);
-        let _lease = crate::build::driver::deps_snapshot(&set, &snap, &lean_dir);
+        let _lease = crate::build::driver::deps_snapshot(&set, &snap, &lean_dir).unwrap();
         let mut m = crate::load_with_artifacts(snap.to_str().unwrap(), &set.dir.join("artifacts"));
         let pexport = crate::parse::state::Export::load(
             set.dir.join(crate::build::deps::BUILTIN_PARSER).to_str().unwrap(),

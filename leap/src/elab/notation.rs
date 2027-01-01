@@ -75,10 +75,6 @@ impl<C: Core> Elab<C> {
     }
 
     pub fn elab_dispatch(&mut self, stx: &Syntax, expected: Option<Expr>) -> R<Expr> {
-        // Lean's `elabUsingElabFns`: the kind's added elaborators first, the builtin (the native one) after.
-        if let Some(r) = self.lean_meta_term_first(stx, expected) {
-            return r;
-        }
         let k = stx.kind();
         let kk = &self.k;
         if stx.is_ident()
@@ -513,13 +509,12 @@ impl<C: Core> Elab<C> {
         if k == kk.term_debug_assert {
             return self.elab_debug_assert(stx, expected);
         }
-        // `elabQuot`: a quotation the command's expansion did not reach (syntax Lean code elaborates), expanded
-        // (`stxQuot.expand`) and the expansion elaborated.
+        // `elabQuot`: expand syntax quotations during term elaboration (`adaptExpander stxQuot.expand`).
         {
             let names = &self.m.st_ref().names;
             if names.last_str(k) == Some("quot") || matches!(names.display(k).as_str(), "Lean.Parser.Term.dynamicQuot" | "Lean.Parser.Tactic.quotSeq") {
                 let x = self.term_quotation(&stx.to_stx())?;
-                return self.elab_term(&x, expected, true, true);
+                return self.with_macro_expansion_info(stx, &x, |me| me.elab_term(&x, expected, true, true));
             }
         }
         // Lean's builtin term elaborators of the kind (`termElabAttribute`'s builtin table), before its macros.
@@ -595,7 +590,7 @@ impl<C: Core> Elab<C> {
         let saved = *self.m.opts();
         self.m.opts_mut().set(&name, &value);
         let report_diagnostics = name == "diagnostics";
-        self.scope.options.push((name, value));
+        self.command.scope.options.push((name, value));
         let mut depth = self.m.recursion_depth();
         depth.limit = None;
         let outer_depth = self.m.replace_recursion_depth(depth);
@@ -604,7 +599,7 @@ impl<C: Core> Elab<C> {
             result = Err(error);
         }
         self.m.replace_recursion_depth(outer_depth);
-        self.scope.options.pop();
+        self.command.scope.options.pop();
         *self.m.opts_mut() = saved;
         result
     }
@@ -636,18 +631,17 @@ impl<C: Core> Elab<C> {
     /// `(e)` and `(e : T)`, a `·` function of `e` when it has `·`s for the parenthesis' hygiene info.
     fn elab_paren_or_ascription(&mut self, stx: &Syntax, expected: Option<Expr>) -> R<Expr> {
         let info = self.hygiene_info_of(&stx.arg(0));
-        let cdot = self.expand_cdot(&stx.arg(1), info)?;
-        // `expandParen` and, for a `·` function, `expandTypeAscription` are macros: their expansion is on the macro
-        // stack while it elaborates.
+        let cdot = self.expand_cdot(stx, &stx.arg(1), info)?;
+        // `expandParen` and, for a `·` function, `expandTypeAscription` are macros.
         if stx.kind() == self.k.paren {
             let e = cdot.unwrap_or_else(|| stx.arg(1));
-            return self.with_macro_stack_entry(stx, &e, |me| me.elab_term(&e, expected, true, true));
+            return self.with_macro_expansion_info(stx, &e, |me| me.elab_term(&e, expected, true, true));
         }
         let Some(e) = cdot else { return self.elab_type_ascription(stx, expected) };
-        let mut args = stx.args().to_vec();
-        args[1] = e;
-        let expansion = Syntax::node(stx.kind(), args);
-        self.with_macro_stack_entry(stx, &expansion, |me| me.elab_type_ascription(&expansion, expected))
+        let info = stx.synth_info();
+        let args = stx.args().iter().enumerate().map(|(i, a)| if i == 1 { e.clone() } else { Syntax(a.0.clone(), info) }).collect();
+        let expansion = Syntax::with_info(crate::syntax::Node::Node(stx.kind(), args), info);
+        self.with_macro_expansion_info(stx, &expansion, |me| me.elab_term(&expansion, expected, true, true))
     }
 
     /// The name of the `hygieneInfo` in `stx` (`hygienicLParen`'s or a `·`'s second argument).
@@ -681,8 +675,8 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `expandCDot?`: `fun x₁ … xₙ => e'` for the `·`s of `e` that are `info`'s, each a fresh variable under one
-    /// fresh macro scope (`x` when there is one).
-    pub(super) fn expand_cdot(&mut self, e: &Syntax, info: Option<Name>) -> R<Option<Syntax>> {
+    /// fresh macro scope (`x` when there is one), quoted at `reference`.
+    pub(super) fn expand_cdot(&mut self, reference: &Syntax, e: &Syntax, info: Option<Name>) -> R<Option<Syntax>> {
         if !self.has_cdot(e, info) {
             return Ok(None);
         }
@@ -696,8 +690,11 @@ impl<C: Core> Elab<C> {
             binders[0] = x;
         }
         let null = self.k.null;
-        let bf = Syntax::node(self.k.basic_fun, vec![Syntax::node(null, binders), Syntax::node(null, vec![]), Syntax::atom("=>"), body]);
-        Ok(Some(Syntax::node(self.k.fun_, vec![Syntax::atom("fun"), bf])))
+        let at = reference.synth_info();
+        let node = |k, args| Syntax::node(k, args).quoted_at(at);
+        let atom = |s| Syntax::atom(s).quoted_at(at);
+        let bf = node(self.k.basic_fun, vec![node(null, binders), node(null, vec![]), atom("=>"), body]);
+        Ok(Some(node(self.k.fun_, vec![atom("fun"), bf])))
     }
 
     fn cdot_var(&mut self, s: &str, scope: u64) -> Name {
@@ -710,7 +707,7 @@ impl<C: Core> Elab<C> {
             (Some(pos), Some(end)) => crate::syntax::Info::Synth { pos, end, canonical: true },
             _ => crate::syntax::Info::None,
         };
-        Syntax::with_info(crate::syntax::Node::Ident(self.cdot_var(s, scope), vec![]), info)
+        Syntax::with_info(crate::syntax::Node::Ident(self.cdot_var(s, scope), crate::syntax::IdentMeta::EMPTY), info)
     }
 
     /// `expandCDot?.go`: the `·`s replaced by fresh variables, collected in `binders`.
@@ -1299,10 +1296,11 @@ impl<C: Core> Elab<C> {
             i => i,
         };
         let id = Syntax(id.0, info);
-        let new_stx = Syntax::node(self.k.app, vec![id, Syntax::node(self.k.null, args)]);
+        // The quotation's nodes have the place of the reference.
+        let node = |kind, args| Syntax(Syntax::node(kind, args).0, stx.synth_info());
+        let new_stx = node(self.k.app, vec![id, node(self.k.null, args)]);
         self.with_macro_expansion_info(stx, &new_stx, |me| me.elab_term(&new_stx, expected, true, true))
     }
-
 
     // The `binop%` family.
 
@@ -1534,14 +1532,14 @@ impl<C: Core> Elab<C> {
         false
     }
 
-    fn has_homogeneous_instance(&mut self, f: Expr, max: Expr) -> bool {
-        let Some(fname) = self.m.st().const_name(f) else { return false };
+    fn has_homogeneous_instance(&mut self, f: Expr, max: Expr) -> R<bool> {
+        let Some(fname) = self.m.st().const_name(f) else { return Ok(false) };
         let class = self.m.st().names.prefix(fname);
         let saved = self.m.save();
         let result = self.mk_app_m_of(class, &[max, max, max])
             .and_then(|ty| self.m.synth_instance(ty));
         self.m.restore(saved);
-        matches!(result, Ok(Some(_)))
+        Ok(crate::meta::none_on_error(result)?.is_some())
     }
 
     fn apply_coe(&mut self, t: Tree, max: Expr, is_pred: bool) -> R<Tree> {
@@ -1558,7 +1556,7 @@ impl<C: Core> Elab<C> {
                 Ok(Tree::BinOp(reference, OpKind::RightAct, g, Box::new(l), r))
             }
             Tree::BinOp(reference, kind, g, l, r) => {
-                if is_pred || self.has_homogeneous_instance(g, max) {
+                if is_pred || self.has_homogeneous_instance(g, max)? {
                     let l = self.apply_coe_go(*l, max, Some(g), true, false)?;
                     let r = self.apply_coe_go(*r, max, Some(g), false, false)?;
                     Ok(Tree::BinOp(reference, kind, g, Box::new(l), Box::new(r)))
@@ -1590,16 +1588,16 @@ impl<C: Core> Elab<C> {
                 {
                     return Ok(Tree::Term(reference, trees, e));
                 }
-                if self.m.is_def_eq(max, ty).unwrap_or(false) {
-                    return Ok(Tree::Term(reference, trees, e));
+                match self.m.is_def_eq(max, ty) {
+                    Ok(true) => return Ok(Tree::Term(reference, trees, e)),
+                    Ok(false) => {}
+                    Err(ex) if ex.is_runtime() => return Err(ex),
+                    Err(_) => {}
                 }
-                let value = self.with_ref(&reference, |me| me.mk_coe_pub(max, e))?;
+                let value = self.with_ref(&reference, |me| me.mk_coe(max, e, None, ""))?;
                 Ok(Tree::Term(reference, trees, value))
             }
         }
-    }
-    pub fn mk_coe_pub(&mut self, expected: Expr, e: Expr) -> R<Expr> {
-        self.ensure_has_type(Some(expected), e)
     }
 
     fn op_to_expr(&mut self, t: Tree, expected: Option<Expr>) -> R<Expr> {

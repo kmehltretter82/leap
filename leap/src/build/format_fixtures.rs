@@ -2,7 +2,8 @@
 //! encoding, so that a change to the bytes any of them writes is a change to the format. The kernel section's are the
 //! kernel worker's (`kernel::worker`'s tests).
 #![forbid(unsafe_code)]
-use crate::artifact::{DirectImport, Header, Import, Origin, Section, assert_format, path, store};
+use crate::artifact::{DirectImport, Header, Import, Origin, Section, assert_format, path};
+        use crate::kernel::recorded::store_for_test as store;
 use crate::env::{Block, Const, Env, Hints, Kind, RecRule, Store};
 use crate::expr::{BI, E, KVal};
 use crate::name::Name;
@@ -18,15 +19,22 @@ fn container() {
     let ir_region = vec![7u8; 4096 + 1];
     let states_region = vec![5u8; 16];
     let cold_region = vec![3u8; 4096 + 2];
-    let sections: [(Section, &[u8]); 8] = [
+    let ilean_section = b"ilean";
+    let sections: [(Section, &[u8]); 10] = [
         (Section::Constants, b"c"), (Section::Records, b""), (Section::Entries, &region),
         (Section::Module, b"{}"), (Section::Kernel, b"kernel"),
-        (Section::Ir, &ir_region), (Section::States, &states_region), (Section::ColdEntries, &cold_region),
+        (Section::Ir, &ir_region), (Section::States, &states_region), (Section::ColdEntries, &cold_region), (Section::Rows, b"rows"),
+        (Section::Ilean, &ilean_section[..]),
     ];
     let hash = store(&dir, &header, &manifest, &sections).unwrap();
     let bytes = std::fs::read(path(&dir, &hash)).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert_format("container", &bytes);
+}
+
+#[test]
+fn rows() {
+    assert_format("rows", &crate::kernel::recorded::rows_fixture());
 }
 
 #[test]
@@ -43,7 +51,25 @@ fn entries() {
     fields.set_scalar_field::<u32>(3, 8, 77);
     let thunk = lean_rt::prims::sys::pure_thunk(Obj::string("forced"));
     let cell = Obj::new_cell(Obj::scalar(4));
-    let root = Obj::array([fields, bytes, thunk, cell, Obj::scalar(7), name, Obj::string("")].into_iter());
+    let mk_ext = |ext: &str, v: usize| {
+        Obj::ctor(0, [Obj::<lean_rt::views::Name>::of_str(ext).erase(), Obj::array([Obj::scalar(v)].into_iter())], 0)
+    };
+    let ext_entries = Obj::array([
+        mk_ext("Lean.Meta.simpExtension", 1),
+        mk_ext(crate::elab::lean_meta::SPEC_CACHE_EXT, 2),
+        mk_ext("Lean.Compiler.LCNF.monoExt", 3),
+        mk_ext("_private.Lean.Compiler.LCNF.ToImpureType.0.Lean.Compiler.LCNF.ctorLayoutExt", 4),
+        mk_ext("Lean.Compiler.inlineAttrs", 5),
+        mk_ext("Lean.declRangeExt", 6),
+        mk_ext("Lean.docStringExt", 7),
+        mk_ext("_private.Lean.DocString.Extension.0.Lean.moduleDocExt", 8),
+        mk_ext("Lean.versoDocStringExt", 9),
+        mk_ext("Lean.Meta.completionBlackListExt", 10),
+        mk_ext("Lean.IR.declMapExt", 11),
+    ].into_iter());
+    let (hot, cold, _, decl_map) = crate::elab::lean_meta::split_entries(ext_entries.borrow(), true);
+    let split = Obj::ctor(0, [hot, cold.unwrap_or_else(|| Obj::scalar(0)), decl_map.unwrap_or_else(|| Obj::scalar(0))], 0);
+    let root = Obj::array([fields, bytes, thunk, cell, Obj::scalar(7), name, Obj::string(""), split].into_iter());
     let compacted = lean_rt::region::compact(root.borrow(), 0x5a5a_0000_0000, &mut |_| unreachable!("no externals")).unwrap();
     assert_format("entries", &compacted.bytes);
 }

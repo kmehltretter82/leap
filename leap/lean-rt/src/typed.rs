@@ -53,6 +53,42 @@ impl Sig {
         }
         Err(format!("the primitive takes {:?} and gives {:?}, the declaration passes {ir:?} and returns {:?}", self.params, self.result, d.ret))
     }
+
+    /// Check `self` directly against a [`DeclHead::pack`] signature slice without unpacking `DeclHead`
+    /// or validating `IrFnBody`.
+    pub(crate) fn check_packed(&self, sig: &[u8]) -> Result<(), String> {
+        let ret = crate::ir::ty_of_code(sig[1]);
+        let n = u16::from_le_bytes([sig[2], sig[3]]) as usize;
+        let result = match self.result {
+            Pass::Scalar(t) => t == irrelevant_as_erased(ret),
+            Pass::Borrowed | Pass::Owned => ret.is_obj(),
+        };
+        let params_match = n == self.params.len() && (0..n).all(|i| {
+            let off = 4 + i * 6;
+            let ty = crate::ir::ty_of_code(sig[off + 4]);
+            let borrow = sig[off + 5] != 0;
+            let pass = match (ty.is_obj(), borrow) {
+                (true, true) => Pass::Borrowed,
+                (true, false) => Pass::Owned,
+                (false, _) => Pass::Scalar(irrelevant_as_erased(ty)),
+            };
+            pass == self.params[i]
+        });
+        if params_match && result {
+            return Ok(());
+        }
+        let ir: Vec<Pass> = (0..n).map(|i| {
+            let off = 4 + i * 6;
+            let ty = crate::ir::ty_of_code(sig[off + 4]);
+            let borrow = sig[off + 5] != 0;
+            match (ty.is_obj(), borrow) {
+                (true, true) => Pass::Borrowed,
+                (true, false) => Pass::Owned,
+                (false, _) => Pass::Scalar(irrelevant_as_erased(ty)),
+            }
+        }).collect();
+        Err(format!("the primitive takes {:?} and gives {:?}, the declaration passes {ir:?} and returns {ret:?}", self.params, self.result))
+    }
 }
 
 /// A primitive's raw entry and its signature.
@@ -106,7 +142,7 @@ pub trait Plain: Param {
 pub(crate) fn lent_as<'a, T>(w: u64, is: impl FnOnce(Ref<'a>) -> bool, what: &'static str) -> crate::interp::R<Ref<'a, T>> {
     // SAFETY: the word of an object the call lends for its duration, used as a `T` only once `is` checked it is one.
     let o = unsafe { <Ref<'a, T> as Param>::take(w) };
-    if is(o.erase()) { Ok(o) } else { not_a(what) }
+    if is(o.erase_any()) { Ok(o) } else { not_a(what) }
 }
 
 /// The trap of a plain primitive's argument that is not `what`.
@@ -121,7 +157,7 @@ fn not_a<T>(what: &'static str) -> crate::interp::R<T> {
 pub(crate) fn given_as<T>(w: u64, is: impl FnOnce(Ref<'_>) -> bool, what: &'static str) -> crate::interp::R<Obj<T>> {
     // SAFETY: the word of an object the call gives, used as a `T` only once `is` checked it is one.
     let o = unsafe { <Obj<T> as Param>::take(w) };
-    if is(o.borrow().erase()) { Ok(o) } else { not_a(what) }
+    if is(o.borrow().erase_any()) { Ok(o) } else { not_a(what) }
 }
 
 impl<'a> Plain for Ref<'a> {
@@ -238,7 +274,7 @@ impl<T> Give for Obj<T> {
     const PASS: Pass = Pass::Owned;
     #[inline(always)]
     fn give(self) -> u64 {
-        self.into_raw() as u64
+        self.into_raw_any() as u64
     }
 }
 
@@ -309,17 +345,17 @@ pub trait Arg: Param {
     fn word(self) -> u64;
 }
 
-impl<T> Arg for Ref<'_, T> {
+impl<T: Erasable> Arg for Ref<'_, T> {
     #[inline(always)]
     fn word(self) -> u64 {
         self.addr() as u64
     }
 }
 
-impl<T> Arg for Obj<T> {
+impl<T: Erasable> Arg for Obj<T> {
     #[inline(always)]
     fn word(self) -> u64 {
-        self.into_raw() as u64
+        self.into_raw_any() as u64
     }
 }
 
@@ -554,16 +590,56 @@ fn result<T: Param>(w: u64) -> T {
     unsafe { T::take(w) }
 }
 
+/// A checked 2-object-argument function returning an object, with each parameter's borrow convention cached.
+#[derive(Clone, Copy)]
+pub struct Obj2Fn {
+    f: u32,
+    borrow0: bool,
+    borrow1: bool,
+}
+
 impl<H: Host> crate::interp::Rt<H> {
+    /// Function `f` if its declaration takes two object parameters and returns an object.
+    pub fn obj2_fn(&self, f: u32) -> Option<Obj2Fn> {
+        let idx = f as usize;
+        if idx >= self.fns.len() {
+            return None;
+        }
+        let (borrow0, borrow1) = self.fns[idx].head.as_ref()?.obj2_signature()?;
+        Some(Obj2Fn { f, borrow0, borrow1 })
+    }
+
+    /// Call a validated [`Obj2Fn`] without heap allocation, respecting each parameter's borrow convention.
+    #[inline(always)]
+    pub fn call_obj2(&mut self, f: Obj2Fn, a0: Obj, a1: Obj) -> crate::interp::R<Obj> {
+        match (f.borrow0, f.borrow1) {
+            (false, false) => self.call_fn(Fun::<(Obj, Obj), Obj>(f.f, std::marker::PhantomData), (a0, a1)),
+            (false, true) => self.call_fn(Fun::<(Obj, Ref<'_>), Obj>(f.f, std::marker::PhantomData), (a0, a1.borrow())),
+            (true, false) => self.call_fn(Fun::<(Ref<'_>, Obj), Obj>(f.f, std::marker::PhantomData), (a0.borrow(), a1)),
+            (true, true) => self.call_fn(Fun::<(Ref<'_>, Ref<'_>), Obj>(f.f, std::marker::PhantomData), (a0.borrow(), a1.borrow())),
+        }
+    }
+
+    /// Call a validated [`Obj2Fn`] with a borrowed second argument, cloning it only when `f` takes it owned.
+    #[inline(always)]
+    pub fn call_obj2_ref(&mut self, f: Obj2Fn, a0: Obj, a1: Ref<'_>) -> crate::interp::R<Obj> {
+        match (f.borrow0, f.borrow1) {
+            (false, false) => self.call_fn(Fun::<(Obj, Obj), Obj>(f.f, std::marker::PhantomData), (a0, a1.to_owned())),
+            (false, true) => self.call_fn(Fun::<(Obj, Ref<'_>), Obj>(f.f, std::marker::PhantomData), (a0, a1)),
+            (true, false) => self.call_fn(Fun::<(Ref<'_>, Obj), Obj>(f.f, std::marker::PhantomData), (a0.borrow(), a1.to_owned())),
+            (true, true) => self.call_fn(Fun::<(Ref<'_>, Ref<'_>), Obj>(f.f, std::marker::PhantomData), (a0.borrow(), a1)),
+        }
+    }
+
     /// Function `f`, which takes `A` and gives `T`: its declaration passes each parameter as `A` does (borrowed for a
     /// [`Ref`], owned for an [`Obj`], else a scalar) and returns an object exactly when `T` is one.
     pub fn typed_fn<A: Args, T: Param>(&self, f: u32) -> Fun<A, T> {
-        let head = self.fns[f as usize].head.as_ref().unwrap_or_else(|| panic!("{} has no declaration", self.name_of(f)));
         let sig = Sig { params: A::PASSES, result: T::PASS };
-        if let Err(e) = sig.check(head) {
-            panic!("the host calls {}: {e}", self.name_of(f));
+        match self.fns.check_sig(f as usize, &sig) {
+            Some(Ok(())) => Fun(f, std::marker::PhantomData),
+            Some(Err(e)) => panic!("the host calls {}: {e}", self.name_of(f)),
+            None => panic!("{} has no declaration", self.name_of(f)),
         }
-        Fun(f, std::marker::PhantomData)
     }
 
     /// Call function `i` of [`crate::calls::CALLS`] with `args`, which its stub types as the declaration passes them.
@@ -606,11 +682,11 @@ impl<H: Host> crate::interp::Rt<H> {
     /// function or its declaration passes the parameters or result otherwise.
     pub fn ir_fn<S: Signature>(&self) -> crate::interp::R<IrFn<S>> {
         let Some(f) = self.find_str(S::NAME) else { return crate::interp::trap(format!("no function {}", S::NAME)) };
-        let Some(head) = self.fns[f as usize].head.as_ref() else { return crate::interp::trap(format!("{} has no declaration", S::NAME)) };
-        if let Err(e) = S::SIG.check(head) {
-            return crate::interp::trap(format!("{}: {e}", S::NAME));
+        match self.fns.check_sig(f as usize, S::SIG) {
+            Some(Ok(())) => Ok(IrFn(f, std::marker::PhantomData)),
+            Some(Err(e)) => crate::interp::trap(format!("{}: {e}", S::NAME)),
+            None => crate::interp::trap(format!("{} has no declaration", S::NAME)),
         }
-        Ok(IrFn(f, std::marker::PhantomData))
     }
 
     /// The IR of `f` (never the host's replacement of it) on `args` as its signature takes them, lending its [`Ref`]s
@@ -627,6 +703,9 @@ impl<H: Host> crate::interp::Rt<H> {
     /// Function `f` on `values` as its last parameters, the leading ones (erased type parameters) a boxed zero:
     /// [`Rt::call_values`] of them.
     pub fn call_objs(&mut self, f: u32, values: Vec<Obj>) -> crate::interp::R<Obj> {
+        if self.fns[f as usize].head.is_none() {
+            H::resolve(self, f)?;
+        }
         let Some(head) = self.fns[f as usize].head.as_ref() else {
             return crate::interp::trap(format!("{} has no declaration", self.name_of(f)));
         };
@@ -682,6 +761,9 @@ impl<H: Host> crate::interp::Rt<H> {
     }
 
     fn values_call_scalar(&mut self, f: u32, values: Vec<Value>, ir: bool) -> crate::interp::R<u64> {
+        if self.fns[f as usize].head.is_none() {
+            H::resolve(self, f)?;
+        }
         let Some(head) = self.fns[f as usize].head.as_ref() else {
             return crate::interp::trap(format!("{} has no declaration", self.name_of(f)));
         };
@@ -716,6 +798,9 @@ impl<H: Host> crate::interp::Rt<H> {
 
     fn values_call_iter(&mut self, f: u32, values: impl ExactSizeIterator<Item = Value>, ir: bool) -> crate::interp::R<Obj> {
         let values: smallvec::SmallVec<[Value; 8]> = values.collect();
+        if self.fns[f as usize].head.is_none() {
+            H::resolve(self, f)?;
+        }
         let Some(head) = self.fns[f as usize].head.as_ref() else {
             return crate::interp::trap(format!("{} has no declaration", self.name_of(f)));
         };
@@ -899,5 +984,32 @@ mod tests {
         assert_eq!(SEEN.with(Cell::get), 0);
         (est_result::<ReturnHost>().imp)(&mut rt, &[]).unwrap();
         assert_eq!(SEEN.with(Cell::get), 1);
+    }
+
+    #[test]
+    fn check_packed_matches_check() {
+        use super::{Pass, Sig};
+        use crate::ir::{DeclHead, Param, Ty};
+        let n = crate::name::cached_name_str(crate::name::anonymous(), "test");
+        let heads = [
+            DeclHead::new(n, vec![Param { x: 0, ty: Ty::Object, borrow: true }, Param { x: 1, ty: Ty::Object, borrow: false }, Param { x: 2, ty: Ty::Void, borrow: false }], Ty::Object, None),
+            DeclHead::new(n, vec![Param { x: 0, ty: Ty::U64, borrow: false }], Ty::Void, None),
+            DeclHead::new(n, vec![], Ty::U8, Some(vec!["c_sym".into()])),
+        ];
+        let sigs = [
+            Sig { params: &[Pass::Borrowed, Pass::Owned, Pass::Scalar(Ty::Erased)], result: Pass::Owned },
+            Sig { params: &[Pass::Owned, Pass::Owned, Pass::Scalar(Ty::Erased)], result: Pass::Owned },
+            Sig { params: &[Pass::Scalar(Ty::U64)], result: Pass::Scalar(Ty::Erased) },
+            Sig { params: &[Pass::Scalar(Ty::U32)], result: Pass::Scalar(Ty::Erased) },
+            Sig { params: &[], result: Pass::Scalar(Ty::U8) },
+            Sig { params: &[], result: Pass::Owned },
+        ];
+        for h in &heads {
+            let mut packed = Vec::new();
+            h.pack(&mut packed);
+            for s in &sigs {
+                assert_eq!(s.check_packed(&packed), s.check(h));
+            }
+        }
     }
 }

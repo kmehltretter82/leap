@@ -149,6 +149,8 @@ theorem core_body_step (W : World)
   projection_type_loop0 := projection_type_loop0_step hc
   projection_type_loop0_0 := projection_type_loop0_loop0_step hc
   infer_c := infer_c_step hc
+  infer_wide := infer_wide_step hc
+  infer_wide_c := infer_wide_c_step hc
   infer_c1 := infer_c1_step hc
   infer_c2 := infer_c2_step hc
   infer_compound_loop0 := infer_compound_loop0_step hc
@@ -179,7 +181,6 @@ theorem core_body_step (W : World)
   conv_pis_loop := conv_pis_loop_step hc
   conv_pis_c := conv_pis_closure_step hc
   conv_pis := conv_pis_step hc
-  body_type := body_type_step hc
   conv_lambdas_loop := conv_lambdas_loop_step hc
   conv_lambdas_c := conv_lambdas_closure_step hc
   conv_lambdas := conv_lambdas_step hc
@@ -576,6 +577,10 @@ theorem engine_checked_type_sound (W : World) :
 theorem engine_apply_sound (W : World) :
     ApplySpec W nbe.Engine.apply :=
   Proof.Core.apply.eq_functions ▸ (core_fixpoint_contract W).apply
+
+theorem engine_apply_spine_sound (W : World) :
+    ApplySpineSpec W nbe.Engine.apply_spine :=
+  Proof.Core.apply_spine.eq_functions ▸ (core_fixpoint_contract W).apply_spine
 
 theorem engine_project_sound (W : World) :
     ProjectSpec W nbe.Engine.project :=

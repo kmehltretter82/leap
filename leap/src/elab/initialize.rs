@@ -25,14 +25,14 @@ impl<C: Core> Elab<C> {
         let unsafe_ = mods.arg(5);
         let init_fn = self.hygienic("initFn")?;
         let reference = c.synth_info();
-        let fn_id = Syntax::with_info(Node::Ident(init_fn, Vec::new()), reference);
+        let fn_id = Syntax::with_info(Node::Ident(init_fn, crate::syntax::IdentMeta::EMPTY), reference);
         let user_attrs: Vec<Syntax> = attr_instances(&mods.arg(1));
         if head.nargs() > 0 {
             // `id : T ←`: ident, typeSpec, `←`.
             let id = head.arg(0);
             let ty = head.arg(1).arg(1);
             let id_name = id.ident_name().unwrap_or(Name::ANON);
-            let full = self.m.st().names.append(self.scope.ns, id_name);
+            let full = self.m.st().names.append(self.command.scope.ns, id_name);
             let full = if self.decl_private(&mods) { self.mk_private_name(full) } else { full };
             let block = self.do_block(&seq);
             let body = self.syn("Lean.Parser.Term.withDeclName", vec![Syntax::atom("with_decl_name%"), Syntax::node(Name::ANON, vec![]), Syntax::ident(full), block]);
@@ -84,9 +84,9 @@ impl<C: Core> Elab<C> {
     /// auxiliary declarations named after it; `with_decl_name% ?id e` takes `id` in the current namespace.
     pub(super) fn elab_with_decl_name(&mut self, stx: &Syntax, expected: Option<crate::expr::Expr>) -> R<crate::expr::Expr> {
         let id = stx.arg(2).ident_name().unwrap_or(Name::ANON);
-        let id = if stx.arg(1).nargs() == 0 { id } else { self.m.st().names.append(self.scope.ns, id) };
+        let id = if stx.arg(1).nargs() == 0 { id } else { self.m.st().names.append(self.command.scope.ns, id) };
         let saved = std::mem::replace(&mut self.decl_name, id);
-        let r = self.with_aux_name_base(id, |e| e.elab(&stx.arg(3), expected));
+        let r = self.with_save_parent_decl_info_context(id, |e| e.with_aux_name_base(id, |e| e.elab(&stx.arg(3), expected)));
         self.decl_name = saved;
         r
     }
@@ -108,7 +108,7 @@ impl<C: Core> Elab<C> {
             }
             None => (1, 0),
         };
-        let module = self.m.st_ref().names.display(self.module).to_string();
+        let module = self.m.st_ref().names.module_text(self.module);
         let arg = stx.arg(1);
         let (line, col) = (self.ds_num(line as u64), self.ds_num(col as u64));
         let m = self.ds_str(&module);
@@ -190,7 +190,6 @@ impl<C: Core> Elab<C> {
         // declaration's terms and metavariables are not carried into the commands after it, whose runs of Lean code
         // would otherwise take them in.
         self.reset();
-        self.top_level_commands += 1;
         self.end_of_input = false;
         self.m.begin_heartbeats();
         self.begin_command_records();
@@ -211,10 +210,17 @@ impl<C: Core> Elab<C> {
     }
 
     /// The end of a top-level command (`elabCommandTopLevel`): clear per-command synchronous kernel refusals.
-    /// Command-level `auxDeclNGen` forks from async linters are recorded by `lean_meta_frontend_linters_with_trees`
+    /// Command-level `auxDeclNGen` forks from async linters are recorded by `lint_frontend`
     /// running under `with_command_aux_names`, matching stock `elabCommandTopLevel` (including skipping `#guard_msgs`).
     pub fn leave_top_level_command(&mut self) {
         self.clear_sync_kernel_refusals();
+        self.clear_command_tasks();
+    }
+
+    /// Discard unfinished command tasks on exit, editor rollback or a change of file.
+    pub(super) fn clear_command_tasks(&mut self) {
+        self.unlinted_realizations.clear();
+        self.realizations_off.clear();
         self.decl_kernel.clear();
         self.decl_kernel_seq = 0;
         self.sorry_marker_decls.clear();
@@ -238,7 +244,7 @@ impl<C: Core> Elab<C> {
     fn quoted_const(&mut self, n: &str) -> Syntax {
         let c = self.m.n(n);
         let scoped = self.add_scope(c, self.command_scope);
-        Syntax::of_node(Node::Ident(scoped, vec![Pre::Decl(c, Vec::new())]))
+        Syntax::of_node(Node::Ident(scoped, crate::syntax::IdentMeta::from_pre(vec![Pre::Decl(c, Vec::new())])))
     }
 
     fn io(&mut self, ty: Syntax) -> Syntax {

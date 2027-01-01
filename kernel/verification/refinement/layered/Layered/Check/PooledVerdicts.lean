@@ -76,7 +76,7 @@ theorem pooled_verdicts_ok {inp : parse.Input} {known ctx out}
   classical
   unfold parse.Input.pooled_verdicts at hp
   obtain ⟨empty, he, hp⟩ := bind_eq_ok hp
-  simp only [verdict_known_eq, bind_ok] at hp
+  simp only [lift, alloc.sync.Arc.deref, verdict_known_eq, bind_ok] at hp
   obtain ⟨acc, ha, hp⟩ := bind_eq_ok hp
   apply pool_store_loop heads pool _ _ _ hp
   split at ha

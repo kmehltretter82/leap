@@ -12,7 +12,7 @@ Where the Lean text here and the Lean files differ, the Lean files stand.
 
 ### 1.1 What the reader is given
 
-**The calls.** `Call` and `CallReturn` in `Statement/KernelAPI.lean` specify the session calls and their results. They cover input creation, the four builders for names, universe levels and term nodes, declaration, flush, checkpoint, commit and rollback, the three queries, inspections, the two naming calls and the two memory calls.
+**The calls.** `Call` and `CallReturn` in `Statement/KernelAPI.lean` specify the session calls and their results. They cover input creation, the five builders for names, universe levels and term nodes, declaration, flush, checkpoint, commit and rollback, the three queries, inspections, the two naming calls and the two memory calls.
 
 **A transcript** lists the calls that returned normally, in return order, with their results.
 
@@ -77,7 +77,7 @@ structure ValidHandleInterp (tr : Transcript) (ms : Nat → InputId → HandleIn
     ((ms i iid).readDecl raw).isSome
 ```
 
-`BuilderAgrees m ev m'` is, for `mkStrName prefix s` returning `n`: `∃ p, m.name prefix = some p ∧ m'.name n = some (.str p s)` (never satisfied vacuously by `none = none`); likewise a numeric component; for `level u` returning `l`: each child handle reads in `m` and `m'.level l = some …` is the resulting level tree; for `node x` returning `e`: each child handle reads in `m` and `m'.term e = some …` is the resulting term tree.
+`BuilderAgrees m ev m'` is, for `mkStrName prefix s` returning `n`: `∃ p, m.name prefix = some p ∧ m'.name n = some (.str p s)` (never satisfied vacuously by `none = none`); likewise a numeric component; for `level u` returning `l`: each child handle reads in `m` and `m'.level l = some …` is the resulting level tree; for either `node x` or `appendNode x` returning `e`: each child handle reads in `m` and `m'.term e = some …` is the resulting term tree. A transcript may contain both builders. Neither promises a fresh handle or reuse of a previous one.
 
 `InspectionAgrees` is the same existential equations read from the return of `nameKey`, `getLevel` and `getNode`. `≤` is extension of the three maps.
 
@@ -125,7 +125,7 @@ theorem kernel_sound (b : BuildIdentity) (host : StdLibAndImagePremises b) :
           EnvExtends e₀.env e₀.roles e₁.env e₁.roles)
 ```
 
-**Host base (`StdLibAndImagePremises b`).** Pins `b.kernel = extractedImage` (`kernelImage`) and extends `StdLibraryLaws`, the Rust library externals and 64-bit target facts of [stateful-layer-premises.md](stateful-layer-premises.md) §0 (`Statement/BuildPremises.lean`). `StdLibraryLaws` names no build. Pure soundness (`pure_kernel_sound` in `Layered/Stateful/PureSim.lean`) is proved under it alone. The release check of §1.1 is separate from the hypotheses and conclusion of `kernel_sound`.
+**Host base (`StdLibAndImagePremises b`).** Pins `b.kernel = extractedImage` (`kernelImage`) and extends `StdLibraryLaws`, the Rust library and 64-bit target laws in `Statement/BuildPremises.lean`. The extracted image also links [models of standard library operations](stateful-layer-premises.md#linked-standard-library-models), including `LinkedList` and its owning iterator, `Result::is_err_and`, `array::from_fn` and `u64::checked_shl`. `StdLibraryLaws` names no build. Pure soundness (`pure_kernel_sound` in `Layered/Stateful/PureSim.lean`) is proved under it alone. The release check of §1.1 is separate from the hypotheses and conclusion of `kernel_sound`.
 
 **0. Non-vacuity (`AdmitsAcceptingAndRejectingRuns (Runs b)`).** There exists a run `Runs b tr₁` that builds `D : Type := Prop`, declares it `Ok`, and flushes `Ok`, and a run `Runs b tr₂` that builds `D : Prop := Prop`, declares it `Ok`, and gets `Err` from `flush`. Both witnesses use the reference host. They establish that the run predicate is inhabited and the kernel can accept a declaration. They impose no progress requirement on every host.
 
@@ -158,7 +158,7 @@ This is the form a theorem's user reads: a declaration whose dependencies use on
 
 ### 1.5 What the theorem assumes
 
-Nothing about the kernel's behaviour and nothing about how leap calls it. It rests on the base named in [stateful-layer-premises.md](stateful-layer-premises.md), section 0: the toolchain and the extraction, the laws of the Rust library code the kernel calls, the thread and atomic primitives, and the metatheory's axioms.
+Nothing about the kernel's behaviour and nothing about how leap calls it. The [trusted base](stateful-layer-premises.md) covers the toolchain and extraction, the laws and linked models of Rust library code, the thread and atomic primitives, and the metatheory's axioms.
 
 Two conditions do appear, and both are about what is asked, not about the kernel. Every query answer is claimed for a well-formed local context (the first `n` binders of the input), and a `whnfUnder` or `defEqUnder` answer for input that is well typed under it, because the kernel, like Lean's, does not check a query's local context (`kernel/src/parse/query.rs`).
 
@@ -452,7 +452,7 @@ namespace Leap.Statement
 /-- The input targeted by a call (`none` for `newInput`, whose created `InputId` is its return). -/
 def Call.targetInput : Call → Option InputId
   | .newInput _ => none
-  | .mkStrName iid _ _ | .mkNumName iid _ _ | .level iid _ | .node iid _
+  | .mkStrName iid _ _ | .mkNumName iid _ _ | .level iid _ | .node iid _ | .appendNode iid _
   | .declare iid _ | .flush iid
   | .checkpoint iid | .commitCheckpoint iid _ | .rollbackCheckpoint iid _
   | .whnfUnder iid _ _ _ | .inferUnder iid _ _ _ | .defEqUnder iid _ _ _ _

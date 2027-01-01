@@ -466,6 +466,7 @@ derive_verdicts_frame Kernel.nbe.Engine.charge_probe
 derive_verdicts_frame Kernel.nbe.Engine.fail_depth_limit
 derive_verdicts_frame Kernel.nbe.Engine.level_eq
 derive_verdicts_frame Kernel.nbe.Engine.fail_str
+derive_verdicts_frame Kernel.nbe.Engine.frame_start
 derive_verdicts_frame Kernel.nbe.Engine.push
 derive_verdicts_frame Kernel.nbe.Engine.nat
 derive_verdicts_frame Kernel.nbe.Engine.neutral_apply_head_inner
@@ -503,6 +504,17 @@ derive_verdicts_frame Kernel.nbe.Engine.sparse_key_loop1
 derive_verdicts_frame Kernel.nbe.Engine.prune_sparse_loop0_loop0
 derive_verdicts_frame Kernel.nbe.Engine.prune_sparse_loop0_loop1
 derive_verdicts_frame Kernel.nbe.Engine.sparse_frame
+derive_verdicts_frame Kernel.nbe.Engine.project_wide
+derive_verdicts_frame Kernel.nbe.Engine.wide_step
+derive_verdicts_frame Kernel.nbe.Engine.scan_step
+derive_verdicts_frame Kernel.nbe.Engine.scan_word_loop
+derive_verdicts_frame Kernel.nbe.Engine.scan_word
+derive_verdicts_frame Kernel.nbe.Engine.read_word
+derive_verdicts_frame Kernel.nbe.Engine.wide_suffix_loop0_loop0
+derive_verdicts_frame Kernel.nbe.Engine.wide_suffix_loop0
+derive_verdicts_frame Kernel.nbe.Engine.wide_suffix
+derive_verdicts_frame Kernel.nbe.Engine.wide_key_loop
+derive_verdicts_frame Kernel.nbe.Engine.wide_key
 derive_verdicts_frame Kernel.nbe.Engine.prune_sparse_loop0
 derive_verdicts_frame Kernel.nbe.Engine.prune_sparse
 derive_verdicts_frame Kernel.nbe.Engine.sparse_key
@@ -555,6 +567,11 @@ derive_verdicts_frame Kernel.nbe.Engine.value_type_expected
 derive_verdicts_frame Kernel.nbe.Engine.subst_root
 derive_verdicts_frame Kernel.nbe.Engine.string_parts
 derive_verdicts_frame Kernel.nbe.Engine.absent_arguments
+derive_verdicts_frame Kernel.nbe.Engine.absent_pair_loop
+derive_verdicts_frame Kernel.nbe.Engine.absent_pair
+derive_verdicts_frame Kernel.nbe.Engine.congruent_chain_loop0_loop0
+derive_verdicts_frame Kernel.nbe.Engine.congruent_chain_loop0
+derive_verdicts_frame Kernel.nbe.Engine.congruent_chain
 derive_verdicts_frame Kernel.nbe.Engine.infer_compound_loop1_loop1_loop0
 derive_verdicts_frame Kernel.nbe.Engine.infer_compound_loop1_loop1_loop1
 derive_verdicts_frame Kernel.nbe.Engine.pi_uses_binder
@@ -570,9 +587,9 @@ derive_verdicts_frame Kernel.nbe.region.Engine.exit_conv_region_loop
 derive_verdicts_frame Kernel.nbe.region.Engine.exit_conv_region
 derive_verdicts_frame Kernel.nbe.region.Engine.stamp_region_whnf_on_exit
 derive_verdicts_frame Kernel.nbe.region.Engine.set_domain
+derive_verdicts_frame Kernel.nbe.region.Engine.reinstall_plan_loop0_loop1
 derive_verdicts_frame Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0
 derive_verdicts_frame Kernel.nbe.region.Engine.reinstall_plan_loop0
-derive_verdicts_frame Kernel.nbe.region.Engine.reinstall_plan_loop1
 derive_verdicts_frame Kernel.nbe.region.Engine.reinstall_plan
 derive_verdicts_frame Kernel.nbe.region.Engine.transfer_region_loop2
 derive_verdicts_frame Kernel.nbe.region.Engine.transfer_region_loop3
@@ -698,6 +715,7 @@ derive_evaluator_verdict_frame Kernel.nbe.Engine.conv
 derive_evaluator_verdict_frame Kernel.nbe.Engine.conv_types
 derive_evaluator_verdict_frame Kernel.nbe.Engine.sort_level
 derive_evaluator_verdict_frame Kernel.nbe.Engine.apply
+derive_evaluator_verdict_frame Kernel.nbe.Engine.apply_spine
 derive_evaluator_verdict_frame Kernel.nbe.Engine.instantiate
 derive_evaluator_verdict_frame Kernel.nbe.Engine.source_sort_level
 derive_evaluator_verdict_frame Kernel.nbe.Engine.ty_value

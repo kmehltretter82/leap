@@ -39,7 +39,7 @@ static NEXT_RUNTIME_ID: AtomicUsize = AtomicUsize::new(1);
 /// of this process.
 #[derive(Default)]
 struct SharedState {
-    runtimes: rustc_hash::FxHashMap<usize, u32>,
+    runtimes: rustc_hash::FxHashMap<usize, (u32, bool)>,
     in_transit: rustc_hash::FxHashMap<u32, usize>,
 }
 
@@ -76,18 +76,37 @@ pub(crate) fn notify_shared_completion() {
 pub struct HostState(pub Option<Box<dyn std::any::Any>>);
 
 /// The runtime state a fiber runs with, kept here while it is suspended: the interpreter's frames and stack, the
-/// heartbeat count, the standard streams (thread-local in stock) and the host's state.
+/// heartbeat count, the standard streams (thread-local in stock), the native context's active runtime, cell context
+/// and trap state, and the host's state.
 struct Context {
     stack: crate::interp::Stack,
     frames: Vec<u32>,
+    trapped_frames: Vec<u32>,
     beats: u64,
+    import_thunks: bool,
     streams: [Option<Obj>; 3],
+    native_rt: *mut (),
+    native_cell_context: *const usize,
+    native_trapped: u64,
+    native_trap: Option<Trap>,
     host: HostState,
 }
 
 impl Context {
     fn new(stack: crate::interp::Stack) -> Context {
-        Context { stack, frames: Vec::new(), beats: 0, streams: [None, None, None], host: HostState::default() }
+        Context {
+            stack,
+            frames: Vec::new(),
+            trapped_frames: Vec::new(),
+            beats: 0,
+            import_thunks: false,
+            streams: [None, None, None],
+            native_rt: std::ptr::null_mut(),
+            native_cell_context: &ESCAPED_CONTEXT,
+            native_trapped: 0,
+            native_trap: None,
+            host: HostState::default(),
+        }
     }
 }
 
@@ -126,7 +145,7 @@ struct Scheduler {
 /// The task manager's state.
 #[derive(Default)]
 pub struct Tasks {
-    id: usize,
+    pub(crate) id: usize,
     /// The tasks (owned) waiting on each pending task, by its address (with the source task kept alive).
     dependents: rustc_hash::FxHashMap<usize, (Obj, Vec<Obj>)>,
     /// Tasks that can start, owned by the scheduler.
@@ -145,15 +164,47 @@ pub struct Tasks {
     pub(crate) sync: sync::Waits,
 }
 
+/// Only the thread running a command can park its runtime. Nested
+/// waits and a command entered without a runtime have nothing to undo.
+pub(crate) fn while_parked<T>(id: usize, wait: impl FnOnce() -> T) -> T {
+    struct Resume(usize);
+    impl Drop for Resume {
+        fn drop(&mut self) {
+            if let Some((_, active)) = SHARED_STATE.lock().unwrap().runtimes.get_mut(&self.0) {
+                *active = true;
+            }
+        }
+    }
+
+    let parked = id != 0 && SHARED_STATE.lock().unwrap().runtimes.get_mut(&id)
+        .is_some_and(|(_, active)| std::mem::take(active));
+    let _resume = parked.then(|| {
+        notify_shared_completion();
+        Resume(id)
+    });
+    wait()
+}
+
 impl Tasks {
     pub(crate) fn new() -> Self {
         let mut tasks = Self::default();
         tasks.id = NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed);
         assert!(tasks.id <= MAX_RUNTIME_ID, "runtime identity exhausted");
-        SHARED_STATE.lock().unwrap().runtimes.insert(tasks.id, std::process::id());
+        SHARED_STATE.lock().unwrap().runtimes.insert(tasks.id, (std::process::id(), true));
         tasks
     }
     pub fn owner_id(&self) -> usize { self.id }
+    pub fn is_active(&self) -> bool {
+        SHARED_STATE.lock().unwrap().runtimes.get(&self.id).is_some_and(|(_, running)| *running)
+    }
+    /// A runtime parked outside its command jobs cannot resolve a promise.
+    /// Keep its identity registered so shared tasks still name their owner.
+    pub fn set_active(&mut self, active: bool) {
+        if let Some((_, running)) = SHARED_STATE.lock().unwrap().runtimes.get_mut(&self.id) {
+            *running = active;
+        }
+        if !active { notify_shared_completion(); }
+    }
     /// Whether the scheduler still has queued, dependent, waiting, or suspended cooperative tasks.
     pub fn has_pending(&self) -> bool {
         self.ready.iter().any(|q| !q.is_empty())
@@ -172,16 +223,10 @@ impl Tasks {
         }
         self.event_completions.clear();
         let s = &mut self.sched;
-        for (i, f) in s.fibers.iter_mut().enumerate() {
-            if i != s.current && i != 0 && f.is_some() {
-                // Its frames hold references that are never released: the fiber never runs again.
-                let f = f.take().unwrap();
-                if let Some(stack) = f.stack {
-                    stack.release();
-                    let mut interp = f.ctx.stack;
-                    interp.release();
-                    s.pool.push((stack, interp));
-                }
+        for i in 1..s.fibers.len() {
+            // Its frames hold references that are never released: the fiber never runs again.
+            if i != s.current && let Some(f) = s.fibers[i].take() && let Some(stack) = f.stack {
+                s.recycle(stack, f.ctx.stack);
             }
         }
         s.runnable.clear();
@@ -194,6 +239,16 @@ impl Tasks {
 // Fibers.
 
 impl Scheduler {
+    /// Only the stack the next spawn will pop keeps any pages, even after a burst of tasks.
+    fn recycle(&mut self, stack: fiber::Stack, mut interp: crate::interp::Stack) {
+        if let Some((idle, _)) = self.pool.last() {
+            idle.release(false);
+        }
+        stack.release(true);
+        interp.release();
+        self.pool.push((stack, interp));
+    }
+
     /// Queue fiber `f` to run, at the back or (`front`) the front, unless it is queued already.
     fn queue(&mut self, f: usize, front: bool) {
         let fb = self.fibers[f].as_mut().unwrap();
@@ -227,11 +282,24 @@ fn current<H: Host>(rt: &mut Rt<H>) -> usize {
 }
 
 /// Exchange the runtime's state with context `ctx`.
-fn swap_context<H: Host>(rt: &mut Rt<H>, ctx: &mut Context) {
+fn swap_context<H: Host>(rt: &mut Rt<H>, ctx: &mut Context, saving: bool) {
     std::mem::swap(&mut rt.stack, &mut ctx.stack);
     std::mem::swap(&mut rt.frames, &mut ctx.frames);
-    let beats = H::heartbeats(rt);
-    H::set_heartbeats(rt, ctx.beats);
+    std::mem::swap(&mut rt.trapped_frames, &mut ctx.trapped_frames);
+    std::mem::swap(&mut rt.import_thunks, &mut ctx.import_thunks);
+    // `file_name_ptr` and `file_name_observed` are intentionally shared across fibers of the module:
+    // any task observing the module's `fileName` marks it observed for the module.
+    if let Some(st) = rt.native.as_mut() {
+        ctx.native_rt = st.ctx.rt.replace(ctx.native_rt);
+        ctx.native_cell_context = st.ctx.cell_context.replace(ctx.native_cell_context);
+        ctx.native_trapped = st.ctx.trapped.replace(ctx.native_trapped);
+        std::mem::swap(&mut st.trap, &mut ctx.native_trap);
+    }
+    let beats = if saving { H::heartbeats(rt) } else { 0 };
+    // The host swaps each fiber's fractional work with its registers.
+    // Only the whole counter is thread-local. IO.setNumHeartbeats would
+    // also discard the fraction of the task that is about to resume.
+    crate::obj::set_heartbeats(ctx.beats);
     ctx.beats = beats;
     let streams = rt.io.take_streams();
     rt.io.set_streams(std::mem::replace(&mut ctx.streams, streams));
@@ -247,11 +315,11 @@ fn switch_to<H: Host>(rt: &mut Rt<H>, next: usize) {
     let mut next_ctx = std::mem::replace(&mut rt.tasks.sched.fibers[next].as_mut().unwrap().ctx, Context::new(crate::interp::Stack::none()));
     // `ctx` holds an empty state; exchanging it takes the running fiber's out of the runtime, and exchanging the next
     // fiber's puts it in.
-    swap_context(rt, &mut ctx);
+    swap_context(rt, &mut ctx, true);
     let finished = rt.tasks.sched.finished == Some(cur);
     H::switch_task(rt, &mut ctx.host, &mut next_ctx.host, finished, next_top);
     std::mem::swap(&mut ctx, &mut next_ctx);
-    swap_context(rt, &mut ctx);
+    swap_context(rt, &mut ctx, false);
     // `next_ctx` is the running fiber's state now; `ctx` is the empty one the next fiber's took the place of.
     rt.tasks.sched.fibers[cur].as_mut().unwrap().ctx = next_ctx;
     drop(ctx);
@@ -270,10 +338,7 @@ fn resumed<H: Host>(rt: &mut Rt<H>) {
         s.runnable.retain(|&x| x != i);
         if let Some(f) = s.fibers[i].take() {
             let stack = f.stack.expect("a finished fiber's own stack");
-            stack.release();
-            let mut interp = f.ctx.stack;
-            interp.release();
-            s.pool.push((stack, interp));
+            s.recycle(stack, f.ctx.stack);
         }
     }
     if let Some(p) = s.panic.take() {
@@ -310,7 +375,8 @@ fn spawn<H: Host>(rt: &mut Rt<H>, task: Obj, host: HostState, run: impl FnOnce(&
     let start: Box<dyn FnOnce(*mut c_void)> = Box::new(move |rt: *mut c_void| {
         let rt = unsafe { &mut *(rt as *mut Rt<H>) };
         if let Err(e) = run(rt) {
-            fail_task(rt, failed_task.borrow(), e);
+            let trail = rt.trap_frames();
+            fail_task(rt, failed_task.borrow(), with_trail(e, &trail));
         }
     });
     let s = &mut rt.tasks.sched;
@@ -337,6 +403,18 @@ fn complete<H: Host>(rt: &mut Rt<H>, t: Ref<'_>, v: Obj) -> R<()> {
     match t.task_try_publish_local(v) {
         TaskLocalPublish::Published => {
             if lasting { t.task_mark_result_converted(); }
+        }
+        TaskLocalPublish::Escaped(v) => {
+            let v = stored(rt, t, v)?;
+            t.task_mark_result_converted();
+            match t.task_try_publish_escaped(v) {
+                TaskLocalPublish::Published => {}
+                TaskLocalPublish::Observed(v) => {
+                    v.mark_mt();
+                    if t.task_publish(v) { notify_shared_completion(); }
+                }
+                TaskLocalPublish::Escaped(_) | TaskLocalPublish::AlreadyResolved => panic!("a task resolves once"),
+            }
         }
         TaskLocalPublish::Observed(v) => {
             let v = stored(rt, t, v)?;
@@ -479,7 +557,7 @@ fn task_may_complete_remotely(task: Ref<'_>, my_id: usize, here: u32, state: &Sh
     }
     let owner = task.task_owner();
     let has_other_thread = || {
-        state.runtimes.iter().any(|(&id, &pid)| id != my_id && pid == here)
+        state.runtimes.iter().any(|(&id, &(pid, active))| id != my_id && pid == here && active)
             || state.in_transit.get(&here).copied().unwrap_or(0) > 0
     };
     if owner == my_id {
@@ -487,7 +565,7 @@ fn task_may_complete_remotely(task: Ref<'_>, my_id: usize, here: u32, state: &Sh
     } else if owner == ESCAPED_CONTEXT {
         has_other_thread()
     } else {
-        state.runtimes.get(&owner) == Some(&here)
+        state.runtimes.get(&owner) == Some(&(here, true))
     }
 }
 
@@ -555,14 +633,18 @@ fn pure_task<H: Host>(rt: &mut Rt<H>, result: Obj) -> Obj {
     task
 }
 
-fn value<H: Host>(_rt: &Rt<H>, task: Ref<'_>) -> R<Option<Obj>> {
-    if let Some(val) = task.task_result_owned() {
-        if task.task_action_scalar() == Some(FAILED_ACTION) {
-            return Err(Trap(val.borrow().str().to_owned()));
-        }
-        return Ok(Some(val));
+/// A completed task's value, without running any work. The payload
+/// of a failed task is its trap text, never a value of the result type.
+pub fn try_result(task: Ref<'_>) -> R<Option<Ref<'_>>> {
+    let Some(value) = task.task_result() else { return Ok(None) };
+    if task.task_action_scalar() == Some(FAILED_ACTION) {
+        return Err(Trap(value.str().to_owned()));
     }
-    Ok(None)
+    Ok(Some(value))
+}
+
+fn value<H: Host>(_rt: &Rt<H>, task: Ref<'_>) -> R<Option<Obj>> {
+    Ok(try_result(task)?.map(Ref::to_owned))
 }
 
 /// Execute a ready action. For a bind whose resulting task is pending, the next action forwards its value.
@@ -613,6 +695,14 @@ fn wait_on<H: Host>(rt: &mut Rt<H>, source: Ref<'_>, task: Ref<'_>) {
     rt.tasks.seen_completion = u64::MAX;
 }
 
+fn with_trail(error: Trap, trail: &str) -> Trap {
+    if trail.is_empty() || error.is_missing_extern() {
+        error
+    } else {
+        Trap(format!("{} (in {trail})", error.0))
+    }
+}
+
 fn fail_task<H: Host>(rt: &mut Rt<H>, task: Ref<'_>, error: Trap) {
     let mut failed = vec![task.to_owned()];
     while let Some(task) = failed.pop() {
@@ -651,7 +741,8 @@ fn schedule<H: Host>(rt: &mut Rt<H>, task: Obj) -> R<()> {
         return Ok(());
     }
     if let Err(error) = advance(rt, task.borrow()) {
-        fail_task(rt, task.borrow(), Trap(error.0.clone()));
+        let trail = rt.peek_trap_frames();
+        fail_task(rt, task.borrow(), with_trail(Trap(error.0.clone()), &trail));
         return Err(error);
     }
     Ok(())
@@ -722,6 +813,13 @@ pub(crate) fn run_event_completions<H: Host>(rt: &mut Rt<H>) -> R<bool> {
         run_dependents(rt, task.borrow())?;
     }
     Ok(dispatched)
+}
+
+/// Start every queued task, each until it ends or first waits. A task keeps what the fiber it started in works for, so
+/// that none may start in a scope that can end before it does.
+pub fn start_queued<H: Host>(rt: &mut Rt<H>) -> R<()> {
+    while run_ready(rt)? {}
+    Ok(())
 }
 
 fn run_ready<H: Host>(rt: &mut Rt<H>) -> R<bool> {
@@ -937,6 +1035,8 @@ crate::prim! {
 /// `IO.Promise α`: a cell holding its pending result task.
 pub enum Promise {}
 
+impl crate::obj::Erasable for Promise {}
+
 /// A new promise. A promise owns its pending result task. Dropping the promise resolves an unfulfilled result to
 /// `none`.
 pub fn new_promise<H: Host>(rt: &mut Rt<H>) -> Obj<Promise> {
@@ -974,6 +1074,22 @@ pub fn resolve<H: Host>(rt: &mut Rt<H>, p: Ref<'_, Promise>, v: Obj) -> R<()> {
         TaskLocalPublish::Published => {
             if lasting { task.task_mark_result_converted(); }
         }
+        TaskLocalPublish::Escaped(r) => {
+            let result = stored(rt, task, r)?;
+            task.task_mark_result_converted();
+            match task.task_try_publish_escaped(result) {
+                TaskLocalPublish::Published => {}
+                TaskLocalPublish::Observed(result) => {
+                    result.mark_mt();
+                    let Some(observed) = task.task_try_publish(result) else {
+                        return Ok(());
+                    };
+                    if observed { notify_shared_completion(); }
+                }
+                TaskLocalPublish::AlreadyResolved => return Ok(()),
+                TaskLocalPublish::Escaped(_) => unreachable!(),
+            }
+        }
         TaskLocalPublish::Observed(r) => {
             let result = stored(rt, task, r)?;
             result.mark_mt();
@@ -995,15 +1111,12 @@ pub fn resolve<H: Host>(rt: &mut Rt<H>, p: Ref<'_, Promise>, v: Obj) -> R<()> {
 }
 crate::prim! {
     pub(crate) fn promise_new(rt, _t: Erased, _h: Erased, _w: Erased) -> Obj<Promise> {
-        let p = new_promise(rt);
-        rt.note_ref_created(p.borrow().addr());
-        Ok(p)
+        Ok(new_promise(rt))
     }
 }
 crate::prim! {
     /// `IO.Promise.resolve (v) (p : @&) (world)`: the first resolution wins.
     pub(crate) fn promise_resolve(rt, _t: Erased, v: Obj, p: Ref<Promise>, _w: Erased) -> Obj {
-        rt.note_promise_resolve(p.erase());
         resolve(rt, p, v)?;
         Ok(Obj::scalar(0))
     }
@@ -1084,6 +1197,49 @@ mod tests {
         fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> { unreachable!() }
     }
 
+    #[test]
+    fn import_thunk_ownership_is_local_to_the_constructing_fiber() {
+        let mut rt = Rt::new(NoHost);
+        rt.with_imported_thunks(|rt| {
+            let task = pending_task(rt, Obj::scalar(0));
+            let handle = task.clone();
+            spawn(rt, task.clone(), HostState::default(), move |rt| {
+                let inherited = rt.import_thunks;
+                complete(rt, handle.borrow(), Obj::scalar(inherited as usize))
+            });
+            assert_eq!(task_value(rt, task).unwrap().borrow().unbox(), 0);
+            assert!(rt.import_thunks);
+        });
+        assert!(!rt.import_thunks);
+    }
+
+    #[test]
+    fn only_the_outer_command_wait_reactivates_the_runtime() {
+        let mut tasks = Tasks::new();
+        let id = tasks.owner_id();
+        while_parked(id, || {
+            assert!(!tasks.is_active());
+            while_parked(id, || assert!(!tasks.is_active()));
+            assert!(!tasks.is_active());
+        });
+        assert!(tasks.is_active());
+        tasks.set_active(false);
+        while_parked(id, || assert!(!tasks.is_active()));
+        assert!(!tasks.is_active());
+    }
+
+    #[test]
+    fn an_interpreter_failure_is_never_published_as_a_successful_task() {
+        use crate::containers::transfer::{Access, Heap};
+        let mut rt = Rt::new(NoHost);
+        let task = pending_task(&mut rt, Obj::scalar(0));
+        assert!(try_result(task.borrow()).unwrap().is_none());
+        fail_task(&mut rt, task.borrow(), Trap("failed to evaluate".into()));
+        let publish = Heap::<()>::publish(&[task.borrow()], |_| Ok(Access::Inspect));
+        assert_eq!(publish.err().as_deref(), Some("failed to evaluate"));
+        assert_eq!(task_value(&mut rt, task).err().unwrap().0, "failed to evaluate");
+    }
+
     /// A lane forked from the zygote waits on a task of a runtime whose thread the fork did not copy; a runtime that
     /// ended stands in for it.
     #[test]
@@ -1146,11 +1302,11 @@ mod tests {
         assert!(task.borrow().task_has_shared_resolver());
 
         let mut state = SharedState::default();
-        state.runtimes.insert(my_id, here);
+        state.runtimes.insert(my_id, (here, true));
         assert!(!task_may_complete_remotely(task.borrow(), my_id, here, &state));
 
         // Another runtime or handoff from a parent process before fork() cannot complete in this child.
-        state.runtimes.insert(my_id + 1, here.wrapping_add(1));
+        state.runtimes.insert(my_id + 1, (here.wrapping_add(1), true));
         state.in_transit.insert(here.wrapping_add(1), 1);
         assert!(!task_may_complete_remotely(task.borrow(), my_id, here, &state));
 
@@ -1160,8 +1316,212 @@ mod tests {
 
         // Once the handoff is consumed, another live runtime in this process still keeps waiting.
         state.in_transit.remove(&here);
-        state.runtimes.insert(my_id + 2, here);
+        state.runtimes.insert(my_id + 2, (here, true));
         assert!(task_may_complete_remotely(task.borrow(), my_id, here, &state));
+        state.runtimes.insert(my_id + 2, (here, false));
+        assert!(!task_may_complete_remotely(task.borrow(), my_id, here, &state));
         drop(promise);
+    }
+
+    /// Two concurrent fibers entering and exiting native code must each keep their own `NativeCtx.rt` and
+    /// `NativeCtx.cell_context`: when the first fiber exits its outermost native frame and restores null /
+    /// `ESCAPED_CONTEXT`, the second fiber resuming inside native code still sees its own active runtime pointer and
+    /// cell context.
+    #[test]
+    fn native_ctx_rt_and_cell_context_are_saved_per_fiber() {
+        static CELL_CTX_1: usize = 101;
+        static CELL_CTX_2: usize = 202;
+        let mut rt = Rt::new(NoHost);
+        rt.native = Some(crate::native::State::new_for_test::<NoHost>());
+
+        let p1 = new_promise(&mut rt);
+        let p2 = new_promise(&mut rt);
+        let p1_wait = p1.borrow().task().to_owned();
+        let p2_wait = p2.borrow().task().to_owned();
+
+        let t1 = pending_task(&mut rt, Obj::scalar(0));
+        let t1_handle = t1.clone();
+        let t2 = pending_task(&mut rt, Obj::scalar(0));
+        let t2_handle = t2.clone();
+
+        spawn(&mut rt, t1.clone(), HostState::default(), move |rt| {
+            let me = rt as *mut Rt<NoHost> as *mut ();
+            let (outer_rt, outer_ctx) = {
+                let st = rt.native.as_ref().unwrap();
+                assert!(st.ctx.rt.get().is_null());
+                assert_eq!(st.ctx.cell_context.get(), &ESCAPED_CONTEXT as *const usize);
+                (st.ctx.rt.replace(me), st.ctx.cell_context.replace(&CELL_CTX_1))
+            };
+            // Suspend while inside an active native frame so fiber 2 enters native code.
+            let _ = task_value(rt, p1_wait)?;
+            {
+                let st = rt.native.as_ref().unwrap();
+                assert_eq!(st.ctx.rt.get(), me);
+                assert_eq!(st.ctx.cell_context.get(), &CELL_CTX_1 as *const usize);
+                st.ctx.rt.set(outer_rt);
+                st.ctx.cell_context.set(outer_ctx);
+            }
+            resolve(rt, p2.borrow(), Obj::scalar(0))?;
+            complete(rt, t1_handle.borrow(), Obj::scalar(1))
+        });
+
+        spawn(&mut rt, t2.clone(), HostState::default(), move |rt| {
+            let me = rt as *mut Rt<NoHost> as *mut ();
+            let (outer_rt, outer_ctx) = {
+                let st = rt.native.as_ref().unwrap();
+                assert!(st.ctx.rt.get().is_null());
+                assert_eq!(st.ctx.cell_context.get(), &ESCAPED_CONTEXT as *const usize);
+                (st.ctx.rt.replace(me), st.ctx.cell_context.replace(&CELL_CTX_2))
+            };
+            // Wake fiber 1 so it exits its native frame (restoring null / ESCAPED_CONTEXT), then resume here.
+            resolve(rt, p1.borrow(), Obj::scalar(0))?;
+            let _ = task_value(rt, p2_wait)?;
+            {
+                let st = rt.native.as_ref().unwrap();
+                assert_eq!(st.ctx.rt.get(), me);
+                assert_eq!(st.ctx.cell_context.get(), &CELL_CTX_2 as *const usize);
+                st.ctx.rt.set(outer_rt);
+                st.ctx.cell_context.set(outer_ctx);
+            }
+            complete(rt, t2_handle.borrow(), Obj::scalar(2))
+        });
+
+        assert_eq!(task_value(&mut rt, t1).unwrap().borrow().unbox(), 1);
+        assert_eq!(task_value(&mut rt, t2).unwrap().borrow().unbox(), 2);
+        let st = rt.native.as_ref().unwrap();
+        assert!(st.ctx.rt.get().is_null());
+        assert_eq!(st.ctx.cell_context.get(), &ESCAPED_CONTEXT as *const usize);
+    }
+
+    /// Pending native trap state (`NativeCtx.trapped` and `native::State.trap`) belongs to the fiber that raised it
+    /// and never leaks across fiber switches or outlives a finished fiber.
+    #[test]
+    fn native_trap_state_is_isolated_per_fiber() {
+        let mut rt = Rt::new(NoHost);
+        rt.native = Some(crate::native::State::new_for_test::<NoHost>());
+
+        let p1 = new_promise(&mut rt);
+        let p1_wait = p1.borrow().task().to_owned();
+        let t1 = pending_task(&mut rt, Obj::scalar(0));
+        let t1_handle = t1.clone();
+        let t2 = pending_task(&mut rt, Obj::scalar(0));
+        let t2_handle = t2.clone();
+
+        spawn(&mut rt, t1.clone(), HostState::default(), move |rt| {
+            {
+                let st = rt.native.as_mut().unwrap();
+                st.ctx.trapped.set(1);
+                st.trap = Some(Trap("fiber 1 trap".into()));
+            }
+            let _ = task_value(rt, p1_wait)?;
+            {
+                let st = rt.native.as_mut().unwrap();
+                assert_eq!(st.ctx.trapped.get(), 1);
+                assert_eq!(st.trap.as_ref().map(|t| t.0.as_str()), Some("fiber 1 trap"));
+                st.ctx.trapped.set(0);
+                st.trap = None;
+            }
+            complete(rt, t1_handle.borrow(), Obj::scalar(1))
+        });
+
+        spawn(&mut rt, t2.clone(), HostState::default(), move |rt| {
+            {
+                let st = rt.native.as_mut().unwrap();
+                assert_eq!(st.ctx.trapped.get(), 0);
+                assert!(st.trap.is_none());
+                st.ctx.trapped.set(1);
+                st.trap = Some(Trap("fiber 2 trap".into()));
+            }
+            resolve(rt, p1.borrow(), Obj::scalar(0))?;
+            // Leave fiber 2's trap state set when it finishes; it must be discarded rather than leaking to fiber 0/1.
+            complete(rt, t2_handle.borrow(), Obj::scalar(2))
+        });
+
+        assert_eq!(task_value(&mut rt, t1).unwrap().borrow().unbox(), 1);
+        assert_eq!(task_value(&mut rt, t2).unwrap().borrow().unbox(), 2);
+        let st = rt.native.as_ref().unwrap();
+        assert_eq!(st.ctx.trapped.get(), 0);
+        assert!(st.trap.is_none());
+    }
+
+    fn test_named(rt: &mut Rt<NoHost>, s: &str) -> u32 {
+        rt.fun_id_of(crate::name::mk_str(Obj::<crate::views::Name>::anonymous_impl(), s).borrow())
+    }
+
+    fn test_ir(rt: &mut Rt<NoHost>, name: &str, np: u32, ops: Vec<crate::prog::Op>, args: Vec<u32>) -> u32 {
+        use crate::interp::Kind;
+        use crate::ir::{DeclHead, Param, Ty};
+        use crate::prog::{Op, Prog};
+        let f = test_named(rt, name);
+        let nvars = ops.iter().map(|op| match *op {
+            Op::Fap { x, .. } | Op::Val { x, .. } => x as u32 + 1,
+            Op::Ret { y } => y as u32 + 1,
+            _ => 0,
+        }).max().unwrap_or(0).max(np).max(2);
+        let p = Box::leak(Box::new(Prog { ops, args, tables: Vec::new(), wide: Vec::new(), nvars, np, erased: false }));
+        rt.fns[f as usize].head = Some(DeclHead::new(
+            rt.fns[f as usize].name(),
+            (0..np).map(|x| Param { x, borrow: false, ty: Ty::Object }).collect(),
+            Ty::Object,
+            None,
+        ).into());
+        rt.fns[f as usize].kind = Kind::Ir;
+        rt.fns[f as usize].code = Some(p);
+        f
+    }
+
+    #[test]
+    fn unawaited_failing_task_does_not_leave_stale_trapped_frames() {
+        use crate::interp::{Kind, Own};
+        use crate::prog::Op;
+        fn boom(_rt: &mut Rt<NoHost>, _a: &[u64]) -> R<u64> { trap("boom") }
+        let mut rt = Rt::new(NoHost);
+        let prim_boom = test_named(&mut rt, "prim_boom");
+        rt.fns[prim_boom as usize].kind = Kind::prim(boom, Own::Borrow);
+        let task_boom = test_ir(&mut rt, "task_boom", 0,
+            vec![Op::Fap { x: 0, f: prim_boom, a: 0, n: 0 }, Op::Ret { y: 0 }], vec![]);
+        let later_boom = test_ir(&mut rt, "later_boom", 0,
+            vec![Op::Fap { x: 0, f: prim_boom, a: 0, n: 0 }, Op::Ret { y: 0 }], vec![]);
+
+        let unawaited = pending_task(&mut rt, Obj::scalar(0));
+        spawn(&mut rt, unawaited.clone(), HostState::default(), move |rt| {
+            let _ = rt.call(task_boom, &[])?;
+            Ok(())
+        });
+        // The spawned fiber failed and published its trap with its trail, without polluting the caller's frames.
+        assert!(rt.trapped_frames.is_empty());
+        assert_eq!(try_result(unawaited.borrow()).err().unwrap().0, "boom (in prim_boom < task_boom)");
+        drop(unawaited);
+
+        // A later unrelated trap on the main fiber reports its own frames, never `task_boom`.
+        assert_eq!(rt.call(later_boom, &[]).unwrap_err().0, "boom");
+        assert_eq!(rt.trap_frames(), "prim_boom < later_boom");
+        assert!(rt.trapped_frames.is_empty());
+    }
+
+    #[test]
+    fn awaited_failing_task_preserves_task_and_waiter_trap_frames() {
+        use crate::interp::{Kind, Own};
+        use crate::prog::Op;
+        fn boom(_rt: &mut Rt<NoHost>, _a: &[u64]) -> R<u64> { trap("boom") }
+        let mut rt = Rt::new(NoHost);
+        rt.over_typed("prim_wait", task_get_own());
+        let prim_wait = test_named(&mut rt, "prim_wait");
+        let prim_boom = test_named(&mut rt, "prim_boom");
+        rt.fns[prim_boom as usize].kind = Kind::prim(boom, Own::Borrow);
+        let task_inner = test_ir(&mut rt, "task_inner", 0,
+            vec![Op::Fap { x: 0, f: prim_boom, a: 0, n: 0 }, Op::Ret { y: 0 }], vec![]);
+        let waiter_outer = test_ir(&mut rt, "waiter_outer", 1,
+            vec![Op::Val { x: 1, v: 0 }, Op::Fap { x: 2, f: prim_wait, a: 0, n: 2 }, Op::Ret { y: 2 }], vec![1, 0]);
+
+        let failing = pending_task(&mut rt, Obj::scalar(0));
+        spawn(&mut rt, failing.clone(), HostState::default(), move |rt| {
+            let _ = rt.call(task_inner, &[])?;
+            Ok(())
+        });
+        let err = rt.call(waiter_outer, &[failing.into_raw() as u64]).unwrap_err();
+        assert_eq!(err.0, "boom (in prim_boom < task_inner)");
+        assert_eq!(rt.trap_frames(), "prim_wait < waiter_outer");
+        assert!(rt.trapped_frames.is_empty());
     }
 }

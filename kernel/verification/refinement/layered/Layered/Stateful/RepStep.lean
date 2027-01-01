@@ -743,16 +743,13 @@ resume_proof check_uninterpreted_expr_loop0_repStep := by
 resume_proof check_uninterpreted_expr_loop0_repStep := by
   dsimp only at inspect
   obtain ⟨names, _, inspect⟩ := bind_eq_ok inspect
-  obtain ⟨entry, lookup, inspect⟩ := bind_eq_ok inspect
-  clear lookup
-  cases entry
-  case none =>
-    rw [ite_eq_left (show core.option.Option.is_none (none : Option (alloc.sync.Arc Str)) = true from rfl)] at inspect
+  obtain ⟨len, _, inspect⟩ := bind_eq_ok inspect
+  split at inspect
+  case isTrue =>
     peel inspect as ⟨error, _ignored⟩
     cases Result.ok_injective inspect
     exact RepStep.refl _
-  case' some text =>
-    rw [ite_eq_right (show core.option.Option.is_none (some text) ≠ true from Bool.false_ne_true)] at inspect
+  case' isFalse =>
     clear * - inspect hnt
 
 resume_proof check_uninterpreted_expr_loop0_repStep := by
@@ -1335,7 +1332,7 @@ theorem input_new_fresh_facts {threads : Leap.Statement.NonZeroUsize} {s : parse
   obtain ⟨hd, hn, hnl, hnkl, hcomp, hcc, hsdu, hwr⟩ := env_new_fresh_facts hrep.2.1
   have hroot : s.root = false ∧ s.root_view = none := by
     unfold parse.Input.new at hcall
-    iterate 18 obtain ⟨_, -, hcall⟩ := bind_eq_ok hcall
+    iterate 19 obtain ⟨_, -, hcall⟩ := bind_eq_ok hcall
     cases Result.ok_injective hcall
     exact ⟨rfl, rfl⟩
   exact ⟨⟨hd, hn, hnl, hnkl, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, hsdu⟩,

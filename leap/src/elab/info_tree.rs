@@ -67,6 +67,8 @@ pub enum Info {
     UnusedSimpArgs { stx: Syntax, mask: Vec<bool> },
     /// `Term.CoeExpansionTrace`: the instances unfolded when elaborating a coercion.
     CoeExpansion { stx: Syntax, declarations: Vec<Name> },
+    /// `Lean.Elab.InlayHint` emitted by `Term.addAutoBoundImplicitsInlayHint`.
+    AutoBoundImplicitsInlayHint { autos: Vec<Expr>, position: u32, lctx: Ctx },
 }
 
 #[derive(Clone, Debug)]
@@ -151,6 +153,8 @@ pub struct State {
     pub assignment: InfoAssignment,
     /// The proof trees of the asynchronous theorems whose holes the frozen trees have, filled once read.
     pub lazy: Vec<LazyBody>,
+    /// Reserved by the command that split this tree at a theorem signature.
+    pub(super) proof_epoch: Option<usize>,
     pub trees: Vec<Tree>,
     /// The trees of the enclosing nodes being recorded, set aside for their children's.
     pub frames: Vec<Vec<Tree>>,
@@ -161,7 +165,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { enabled: true, assignment: Default::default(), lazy: Vec::new(), trees: Vec::new(), frames: Vec::new(), tactic_elaborator: None }
+        State { enabled: true, assignment: Default::default(), lazy: Vec::new(), proof_epoch: None, trees: Vec::new(), frames: Vec::new(), tactic_elaborator: None }
     }
 }
 
@@ -184,6 +188,7 @@ impl Tree {
                     Info::DotTermCompletion { expr, expected, .. } => out.extend(std::iter::once(*expr).chain(*expected)),
                     Info::Field { val, .. } => out.push(*val),
                     Info::Body { value, .. } => out.extend(*value),
+                    Info::AutoBoundImplicitsInlayHint { autos, .. } => out.extend(autos.iter().copied()),
                     Info::Tactic { before, after, .. } => {
                         out.extend(before.goals.iter().chain(&after.goals).map(|&g| goal(g)));
                     }
@@ -269,6 +274,18 @@ impl<C: Core> Elab<C> {
         mk: impl FnOnce(&mut Self, &T) -> Made,
         on_err: impl FnOnce(&mut Self) -> Info,
     ) -> R<T> {
+        self.info_context(f, mk, on_err, false)
+    }
+
+    /// [`Self::with_info_context`]; with `keep_declined`, the node of an `f` that does not take the syntax stays, as one
+    /// that failed, with the trees that `f` recorded.
+    fn info_context<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> R<T>,
+        mk: impl FnOnce(&mut Self, &T) -> Made,
+        on_err: impl FnOnce(&mut Self) -> Info,
+        keep_declined: bool,
+    ) -> R<T> {
         if !self.info.enabled {
             return f(self);
         }
@@ -276,8 +293,8 @@ impl<C: Core> Elab<C> {
         let r = f(self);
         let made = match &r {
             Ok(x) => mk(self, x),
-            // An elaborator that does not take the syntax leaves no node: Lean restores the state it began with.
-            Err(ex) if ex.is_unsupported_syntax() => {
+            // A native elaborator that does not take the syntax stands for none of Lean's: it leaves no node.
+            Err(ex) if ex.is_unsupported_syntax() && !keep_declined => {
                 self.pop_info_frame();
                 return r;
             }
@@ -304,7 +321,8 @@ impl<C: Core> Elab<C> {
         r
     }
 
-    /// `elabCommand` of the end of input (`elabEoi`, which does nothing): its command info node.
+    /// `elabCommand` of the end of input where Lean's own elaborator takes it (`elabEoi`, which does nothing; see
+    /// `has_end_of_input_elaborator`): its command info node.
     pub(crate) fn elab_eoi(&mut self, stx: &Syntax) -> crate::meta::R<()> {
         if self.info.enabled {
             let info = Info::Command { elaborator: Elaborator::CommandKind(stx.kind()), stx: stx.clone() };
@@ -350,6 +368,44 @@ impl<C: Core> Elab<C> {
     /// `withSaveParentDeclInfoContext`.
     pub(crate) fn with_save_parent_decl_info_context<T>(&mut self, decl: Name, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         self.with_saved_partial_info_context(f, Context::ParentDecl(decl))
+    }
+
+    /// Begin a `withSaveInfoContext` + `withSaveParentDeclInfoContext` frame for callers that cannot pass a closure
+    /// borrowing `self` directly (such as `syntax_cmds::rules::aux_def`).
+    pub(crate) fn enter_parent_decl_info_context(&mut self) -> bool {
+        if !self.info.enabled {
+            return false;
+        }
+        self.push_info_frame();
+        true
+    }
+
+    /// Finish a frame started by [`Self::enter_parent_decl_info_context`], wrapping every recorded tree in
+    /// `Context::Command` (or `SavedCommand`) -> `Context::ParentDecl(decl)`.
+    pub(crate) fn leave_parent_decl_info_context(&mut self, entered: bool, decl: Name) -> R<()> {
+        if !entered {
+            return Ok(());
+        }
+        let trees = self.pop_info_frame();
+        let cmd_ctx = if self.info_readers > 0 {
+            match self.lean_meta_command_info_context() {
+                Some(Ok(context)) => Context::SavedCommand(context),
+                Some(Err(m)) => return Err(crate::meta::Ex::error(m)),
+                None => Context::Command,
+            }
+        } else {
+            Context::Command
+        };
+        let parent_ctx = Context::ParentDecl(decl);
+        let trees: Vec<Tree> = trees
+            .into_iter()
+            .map(|t| {
+                let inner = Tree::Context(parent_ctx.clone(), Box::new(t.substitute(&self.info.assignment)));
+                Tree::Context(cmd_ctx.clone(), Box::new(inner))
+            })
+            .collect();
+        self.info.trees.extend(trees);
+        Ok(())
     }
 
     fn with_saved_partial_info_context<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>, c: Context) -> R<T> {
@@ -494,22 +550,27 @@ impl<C: Core> Elab<C> {
         e
     }
 
+    /// `mkPatternWithRef`: `e`, a term of a pattern, with the syntax `stx` that it is of, unless it has one.
+    fn mk_pattern_with_ref(&mut self, e: Expr, stx: &Syntax) -> Expr {
+        let key = self.m.k().pattern_ref;
+        if let E::MData(kv, _) = self.m.st_ref().get(e)
+            && matches!(self.m.st_ref().kv_get(kv, key), Some(crate::expr::KVal::Syntax(_)))
+        {
+            return e;
+        }
+        let src = self.parser_view.as_ref().map_or_else(|| "".into(), |v| v.src.clone());
+        let stx = crate::expr::syntax_value::SyntaxValue::capture(stx, &self.m.st_ref().names, &src);
+        let kv = self.m.st().kv(&[(key, crate::expr::KVal::Syntax(stx.into()))]);
+        self.m.st().mdata(kv, e)
+    }
+
     /// `Term.withTermInfoContext'`: the trees `f` records under a node for the term it elaborates `stx` to.
     /// In a pattern, the info is recorded once the pattern is elaborated (Lean annotates the pattern's terms with
     /// their syntax, `mkPatternWithRef`, for `savePatternInfo`).
     pub(crate) fn with_term_info_context(&mut self, elaborator: Elaborator, stx: &Syntax, expected: Option<Expr>, f: impl FnOnce(&mut Self) -> R<Expr>) -> R<Expr> {
         if self.in_pattern {
             let e = f(self)?;
-            let key = self.m.k().pattern_ref;
-            if let E::MData(kv, _) = self.m.st_ref().get(e)
-                && matches!(self.m.st_ref().kv_get(kv, key), Some(crate::expr::KVal::Syntax(_)))
-            {
-                return Ok(e);
-            }
-            let src = self.parser_view.as_ref().map_or_else(|| "".into(), |v| v.src.clone());
-            let stx = crate::expr::syntax_value::SyntaxValue::capture(stx, &self.m.st_ref().names, &src);
-            let kv = self.m.st().kv(&[(key, crate::expr::KVal::Syntax(stx.into()))]);
-            return Ok(self.m.st().mdata(kv, e));
+            return Ok(self.mk_pattern_with_ref(e, stx));
         }
         self.with_info_context(
             f,
@@ -518,12 +579,38 @@ impl<C: Core> Elab<C> {
         )
     }
 
-    /// `Term.addTermInfo'`: a leaf for the term `e` that `stx` stands for, outside patterns (Lean annotates a
-    /// pattern's terms instead, recorded once the pattern is elaborated).
-    pub(crate) fn add_term_info(&mut self, stx: &Syntax, e: Expr, expected: Option<Expr>, lctx: Option<Ctx>, elaborator: Elaborator, is_binder: bool) {
-        if self.in_pattern || !self.info.enabled {
-            return;
+    /// [`Self::with_term_info_context`] of an elaborator that Lean code declares: when it declines the syntax, Lean restores
+    /// the state but for the info trees, before it tries the next one (`elabUsingElabFnsAux`).
+    pub(crate) fn with_added_term_info_context(&mut self, elaborator: Elaborator, stx: &Syntax, expected: Option<Expr>, f: impl FnOnce(&mut Self) -> R<Expr>) -> R<Expr> {
+        if self.in_pattern {
+            return self.with_term_info_context(elaborator, stx, expected, f);
         }
+        self.info_context(
+            f,
+            |me, &e| me.mk_term_info(elaborator, stx, e, expected, None, false),
+            |me| me.mk_partial_term_info(elaborator, stx, expected, None),
+            true,
+        )
+    }
+
+    /// `Term.addTermInfo`: a leaf for the term `e` that `stx` stands for. In a pattern, `e` with its syntax instead, by which the info is
+    /// recorded once the pattern is elaborated.
+    #[must_use]
+    pub(crate) fn term_with_info(&mut self, stx: &Syntax, e: Expr, expected: Option<Expr>) -> Expr {
+        if self.in_pattern { return self.mk_pattern_with_ref(e, stx); }
+        self.push_term_info(stx, e, expected, None, Elaborator::Anonymous, false);
+        e
+    }
+
+    /// `Term.addTermInfo'`: a leaf for the term `e` that `stx` stands for, outside patterns: what Lean marks in one is dropped with the
+    /// term that it returns.
+    pub(crate) fn add_term_info(&mut self, stx: &Syntax, e: Expr, expected: Option<Expr>, lctx: Option<Ctx>, elaborator: Elaborator, is_binder: bool) {
+        if !self.in_pattern { self.push_term_info(stx, e, expected, lctx, elaborator, is_binder); }
+    }
+
+    /// [`Elab::add_term_info`] also in a pattern (`force := true`, and `addConstInfo`).
+    pub(crate) fn push_term_info(&mut self, stx: &Syntax, e: Expr, expected: Option<Expr>, lctx: Option<Ctx>, elaborator: Elaborator, is_binder: bool) {
+        if !self.info.enabled { return; }
         let made = self.mk_term_info(elaborator, stx, e, expected, lctx, is_binder);
         self.push_info_tree(match made {
             Made::Node(i) => Tree::Node(i, Vec::new()),

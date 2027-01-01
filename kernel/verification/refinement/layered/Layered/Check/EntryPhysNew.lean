@@ -41,7 +41,7 @@ theorem input_new_entryPhys {threads : core.num.nonzero.NonZero Usize core.num.n
   obtain ⟨im, him, hnew⟩ := bind_eq_ok hnew
   obtain ⟨levels, hlevels, hnew⟩ := bind_eq_ok hnew
   obtain ⟨im1, him1, hnew⟩ := bind_eq_ok hnew
-  iterate 5 obtain ⟨_, -, hnew⟩ := bind_eq_ok hnew
+  iterate 6 obtain ⟨_, -, hnew⟩ := bind_eq_ok hnew
   obtain ⟨nm, hnm, hnew⟩ := bind_eq_ok hnew
   iterate 7 obtain ⟨_, -, hnew⟩ := bind_eq_ok hnew
   cases Result.ok_injective hnew

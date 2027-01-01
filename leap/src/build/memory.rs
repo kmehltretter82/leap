@@ -76,10 +76,12 @@ struct Process {
 }
 
 
+#[cfg(target_os = "linux")]
 /// What a sample reads of a process without walking its page tables: its resident anonymous and file-backed (with
 /// shared) memory, the latter bounding its share of file-backed and shared memory from above.
 struct Cheap { row: Process, anon: u64, file_rss: u64 }
 
+#[cfg(target_os = "linux")]
 /// Process `pid`'s identity and resident memory, or as `Err` the row of one that shares its parent's address space.
 fn cheap(pid: u32, parent: Option<u32>) -> io::Result<Result<Cheap, Process>> {
     let path = PathBuf::from(format!("/proc/{pid}"));
@@ -98,7 +100,7 @@ fn cheap(pid: u32, parent: Option<u32>) -> io::Result<Result<Cheap, Process>> {
     // same mappings, even for PSS. A normal fork has a distinct mm and apportions shared pages.
     const PF_FORKNOEXEC: u64 = 0x40;
     if let Some(parent) = parent && flags & PF_FORKNOEXEC != 0 {
-        if leap_sys::process::shares_vm(pid, parent)? {
+        if leap_sys::process::shares_vm(leap_sys::procfs::pid(pid)?, leap_sys::procfs::pid(parent)?)? {
             row.shared_vm_with = Some(parent);
             row.rss = Some(0);
             row.private = Some(0);
@@ -111,6 +113,7 @@ fn cheap(pid: u32, parent: Option<u32>) -> io::Result<Result<Cheap, Process>> {
     Ok(Ok(Cheap { row, anon, file_rss: file + shmem }))
 }
 
+#[cfg(target_os = "linux")]
 fn kib(text: &str, key: &str) -> Option<u64> {
     text.lines().find_map(|l| l.strip_prefix(key)?.split_whitespace().next()?.parse::<u64>().ok()).map(|kib| kib * 1024)
 }
@@ -120,6 +123,7 @@ fn kib(text: &str, key: &str) -> Option<u64> {
 /// quarter of its private memory) since its last walk; a tree's sampler, which needs only each process's share of
 /// file-backed memory, walks a process every [`TREE_WALK_INTERVAL`], and estimates one it never walked by its resident
 /// file-backed memory. Neither walks a process sooner than its interval allows.
+#[cfg(target_os = "linux")]
 fn walks(file_pss: &FilePss, c: &Cheap, module: bool) -> bool {
     match file_pss.last.get(&c.row.pid) {
         None => module,
@@ -130,6 +134,7 @@ fn walks(file_pss: &FilePss, c: &Cheap, module: bool) -> bool {
 
 /// Process `c`'s memory, its `smaps_rollup` walked again when `walk`: between walks, its share of file-backed and
 /// shared memory is the last walk's, or its resident file-backed memory when it was never walked.
+#[cfg(target_os = "linux")]
 fn process(mut c: Cheap, file_pss: &mut FilePss, walk: bool) -> io::Result<Process> {
     let pid = c.row.pid;
     let rollup = if walk {
@@ -171,6 +176,67 @@ fn process(mut c: Cheap, file_pss: &mut FilePss, walk: bool) -> io::Result<Proce
     Ok(c.row)
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn capture(_root: u32, _file_pss: &mut FilePss, _module: bool) -> (Memory, TreeRss, Vec<Process>) {
+    (Memory::default(), TreeRss { rss: None, workers_rss: None }, Vec::new())
+}
+
+/// On macOS, walks descendants via `proc_listchildpids` and queries each process with `proc_pid_rusage(RUSAGE_INFO_V4)`:
+/// each row's `rss` is `ri_resident_size` and its `private` is `ri_phys_footprint` (private anonymous plus compressed
+/// physical memory).
+#[cfg(target_os = "macos")]
+fn capture(root: u32, _file_pss: &mut FilePss, _module: bool) -> (Memory, TreeRss, Vec<Process>) {
+    use leap_sys::memory::{child_pids, process_memory, process_name, worker_role};
+    capture_macos(root, child_pids, process_memory, process_name, worker_role)
+}
+
+#[cfg(target_os = "macos")]
+fn capture_macos(
+    root: u32,
+    child_pids: impl Fn(u32) -> io::Result<Vec<u32>>,
+    process_memory: impl Fn(u32) -> io::Result<leap_sys::memory::ProcessMemory>,
+    process_name: impl Fn(u32) -> Option<String>,
+    worker_role: impl Fn(u32) -> Option<&'static str>,
+) -> (Memory, TreeRss, Vec<Process>) {
+    let mut seen = BTreeSet::from([root]);
+    let mut todo = vec![root];
+    let mut processes = Vec::new();
+    while let Some(pid) = todo.pop() {
+        if let Ok(children) = child_pids(pid) {
+            for child in children {
+                if seen.insert(child) {
+                    todo.push(child);
+                }
+            }
+        }
+        match process_memory(pid) {
+            Ok(mem) => {
+                let mut name = process_name(pid).unwrap_or_else(|| format!("pid-{pid}"));
+                if name == "leap-elab" && let Some(role) = worker_role(pid) {
+                    name = role.into();
+                }
+                processes.push(Process {
+                    pid,
+                    name,
+                    rss: Some(mem.rss),
+                    private: Some(mem.phys_footprint),
+                    shared_vm_with: None,
+                });
+            }
+            Err(e) if !matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => {
+                processes.push(Process { pid, name: e.to_string(), rss: None, private: None, shared_vm_with: None });
+            }
+            Err(_) => {}
+        }
+    }
+    let of_root = |f: fn(&Process) -> Option<u64>| processes.iter().find(|p| p.pid == root).and_then(f);
+    let of_workers = |f: fn(&Process) -> Option<u64>| processes.iter().filter(|p| p.pid != root).map(f).sum();
+    let memory = Memory { private: of_root(|p| p.private), workers_private: of_workers(|p| p.private) };
+    let tree = TreeRss { rss: of_root(|p| p.rss), workers_rss: of_workers(|p| p.rss) };
+    (memory, tree, processes)
+}
+
+#[cfg(target_os = "linux")]
 fn capture(root: u32, file_pss: &mut FilePss, module: bool) -> (Memory, TreeRss, Vec<Process>) {
     let mut seen = BTreeSet::from([root]);
     let mut todo = vec![(root, None)];
@@ -264,8 +330,10 @@ impl Recorder {
         recorder
     }
 
-    /// A sample of `pid`'s tree.
+    /// A sample of the tree of `pid`, this process or a child not reaped. Its processes have the numbers of `/proc`
+    /// ([`leap_sys::procfs`]).
     pub(super) fn sample(&mut self, pid: u32) -> Memory {
+        let pid = leap_sys::procfs::number(pid).expect("the process in /proc");
         let walks = (self.file_pss.walks, self.file_pss.walk_time);
         let (memory, tree, processes) = capture(pid, &mut self.file_pss, self.module.is_some());
         self.peaks.smaps_walks += self.file_pss.walks - walks.0;
@@ -321,10 +389,14 @@ impl Tracker {
     /// starts at none, with the anonymous memory resident now, so its module's start needs no walk.
     pub fn start_after_fork(out: &Path) -> Self {
         let mut recorder = Recorder::new(out, true);
-        let pid = std::process::id();
-        if let Ok(Ok(c)) = cheap(pid, None) {
-            let rollup = Rollup { file_pss: c.file_rss, private: 0, anon: c.anon };
-            recorder.file_pss.last.insert(pid, (rollup, Instant::now(), FILE_PSS_INTERVAL));
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(pid) = leap_sys::procfs::own_number()
+                && let Ok(Ok(c)) = cheap(pid, None)
+            {
+                let rollup = Rollup { file_pss: c.file_rss, private: 0, anon: c.anon };
+                recorder.file_pss.last.insert(pid, (rollup, Instant::now(), FILE_PSS_INTERVAL));
+            }
         }
         Self::spawn(recorder)
     }
@@ -396,6 +468,7 @@ mod tests {
     use super::*;
 
     /// Process `pid`'s row, its `smaps_rollup` walked when `walk`.
+    #[cfg(target_os = "linux")]
     fn read(pid: u32, parent: Option<u32>, file_pss: &mut FilePss, walk: bool) -> io::Result<Process> {
         match cheap(pid, parent)? {
             Ok(c) => process(c, file_pss, walk),
@@ -405,6 +478,7 @@ mod tests {
 
     /// Between boundaries a module's sampler walks a process it never walked or one that grew; a tree's sampler walks
     /// one it walked long enough ago; neither sooner than the process's interval.
+    #[cfg(target_os = "linux")]
     #[test]
     fn periodic_samples_walk_a_module_after_growth_and_a_tree_now_and_then() {
         let c = |anon: u64| Cheap { row: Process { pid: 7, name: String::new(), rss: None, private: None, shared_vm_with: None }, anon, file_rss: 0 };
@@ -437,10 +511,13 @@ mod tests {
     }
 
     /// Serialize `clone()` tests so `CLONE_VM` never runs concurrently with a private-VM `clone()` child.
+    #[cfg(target_os = "linux")]
     static CLONE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
+    #[cfg(target_os = "linux")]
     const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
 
+    #[cfg(target_os = "linux")]
     fn read_ack_or_fail(rx: &mut std::io::PipeReader, child: &mut leap_sys::process::ClonedChild, timeout: Duration) {
         use std::io::Read;
         use std::os::fd::AsRawFd;
@@ -470,6 +547,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn wait_child_or_fail(child: &mut leap_sys::process::ClonedChild, timeout: Duration) {
         let deadline = Instant::now() + timeout;
         loop {
@@ -482,13 +560,14 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_shared_mm_is_counted_once_and_a_fork_has_its_own_pss() {
         let _guard = CLONE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let parent = std::process::id();
+        let parent = leap_sys::procfs::own_number().unwrap();
         for shared in [true, false] {
             let (mut child, mut tx) = leap_sys::process::clone_wait_child(shared).unwrap();
-            let row = read(child.pid(), Some(parent), &mut FilePss::default(), true);
+            let row = leap_sys::procfs::number(child.pid()).and_then(|pid| read(pid, Some(parent), &mut FilePss::default(), true));
             let _ = tx.write_all(b"x");
             drop(tx);
             wait_child_or_fail(&mut child, CHILD_TIMEOUT);
@@ -499,14 +578,16 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     const WRITTEN: usize = 64 << 20;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn private_dirty_memory_grows_by_what_the_process_writes() {
         let _guard = CLONE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (mut child, mut req_tx, mut written_rx) = leap_sys::process::clone_dirty_writer_child(WRITTEN).unwrap();
         let mut file_pss = FilePss::default();
-        let pid = child.pid();
+        let pid = leap_sys::procfs::number(child.pid()).unwrap();
         let mut private = |walk| read(pid, None, &mut file_pss, walk).unwrap().private.unwrap();
         let before = private(true);
         req_tx.write_all(b"x").unwrap();
@@ -521,10 +602,58 @@ mod tests {
         assert!(between >= before + grown, "{before} {between}");
         assert!(after >= before + grown, "{before} {after}");
     }
-}
 
-/// Back each 2 MiB range of this process's heap (mimalloc's arenas, `[anon:mimalloc]`) that is nearly all resident with a
-/// huge page, before it forks.
-pub(crate) fn collapse_heap() {
-    leap_sys::mmap::collapse_heap();
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_worker_roles_label_root_and_descendants() {
+        let children = |pid| Ok(if pid == 1 { (2..=9).collect() } else { Vec::new() });
+        let memory = |pid| match pid {
+            8 => Err(io::Error::from_raw_os_error(libc::ESRCH)),
+            9 => Err(io::Error::from_raw_os_error(libc::ENOENT)),
+            _ => Ok(leap_sys::memory::ProcessMemory { rss: u64::from(pid) * 10, phys_footprint: u64::from(pid) }),
+        };
+        let name = |pid| match pid {
+            6 => Some("cc".into()),
+            7 => None,
+            _ => Some("leap-elab".into()),
+        };
+        let role = |pid| match pid {
+            1 | 2 => Some("build-worker"),
+            3 => Some("kernel-worker"),
+            4 => Some("native-env"),
+            5 => None, // Exited after the memory and short name were read.
+            _ => panic!("unexpected argument lookup for pid {pid}"),
+        };
+        let sample = |role: fn(u32) -> Option<&'static str>| {
+            let (memory, tree, processes) = capture_macos(1, children, memory, name, role);
+            assert_eq!((tree.rss, tree.workers_rss), (Some(10), Some(270)));
+            assert_eq!((memory.private, memory.workers_private), (Some(1), Some(27)));
+            serde_json::to_value(processes).unwrap()
+        };
+        let mut expected = sample(|_| None);
+        let rows = expected.as_array_mut().unwrap();
+        assert_eq!(rows.len(), 7);
+        for row in rows {
+            if let Some(pid @ 1..=4) = row["pid"].as_u64() {
+                assert_eq!(row["name"], "leap-elab");
+                row["name"] = role(pid as u32).unwrap().into();
+            }
+        }
+        assert_eq!(sample(role), expected);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_capture_reports_self_and_descendant_memory() {
+        let mut child = Command::new("/bin/sleep").arg("30").spawn().expect("spawn sleep");
+        let child_pid = child.id();
+        let (memory, tree, processes) = capture(std::process::id(), &mut FilePss::default(), true);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(memory.private.is_some_and(|b| b > 0), "expected positive self private memory");
+        assert!(memory.workers_private.is_some_and(|b| b > 0), "expected positive worker private memory");
+        assert!(tree.rss.is_some_and(|b| b > 0), "expected positive self rss");
+        assert!(tree.workers_rss.is_some_and(|b| b > 0), "expected positive worker rss");
+        assert!(processes.iter().any(|p| p.pid == child_pid), "expected child {child_pid} in process list");
+    }
 }

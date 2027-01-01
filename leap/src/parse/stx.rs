@@ -29,14 +29,34 @@ impl Info {
     }
 }
 
+/// The raw source text of a parsed or synthetic identifier (`Lean.Syntax.ident`'s `rawVal`):
+/// a byte span into the module's source text, or owned text when it does not come from the module's source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub enum IdentRaw {
+    Span(u32, u32),
+    Text(std::sync::Arc<str>),
+}
+
+impl IdentRaw {
+    pub const EMPTY: Self = Self::Span(0, 0);
+
+    pub fn slice<'a>(&'a self, src: &'a str) -> &'a str {
+        match self {
+            Self::Text(t) => t,
+            Self::Span(a, b) => &src[*a as usize..*b as usize],
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum Stx {
     Missing,
-    Atom(Info, Rc<str>),
-    /// An identifier: its source span `raw`, its value, and its preresolved names (Lean's `Syntax.Preresolved`:
-    /// namespaces, and declarations with fields; only macro expansions and quotations make any).
-    Ident(Info, (u32, u32), Name, Vec<crate::syntax::Pre>),
+    Atom(Info, std::sync::Arc<str>),
+    /// An identifier: its raw source text or span `raw`, its value, and its preresolved names (Lean's
+    /// `Syntax.Preresolved`: namespaces, and declarations with fields; only macro expansions and quotations make any).
+    Ident(Info, IdentRaw, Name, Vec<crate::syntax::Pre>),
     Node(Info, Name, Rc<[Stx]>),
 }
 
@@ -46,32 +66,22 @@ impl Stx {
     }
     /// The elaborator's tree (`crate::syntax::Syntax`), with this one's source information.
     pub fn to_syntax(&self) -> crate::syntax::Syntax {
-        use crate::syntax::{Node, Syntax};
+        use crate::syntax::{IdentMeta, Node, Syntax};
         match self {
             Stx::Missing => Syntax::missing(),
             Stx::Atom(i, v) => Syntax::with_info(Node::Atom(v.clone()), *i),
-            Stx::Ident(i, _, n, pre) => Syntax::with_info(Node::Ident(*n, pre.clone()), *i),
+            Stx::Ident(i, raw, n, pre) => {
+                let raw_text = match raw {
+                    IdentRaw::Text(t) => Some(t.clone()),
+                    IdentRaw::Span(..) => None,
+                };
+                Syntax::with_info(Node::Ident(*n, IdentMeta::new(pre.clone(), raw_text)), *i)
+            }
             Stx::Node(i, k, a) => Syntax::with_info(Node::Node(*k, a.iter().map(Stx::to_syntax).collect()), *i),
         }
     }
-    /// The parser's tree of an elaborator's tree, with its source information.
-    pub fn of_syntax(s: &crate::syntax::Syntax) -> Stx {
-        use crate::syntax::Node;
-        match &*s.0 {
-            Node::Missing => Stx::Missing,
-            Node::Atom(v) => Stx::Atom(s.1, v.clone()),
-            Node::Ident(n, pre) => {
-                let span = match s.1 {
-                    Info::Orig { pos, end, .. } => (pos, end),
-                    _ => (0, 0),
-                };
-                Stx::Ident(s.1, span, *n, pre.clone())
-            }
-            Node::Node(k, a) => Stx::Node(s.1, *k, a.iter().map(Stx::of_syntax).collect::<Vec<_>>().into()),
-        }
-    }
-    /// Lean's `Syntax.structEq`: equal up to source information, identifiers by value and preresolved names (not
-    /// by their source text, which the tree does not keep).
+    /// Structural equality up to source information: compares identifiers by value and preresolved
+    /// names, ignoring `rawVal` spelling (stock `Syntax.structEq` compares `rawVal` by content).
     pub fn struct_eq(&self, o: &Stx) -> bool {
         match (self, o) {
             (Stx::Missing, Stx::Missing) => true,
@@ -80,6 +90,31 @@ impl Stx {
             (Stx::Node(_, k, a), Stx::Node(_, l, b)) => k == l && a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.struct_eq(y)),
             _ => false,
         }
+    }
+    /// A hash of the tree with its source information.
+    pub fn fingerprint(&self) -> u64 {
+        fn add(stx: &Stx, h: &mut rustc_hash::FxHasher) {
+            use std::hash::Hash;
+            std::mem::discriminant(stx).hash(h);
+            match stx {
+                Stx::Missing => {}
+                Stx::Atom(i, v) => (i, v).hash(h),
+                Stx::Ident(i, raw, n, pre) => {
+                    (i, n, pre).hash(h);
+                    match raw {
+                        IdentRaw::Span(a, b) => (a, b).hash(h),
+                        IdentRaw::Text(t) => t.hash(h),
+                    }
+                }
+                Stx::Node(i, k, args) => {
+                    (i, k, args.len()).hash(h);
+                    args.iter().for_each(|a| add(a, h));
+                }
+            }
+        }
+        let mut h = Default::default();
+        add(self, &mut h);
+        std::hash::Hasher::finish(&h)
     }
     pub fn args(&self) -> &[Stx] {
         match self {
@@ -109,7 +144,7 @@ impl Stx {
         match self {
             Stx::Missing => Stx::Missing,
             Stx::Atom(i, v) => Stx::Atom(own(i), v.clone()),
-            Stx::Ident(i, raw, n, pre) => Stx::Ident(own(i), *raw, *n, pre.clone()),
+            Stx::Ident(i, raw, n, pre) => Stx::Ident(own(i), raw.clone(), *n, pre.clone()),
             Stx::Node(i, k, args) => Stx::Node(own(i), *k, args.iter().map(|a| a.with_ref_info(info)).collect()),
         }
     }
@@ -150,7 +185,7 @@ impl Stx {
     fn set_head_aux(&self, info: Info) -> Option<Stx> {
         match self {
             Stx::Atom(_, v) => Some(Stx::Atom(info, v.clone())),
-            Stx::Ident(_, r, v, pre) => Some(Stx::Ident(info, *r, *v, pre.clone())),
+            Stx::Ident(_, r, v, pre) => Some(Stx::Ident(info, r.clone(), *v, pre.clone())),
             Stx::Node(i, k, a) => {
                 for j in 0..a.len() {
                     if let Some(x) = a[j].set_head_aux(info) {
@@ -167,7 +202,7 @@ impl Stx {
     fn set_tail_aux(&self, info: Info) -> Option<Stx> {
         match self {
             Stx::Atom(_, v) => Some(Stx::Atom(info, v.clone())),
-            Stx::Ident(_, r, v, pre) => Some(Stx::Ident(info, *r, *v, pre.clone())),
+            Stx::Ident(_, r, v, pre) => Some(Stx::Ident(info, r.clone(), *v, pre.clone())),
             Stx::Node(i, k, a) => {
                 for j in (0..a.len()).rev() {
                     if let Some(x) = a[j].set_tail_aux(info) {

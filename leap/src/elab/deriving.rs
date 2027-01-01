@@ -78,11 +78,14 @@ impl<C: Core> Elab<C> {
 
     /// The `deriving instance C₁, … for T₁, …` command (hook in `elab_command_core`).
     pub(super) fn derive_command(&mut self, c: &Syntax, stx: &crate::parse::stx::Stx) -> R<()> {
+        let targets = c.arg(5);
+        let targets: Vec<&Syntax> = targets.args().iter().filter(|a| a.atom_val().is_none()).collect();
+        if !targets.iter().all(|t| t.is_ident()) { return self.delta_derive_command(stx); }
         let mut types = Vec::new();
         let mut delta = false;
-        for t in c.arg(5).args().iter().filter(|a| a.atom_val().is_none()) {
-            if !t.is_ident() { return self.delta_derive_command(stx) }
+        for &t in &targets {
             let n = self.resolve_deriving_ident(t)?;
+            self.add_const_info(t, n)?;
             delta |= matches!(self.m.find(n).map(|c| &c.kind), Some(crate::env::Kind::Def { .. }));
             types.push(n);
         }
@@ -100,7 +103,7 @@ impl<C: Core> Elab<C> {
 
     /// Lean's standalone delta deriving accepts applied definitions and class expressions, in command scope.
     fn delta_derive_command(&mut self, stx: &crate::parse::stx::Stx) -> R<()> {
-        self.lean_meta_command(stx).unwrap_or_else(|| err("delta deriving without the meta layer"))
+        self.lean_meta_core_command(stx).unwrap_or_else(|| err("delta deriving without the meta layer"))
     }
 
     /// A deriving class or target can come from a quotation with a preresolved constant.
@@ -122,7 +125,7 @@ impl<C: Core> Elab<C> {
     /// `realizeGlobalConstNoOverload`.
     pub(super) fn resolve_global_const(&mut self, id: Name) -> R<Name> {
         // `filterFieldList`: the candidates without fields, an unknown constant when there are none.
-        let cs: Vec<Name> = self.resolve_global_logged(self.scope.ns, id)?.into_iter().filter(|(_, fs)| fs.is_empty()).map(|(n, _)| n).collect();
+        let cs: Vec<Name> = self.resolve_global_logged(self.command.scope.ns, id)?.into_iter().filter(|(_, fs)| fs.is_empty()).map(|(n, _)| n).collect();
         match cs[..] {
             [n] => Ok(n),
             [] => Err(Ex::error(self.unknown_constant(id))),
@@ -131,9 +134,16 @@ impl<C: Core> Elab<C> {
     }
 
     /// A `derivingClass` (`@[expose]`? and the class) applied to `types` (`applyDerivingHandlers`).
-    fn derive_class(&mut self, cls: &Syntax, types: &[Name]) -> R<()> {
+    pub(super) fn derive_class(&mut self, cls: &Syntax, types: &[Name]) -> R<()> {
+        if !self.effects.commands.is_empty() {
+            self.queue_handler_command(super::command::HandlerCommand::DeriveClass {
+                cls: cls.clone(),
+                types: types.to_vec(),
+            });
+            return Ok(());
+        }
         // `applyDerivingHandlers`: in a `meta` scope when every type is `meta`,
-        let meta = self.scope.meta;
+        let meta = self.command.scope.meta;
         if !meta {
             let mut all_meta = true;
             for &t in types {
@@ -142,22 +152,25 @@ impl<C: Core> Elab<C> {
                     break;
                 }
             }
-            self.scope.meta = all_meta;
+            self.command.scope.meta = all_meta;
         }
         // And public unless a type is private: the instances of a private type are private.
-        let public = self.scope.public;
-        self.scope.public = !types.iter().any(|&t| self.m.st_ref().names.is_private(t));
-        let expose = self.scope.expose;
-        self.scope.expose |= cls.arg(0).nargs() > 0;
+        let public = self.command.scope.public;
+        self.command.scope.public = !types.iter().any(|&t| self.m.st_ref().names.is_private(t));
+        let expose = self.command.scope.expose;
+        self.command.scope.expose |= cls.arg(0).nargs() > 0;
         let class = cls.arg(1);
         let outer_ref = std::mem::replace(&mut self.deriving_ref, class.clone());
         // `DerivingClassView.applyHandlers` under `withRef view.ref`.
-        let r = self.with_ref(&class, |me| me.resolve_deriving_ident(&class)
-            .and_then(|class| me.derive_targets(class, types.to_vec().into_iter())));
+        let r = self.with_ref(&class, |me| {
+            let name = me.resolve_deriving_ident(&class)?;
+            me.add_const_info(&class, name)?;
+            me.derive_targets(name, types.to_vec().into_iter())
+        });
         self.deriving_ref = outer_ref;
-        self.scope.expose = expose;
-        self.scope.meta = meta;
-        self.scope.public = public;
+        self.command.scope.expose = expose;
+        self.command.scope.meta = meta;
+        self.command.scope.public = public;
         r
     }
     pub(super) fn derive_targets(&mut self, class: Name, mut targets: std::vec::IntoIter<Name>) -> R<()> {
@@ -173,9 +186,14 @@ impl<C: Core> Elab<C> {
             // Whether the handler applied (Lean's handlers return it). The native ports stand in for the toolchain's
             // handlers; a class a project registered a handler for runs Lean's `applyDerivingHandlers`, the project's
             // first.
-            let native = matches!(name.as_str(), "Inhabited" | "BEq" | "DecidableEq" | "Repr" | "Hashable" | "ReflBEq" | "LawfulBEq" | "SizeOf");
+            let native = matches!(name.as_str(), "Inhabited" | "BEq" | "DecidableEq" | "Repr" | "Hashable" | "Ord" | "ReflBEq" | "LawfulBEq" | "SizeOf");
             if native && !self.lean_meta_deriving_handlers_are_toolchain(class)? {
                 return self.lean_meta_derive(class, targets.as_slice());
+            }
+            if name == "Ord" && !targets.as_slice().iter().all(|&n| matches!(self.m.find(n).map(|c| &c.kind), Some(crate::env::Kind::Induct { .. }))) {
+                let names = &self.m.st_ref().names;
+                let types: Vec<String> = targets.as_slice().iter().map(|&t| format!("`{}`", names.display(t))).collect();
+                return err(format!("None of the deriving handlers for class `{name}` applied to {}", and_list(&types)));
             }
             let handler: fn(&mut Self, Name) -> R<bool> = match name.as_str() {
                 "Inhabited" => |me, t| me.derive_inhabited(t).map(|()| true),
@@ -183,22 +201,23 @@ impl<C: Core> Elab<C> {
                 "DecidableEq" => Self::derive_dec_eq,
                 "Repr" => Self::derive_repr,
                 "Hashable" => Self::derive_hashable,
+                "Ord" => |me, t| me.derive_ord(t).map(|()| true),
                 "ReflBEq" => |me, t| me.derive_lawful_class(t, "ReflBEq").map(|()| true),
                 "LawfulBEq" => |me, t| me.derive_lawful_class(t, "LawfulBEq").map(|()| true),
                 "SizeOf" => |me, t| me.derive_size_of(t).map(|()| true),
                 _ => return self.lean_meta_derive(class, targets.as_slice()),
             };
             // The builtin handlers run each target in `withoutExposeFromCtors`.
-            let expose = self.scope.expose;
+            let expose = self.command.scope.expose;
             if expose && self.has_private_deriving_ctor(t) {
                 if !self.m.st_ref().names.is_private(t) {
                     use crate::meta::msg_data::MsgData;
                     return self.throw_msg(crate::md!["cannot use `deriving ... @[expose]` with `", MsgData::ConstName(t), "` as it has one or more private constructors"]);
                 }
-                self.scope.expose = false;
+                self.command.scope.expose = false;
             }
             let r = handler(self, t);
-            self.scope.expose = expose;
+            self.command.scope.expose = expose;
             if !r? {
                 let names = &self.m.st_ref().names;
                 let types: Vec<String> = targets.as_slice().iter().map(|&t| format!("`{}`", names.display(t))).collect();
@@ -346,7 +365,7 @@ impl<C: Core> Elab<C> {
             let mutual = matches!(self.m.find(ind.name).map(|c| &c.kind), Some(crate::env::Kind::Induct { all, .. }) if all.len() > 1);
             let d = self.m.n(if mutual { "default_1" } else { "default" });
             let full = self.m.st().names.append(inst, d);
-            self.m.st().names.append(self.scope.ns, full)
+            self.m.st().names.append(self.command.scope.ns, full)
         };
         let lctx = self.m.lctx();
         let s = self.save_elab();
@@ -1564,5 +1583,200 @@ impl<C: Core> Elab<C> {
         self.ds_command(block);
         self.ds_command(cmd);
         Ok(true)
+    }
+
+    /// Lean's `Ord` handler (`Lean.Elab.Deriving.Ord.mkOrdInstance`): `compare x.ctorIdx y.ctorIdx` for an
+    /// enumeration, otherwise a `mutual` block of `ord` functions (`partial` with local `Ord` instances for
+    /// recursive, nested or mutual inductives), the `Ord` instance, and `@[method_specs]` unless `partial`.
+    fn derive_ord(&mut self, t: Name) -> R<()> {
+        let ind = self.induct(t)?;
+        let ctx = self.deriving_context("Ord", "ord", t, false)?;
+        let aux = ctx.aux_of(Some(t)).expect("the type in its block");
+        let mut cmds = if self.is_enum_type(t) {
+            // `mkOrdEnumFun`: `def aux (x y : T) : Ordering := compare x.ctorIdx y.ctorIdx`.
+            let ctor_idx = self.m.n("ctorIdx");
+            let (x, y) = (self.ds_q("x", &[]), self.ds_q("y", &[]));
+            let ty = self.ds_cident(t);
+            let binder = self.stx(
+                r#"(Lean.Parser.Term.explicitBinder "(" (null $x $y) (null ":" $t) (null) ")")"#,
+                &[("x", super::stx_tmpl::Bind::One(x.clone())), ("y", super::stx_tmpl::Bind::One(y.clone())), ("t", super::stx_tmpl::Bind::One(ty))],
+            );
+            let (xi, yi) = (self.ds_field(&x, ctor_idx), self.ds_field(&y, ctor_idx));
+            let cmp = self.ds_q("compare", &["Ord.compare"]);
+            let body = self.ds_app(cmp, vec![xi, yi]);
+            let ordering = self.ds_q("Ordering", &["Ordering"]);
+            let fun = self.ds_def(false, false, ctx.aux[0], vec![binder], ordering, body, None);
+            vec![fun, self.instance_cmd("Ord", &ind, ctx.inst, aux, true)?]
+        } else {
+            let mut defs = vec![self.ds_set_option_cmd("match.ignoreUnusedAlts", "true")];
+            for (ind_i, &aux_i) in ctx.types.clone().iter().zip(&ctx.aux.clone()) {
+                let h = self.header("Ord", 2, ind_i)?;
+                let body = if ind_i.ctors.len() >= self.linear_construction_threshold("deriving.ord.linear_construction_threshold") {
+                    self.ord_match_new(ind_i, &h)?
+                } else {
+                    self.ord_match_old(ind_i, &h)?
+                };
+                let body = if ctx.partial { self.local_instance_lets(&ctx, "Ord", &h.args, body)? } else { body };
+                let ordering = self.ds_q("Ordering", &["Ordering"]);
+                defs.push(self.ds_def(false, ctx.partial, aux_i, h.binders, ordering, body, None));
+            }
+            let mut cmds = vec![self.ds_mutual(defs), self.instance_cmd("Ord", &ind, ctx.inst, aux, true)?];
+            if !ctx.partial {
+                cmds.push(self.ds_method_specs_attribute(Syntax::ident(ctx.inst)));
+            }
+            cmds
+        };
+        self.deriving_trace("Elab.Deriving.ord", Part::Syntaxes(&cmds))?;
+        for cmd in cmds.drain(..) {
+            self.ds_command(cmd);
+        }
+        Ok(())
+    }
+
+    /// Fold `(a, b)` field comparisons right-to-left into `Ordering.then (compare a b) … Ordering.eq`.
+    fn ord_fields_rhs(&mut self, pairs: Vec<(Syntax, Syntax)>) -> Syntax {
+        let mut rhs = self.ds_q("Ordering.eq", &["Ordering.eq"]);
+        for (a, b) in pairs.into_iter().rev() {
+            let cmp = self.ds_q("compare", &["Ord.compare"]);
+            let cmp_ab_app = self.ds_app(cmp, vec![a, b]);
+            let cmp_ab = self.ds_paren(cmp_ab_app);
+            let then = self.ds_q("Ordering.then", &["Ordering.then"]);
+            rhs = self.ds_app(then, vec![cmp_ab, rhs]);
+        }
+        rhs
+    }
+
+    /// `Ord`'s `mkMatchOld`: three alternatives per constructor (same ctor, earlier vs wildcard -> `lt`,
+    /// wildcard vs earlier -> `gt`), dropping the last constructor's `lt`/`gt` pair.
+    fn ord_match_old(&mut self, ind: &Induct, h: &Header) -> R<Syntax> {
+        let ind = ind.clone();
+        let mut alts = Vec::new();
+        for &ctor in &ind.ctors.clone() {
+            let c = self.m.find(ctor).cloned().ok_or_else(|| Ex::error("unknown constructor"))?;
+            let lctx = self.m.lctx();
+            let (xs, ty) = self.m.forall_telescope_reducing(c.ty)?;
+            let ty = self.m.st().head_beta(ty);
+            let ind_pats: Vec<Syntax> = (0..ind.nindices).map(|_| self.ds_hole()).collect();
+            let mut args1: Vec<Syntax> = (0..ind.nparams).map(|_| self.ds_hole()).collect();
+            let mut args2: Vec<Syntax> = (0..ind.nparams).map(|_| self.ds_hole()).collect();
+            let mut pairs = Vec::new();
+            for &x in &xs[ind.nparams..] {
+                if self.m.is_proof(x)? {
+                    args1.push(self.ds_hole());
+                    args2.push(self.ds_hole());
+                } else if self.occurs_or_in_type(x, ty) {
+                    let a = self.ds_fresh("a");
+                    args1.push(a.clone());
+                    args2.push(self.ds_inaccessible(a));
+                } else {
+                    let (a, b) = (self.ds_fresh("a"), self.ds_fresh("b"));
+                    args1.push(a.clone());
+                    args2.push(b.clone());
+                    pairs.push((a, b));
+                }
+            }
+            self.m.set_lctx(lctx);
+            let cid = Syntax::ident(ctor);
+            let l_pat = self.ds_explicit_app(cid.clone(), args1);
+            let r_pat = self.ds_explicit_app(cid, args2);
+            let mut eq_pats = ind_pats.clone();
+            eq_pats.push(l_pat.clone());
+            eq_pats.push(r_pat);
+            let mut lt_pats = ind_pats.clone();
+            lt_pats.push(l_pat.clone());
+            lt_pats.push(self.ds_hole());
+            let mut gt_pats = ind_pats;
+            gt_pats.push(self.ds_hole());
+            gt_pats.push(l_pat);
+            let rhs = self.ord_fields_rhs(pairs);
+            let lt = self.ds_q("Ordering.lt", &["Ordering.lt"]);
+            let gt = self.ds_q("Ordering.gt", &["Ordering.gt"]);
+            alts.push((eq_pats, rhs));
+            alts.push((lt_pats, lt));
+            alts.push((gt_pats, gt));
+        }
+        alts.truncate(alts.len().saturating_sub(2));
+        let mut discrs: Vec<Syntax> = h.args[ind.nparams..].to_vec();
+        discrs.extend(h.targets.iter().cloned());
+        Ok(self.ds_match(discrs, alts))
+    }
+
+    /// `Ord`'s `mkMatchNew` (ten or more constructors): compare `ctorIdx`, then split equal constructors via
+    /// `mkCasesOnSameCtor`.
+    fn ord_match_new(&mut self, ind: &Induct, h: &Header) -> R<Syntax> {
+        let (x1, x2) = (h.targets[0].clone(), h.targets[1].clone());
+        let ctor_idx = self.m.st().names.str(ind.name, "ctorIdx");
+        let base = self.m.st().names.str(ind.name, "match_on_same_ctor");
+        let k = self.fresh_macro_scope();
+        let cases = self.add_scope(base, k);
+        self.mk_cases_on_same_ctor(cases, ind)?;
+        let mut alts = Vec::new();
+        for &ctor in &ind.ctors {
+            let c = self.m.find(ctor).cloned().ok_or_else(|| Ex::error("unknown constructor"))?;
+            let lctx = self.m.lctx();
+            let (xs, ty) = self.m.forall_telescope_reducing(c.ty)?;
+            let ty = self.m.st().head_beta(ty);
+            let mut args1 = Vec::new();
+            let mut args2 = Vec::new();
+            let mut pairs = Vec::new();
+            for &x in &xs[ind.nparams..] {
+                if self.occurs_or_in_type(x, ty) {
+                    args1.push(self.ds_hole());
+                } else {
+                    let user = self.m.fdecl(self.m.fvar_id(x)).name;
+                    let prime = self.m.st().names.append_after(user, "'");
+                    let first_scope = self.fresh_macro_scope();
+                    let second_scope = self.fresh_macro_scope();
+                    let a = Syntax::ident(self.add_scope(user, first_scope));
+                    let b = Syntax::ident(self.add_scope(prime, second_scope));
+                    args1.push(a.clone());
+                    args2.push(b.clone());
+                    let xt = self.m.infer(x)?;
+                    if !self.m.is_prop(xt)? {
+                        pairs.push((a, b));
+                    }
+                }
+            }
+            self.m.set_lctx(lctx);
+            let rhs = self.ord_fields_rhs(pairs);
+            if args1.is_empty() {
+                args1.push(self.ds_unit());
+            }
+            let mut binders = args1;
+            binders.extend(args2);
+            let f = self.ds_fun(binders, rhs);
+            alts.push(self.ds_explicit(f));
+        }
+        let cases = self.ds_cident(cases);
+        if ind.ctors.len() == 1 {
+            let rfl = self.ds_q("rfl", &["rfl"]);
+            let mut cargs = vec![x1, x2, rfl];
+            cargs.extend(alts);
+            return Ok(self.ds_app(cases, cargs));
+        }
+        let ci = self.ds_cident(ctor_idx);
+        let (i1, i2) = (self.ds_app(ci.clone(), vec![x1.clone()]), self.ds_app(ci, vec![x2.clone()]));
+        let (i1, i2) = (self.ds_paren(i1), self.ds_paren(i2));
+        let cmp = self.ds_q("compare", &["Ord.compare"]);
+        let discr = self.ds_app(cmp, vec![i1, i2]);
+        let hh = self.ds_q("h", &[]);
+        let lt_p = self.ds_q("Ordering.lt", &["Ordering.lt"]);
+        let lt_v = self.ds_q("Ordering.lt", &["Ordering.lt"]);
+        let gt_p = self.ds_q("Ordering.gt", &["Ordering.gt"]);
+        let gt_v = self.ds_q("Ordering.gt", &["Ordering.gt"]);
+        let eq_p = self.ds_q("Ordering.eq", &["Ordering.eq"]);
+        let cmp_eq_mp = {
+            let b = self.m.n("Nat.compare_eq_eq.mp");
+            let k = self.deriving_quot_scope.unwrap_or(self.command_scope);
+            let id = self.add_scope(b, k);
+            let pre = vec![crate::syntax::Pre::Decl(self.m.n("Nat.compare_eq_eq"), vec!["mp".into()])];
+            Syntax::of_node(crate::syntax::Node::Ident(id, crate::syntax::IdentMeta::from_pre(pre)))
+        };
+        let proof_app = self.ds_app(cmp_eq_mp, vec![hh.clone()]);
+        let proof = self.ds_paren(proof_app);
+        let mut cargs = vec![x1, x2, proof];
+        cargs.extend(alts);
+        let eq_v = self.ds_app(cases, cargs);
+        Ok(self.ds_match_named(hh, discr, vec![(vec![lt_p], lt_v), (vec![gt_p], gt_v), (vec![eq_p], eq_v)]))
     }
 }

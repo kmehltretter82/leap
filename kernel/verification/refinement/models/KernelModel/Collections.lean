@@ -1332,3 +1332,49 @@ def std.ffi.os_str.OsString.push
     (dst : std.ffi.os_str.OsString) (s : T) : Result std.ffi.os_str.OsString := do
   let src ← asRef.as_ref s
   ok ⟨dst.bytes ++ src.bytes⟩
+
+@[rust_fun "alloc::collections::linked_list::{core::default::Default<alloc::collections::linked_list::LinkedList<@T, alloc::alloc::Global>>}::default"]
+def alloc.collections.linked_list.LinkedListTGlobal.Insts.CoreDefaultDefault.default (T : Type _) :
+    Result (alloc.collections.linked_list.LinkedList T alloc.alloc.Global) :=
+  ok ⟨[]⟩
+
+@[rust_fun "alloc::collections::linked_list::{alloc::collections::linked_list::LinkedList<@T, @A>}::back"]
+def alloc.collections.linked_list.LinkedList.back {T A : Type _}
+    (xs : alloc.collections.linked_list.LinkedList T A) : Result (Option T) :=
+  ok xs.fromBack.head?
+
+@[rust_fun "alloc::collections::linked_list::{alloc::collections::linked_list::LinkedList<@T, @A>}::back_mut"]
+def alloc.collections.linked_list.LinkedList.back_mut {T A : Type _}
+    (xs : alloc.collections.linked_list.LinkedList T A) :
+    Result (Option T × (Option T → alloc.collections.linked_list.LinkedList T A)) :=
+  match xs.fromBack with
+  | [] => ok (none, fun _ => xs)
+  | x :: rest => ok (some x, fun y => ⟨y.getD x :: rest⟩)
+
+@[rust_fun "alloc::collections::linked_list::{alloc::collections::linked_list::LinkedList<@T, @A>}::push_back"]
+def alloc.collections.linked_list.LinkedList.push_back {T A : Type _}
+    (xs : alloc.collections.linked_list.LinkedList T A) (x : T) :
+    Result (alloc.collections.linked_list.LinkedList T A) :=
+  ok ⟨x :: xs.fromBack⟩
+
+@[rust_fun "alloc::collections::linked_list::{alloc::collections::linked_list::LinkedList<@T, @A>}::pop_back"]
+def alloc.collections.linked_list.LinkedList.pop_back {T A : Type _}
+    (xs : alloc.collections.linked_list.LinkedList T A) :
+    Result (Option T × alloc.collections.linked_list.LinkedList T A) :=
+  match xs.fromBack with
+  | [] => ok (none, xs)
+  | x :: rest => ok (some x, ⟨rest⟩)
+
+@[rust_fun "alloc::collections::linked_list::{core::iter::traits::collect::IntoIterator<alloc::collections::linked_list::LinkedList<@T, @A>, @T, alloc::collections::linked_list::IntoIter<@T, @A>>}::into_iter"]
+def alloc.collections.linked_list.LinkedList.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
+    {T A : Type _} (xs : alloc.collections.linked_list.LinkedList T A) :
+    Result (alloc.collections.linked_list.IntoIter T A) :=
+  ok ⟨xs.fromBack.reverse⟩
+
+@[rust_fun "alloc::collections::linked_list::{core::iter::traits::iterator::Iterator<alloc::collections::linked_list::IntoIter<@T, @A>, @T>}::next"]
+def alloc.collections.linked_list.IntoIter.Insts.CoreIterTraitsIteratorIterator.next
+    {T A : Type _} (it : alloc.collections.linked_list.IntoIter T A) :
+    Result (Option T × alloc.collections.linked_list.IntoIter T A) :=
+  match it.remaining with
+  | [] => ok (none, it)
+  | x :: rest => ok (some x, ⟨rest⟩)

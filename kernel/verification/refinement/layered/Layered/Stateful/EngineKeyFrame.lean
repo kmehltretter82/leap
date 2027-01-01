@@ -563,6 +563,7 @@ derive_key_frame Kernel.nbe.Engine.charge_probe
 derive_key_frame Kernel.nbe.Engine.fail_depth_limit
 derive_key_frame Kernel.nbe.Engine.level_eq
 derive_key_frame Kernel.nbe.Engine.fail_str
+derive_key_frame Kernel.nbe.Engine.frame_start
 derive_key_frame Kernel.nbe.Engine.push
 derive_key_frame Kernel.nbe.Engine.nat
 derive_key_frame Kernel.nbe.Engine.neutral_apply_head_inner
@@ -599,6 +600,17 @@ derive_key_frame Kernel.nbe.Engine.sparse_frame
 derive_key_frame Kernel.nbe.Engine.prune_sparse_loop0
 derive_key_frame Kernel.nbe.Engine.prune_sparse
 derive_key_frame Kernel.nbe.Engine.sparse_key
+derive_key_frame Kernel.nbe.Engine.project_wide
+derive_key_frame Kernel.nbe.Engine.wide_step
+derive_key_frame Kernel.nbe.Engine.scan_step
+derive_key_frame Kernel.nbe.Engine.scan_word_loop
+derive_key_frame Kernel.nbe.Engine.scan_word
+derive_key_frame Kernel.nbe.Engine.read_word
+derive_key_frame Kernel.nbe.Engine.wide_suffix_loop0_loop0
+derive_key_frame Kernel.nbe.Engine.wide_suffix_loop0
+derive_key_frame Kernel.nbe.Engine.wide_suffix
+derive_key_frame Kernel.nbe.Engine.wide_key_loop
+derive_key_frame Kernel.nbe.Engine.wide_key
 derive_key_frame Kernel.nbe.Engine.fast_key_env_slow
 derive_key_frame Kernel.nbe.Engine.fast_key_env_inline
 derive_key_frame Kernel.nbe.Engine.neutral_proj
@@ -648,6 +660,11 @@ derive_key_frame Kernel.nbe.Engine.value_type_expected
 derive_key_frame Kernel.nbe.Engine.subst_root
 derive_key_frame Kernel.nbe.Engine.string_parts
 derive_key_frame Kernel.nbe.Engine.absent_arguments
+derive_key_frame Kernel.nbe.Engine.absent_pair_loop
+derive_key_frame Kernel.nbe.Engine.absent_pair
+derive_key_frame Kernel.nbe.Engine.congruent_chain_loop0_loop0
+derive_key_frame Kernel.nbe.Engine.congruent_chain_loop0
+derive_key_frame Kernel.nbe.Engine.congruent_chain
 derive_key_frame Kernel.nbe.Engine.infer_compound_loop1_loop1_loop0
 derive_key_frame Kernel.nbe.Engine.infer_compound_loop1_loop1_loop1
 derive_key_frame Kernel.nbe.Engine.pi_uses_binder
@@ -665,9 +682,9 @@ derive_key_frame Kernel.nbe.region.Engine.exit_conv_region_loop
 derive_key_frame Kernel.nbe.region.Engine.exit_conv_region
 derive_key_frame Kernel.nbe.region.Engine.stamp_region_whnf_on_exit
 derive_key_frame Kernel.nbe.region.Engine.set_domain
+derive_key_frame Kernel.nbe.region.Engine.reinstall_plan_loop0_loop1
 derive_key_frame Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0
 derive_key_frame Kernel.nbe.region.Engine.reinstall_plan_loop0
-derive_key_frame Kernel.nbe.region.Engine.reinstall_plan_loop1
 derive_key_frame Kernel.nbe.region.Engine.reinstall_plan
 derive_key_frame Kernel.nbe.region.Engine.transfer_region_loop3
 derive_key_frame Kernel.nbe.region.Engine.transfer_region_loop4
@@ -811,6 +828,7 @@ derive_key_frame Kernel.nbe.Engine.conv_entry_loop
 derive_key_frame Kernel.nbe.Engine.conv_entry
 derive_core_key_frame Kernel.nbe.Engine.sort_level
 derive_core_key_frame Kernel.nbe.Engine.apply
+derive_core_key_frame Kernel.nbe.Engine.apply_spine
 derive_core_key_frame Kernel.nbe.Engine.instantiate
 derive_core_key_frame Kernel.nbe.Engine.source_sort_level
 derive_core_key_frame Kernel.nbe.Engine.ty_value

@@ -1,15 +1,20 @@
 //! Stock images read from files leap does not trust ([the `.olean` format](../../../refs/olean.md)): the parts of a
 //! module (`.olean`, `.olean.server`, `.olean.private`; `.ir.sig`, `.ir`), each read once into memory leap owns and
-//! checked before any of its objects is used, and never mapped. A part is refused, with the reason, unless its bytes are
-//! those the build's trace recorded (Lake's hash, [`lake_hash`]), its header names the exact toolchain, and its objects
-//! form a well-formed heap: each of a kind an image holds, of a size within the part, every pointer the start of an
-//! object before its holder, in the part or an earlier one (which also rules out cycles), every string terminated
-//! UTF-8 of its recorded length, every big number's limbs its own. A verified image's pointers are then relocated to
-//! where its parts are, so that its objects are usable as they are: persistent (reference count 0), which reference
-//! counting never touches.
+//! checked before any of its objects is used, and never mapped. A part is refused, with the reason, unless its header
+//! names the exact toolchain, its objects form a well-formed heap (each of a kind an image holds, of a size within the
+//! part, every pointer the start of an object before its holder, in the part or an earlier one, which also rules out
+//! cycles, every string terminated UTF-8 of its recorded length, every big number's limbs its own), and—for
+//! [`Image::read`]—its bytes match the build's trace (Lake's hash, [`lake_hash`]). A verified image's pointers are then
+//! relocated to where its parts are, so that its objects are usable as they are: persistent (reference count 0), which
+//! reference counting never touches.
 //!
-//! Well-formed is not well-typed: whether an object is the Lean value its reader takes it for rests on the trace, that
-//! stock Lean of this toolchain wrote these bytes.
+//! Well-formed is not well-typed: for [`Image::read`], that an object is the Lean value its reader takes it for rests
+//! on the trace (that stock Lean of this toolchain wrote these bytes) plus typed decoding; for [`Image::read_unhashed`]
+//! (used by `leanchecker` on standalone `.olean` files and by `lean --setup`'s `LEAN_PATH` fallback for untraced stock
+//! `.olean` files), it rests solely on the structural verification in `verify`, the exact toolchain header match, and
+//! the typed shape checks in [`Image::module_data`] and `Ref` accessors. In the `lean --setup` fallback path, every
+//! constant from the file still goes through leap's kernel, while its extension entries and IR are taken on the file's
+//! word and run in the elaborator (just as stock Lean takes them).
 use crate::obj::{ARRAY, MAX_CTOR_TAG, MPZ, Ref, SCALAR_ARRAY, STRING, THUNK};
 use std::path::Path;
 
@@ -18,7 +23,7 @@ const HEADER: usize = 88;
 /// The format version of the images stock Lean writes and reads.
 const VERSION: u8 = 2;
 /// The header's flags: Lean's big numbers are GMP's.
-const GMP: u8 = 1;
+pub(crate) const GMP: u8 = 1;
 
 /// The toolchain whose images are taken: its version string and the git hash of its build.
 pub struct Toolchain<'a> {
@@ -74,14 +79,30 @@ impl Image {
     /// Read the parts `files`, each with the hash its build's trace recorded, in their order (a later part points into
     /// earlier ones), and verify them for `toolchain`.
     pub fn read(files: &[(&Path, u64)], toolchain: &Toolchain) -> Result<Image, Refusal> {
+        let with_hash: Vec<(&Path, Option<u64>)> = files.iter().map(|&(p, h)| (p, Some(h))).collect();
+        Self::read_parts(&with_hash, toolchain)
+    }
+
+    /// Read the parts `files` in order and verify their exact toolchain headers, heap structure and shapes for `toolchain`
+    /// without requiring a Lake `.trace` hash (used by `leanchecker` on standalone `.olean` files and by `lean --setup`'s
+    /// `LEAN_PATH` fallback, where leap's kernel still checks every constant while extension entries and IR are taken on
+    /// the file's word and run in the elaborator).
+    pub fn read_unhashed(files: &[&Path], toolchain: &Toolchain) -> Result<Image, Refusal> {
+        let no_hash: Vec<(&Path, Option<u64>)> = files.iter().map(|&p| (p, None)).collect();
+        Self::read_parts(&no_hash, toolchain)
+    }
+
+    fn read_parts(files: &[(&Path, Option<u64>)], toolchain: &Toolchain) -> Result<Image, Refusal> {
         let mut parts: Vec<Part> = Vec::with_capacity(files.len());
         let mut hashes: Vec<[u8; 32]> = Vec::with_capacity(files.len());
         for &(path, recorded) in files {
             let bytes = std::fs::read(path).map_err(|e| Refusal(format!("{}: {e}", path.display())))?;
             let at = |what: String| Refusal(format!("{}: {what}", path.display()));
-            let actual = lake_hash(&bytes);
-            if actual != recorded {
-                return Err(at(format!("its hash {actual:016x} is not the {recorded:016x} its build recorded")));
+            if let Some(recorded) = recorded {
+                let actual = lake_hash(&bytes);
+                if actual != recorded {
+                    return Err(at(format!("its hash {actual:016x} is not the {recorded:016x} its build recorded")));
+                }
             }
             let blake = *blake3::hash(&bytes).as_bytes();
             let part = verify(bytes, toolchain, &parts).map_err(at)?;
@@ -284,7 +305,7 @@ impl Ctor {
     #[inline(always)]
     pub fn of(o: Ref<'_>) -> Ctor {
         let Some(h) = o.header() else { return Ctor::Scalar(o.unbox()); };
-        if h.tag <= MAX_CTOR_TAG { Ctor::Heap { tag: h.tag, objs: h.other as usize, size: h.cs_sz as usize } } else { Ctor::Other(h.tag) }
+        if h.tag <= MAX_CTOR_TAG { Ctor::Heap { tag: h.tag, objs: h.other as usize, size: h.size() as usize } } else { Ctor::Other(h.tag) }
     }
 }
 
@@ -462,10 +483,8 @@ mod tests {
         let array = Obj::array([Obj::scalar(7), s.clone()].into_iter());
         let bytes = Obj::<crate::containers::ByteArray>::of_slice(&[1, 2, 3]).erase();
         let root = Obj::ctor(1, [s, array, bytes], 0);
-        let mut out = crate::region::compact(root.borrow(), 0x7a00_0000_0000, &mut |_| Err("no externals".into())).unwrap().bytes;
-        out[6] = GMP;
-        out[40..80].copy_from_slice(TOOLCHAIN.githash.as_bytes());
-        out
+        let mut compactor = crate::region::Compactor::new(0x7a00_0000_0000, Vec::new());
+        compactor.compact(root.borrow(), &mut |_| Err("no externals".into()), None).unwrap().bytes
     }
 
     fn read(dir: &Path, bytes: &[u8], recorded: u64) -> Result<Image, Refusal> {

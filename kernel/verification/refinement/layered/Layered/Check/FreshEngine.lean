@@ -193,7 +193,6 @@ theorem for_context_generation {s s' : nbe.Store} {ctx : synthetic.Context}
   · obtain ⟨_, -, h⟩ := bind_eq_ok h
     obtain ⟨_, -, h⟩ := bind_eq_ok h
     obtain ⟨_, -, h⟩ := bind_eq_ok h
-    obtain ⟨_, -, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
     rfl
   · obtain ⟨_, -, h⟩ := bind_eq_ok h
@@ -219,7 +218,7 @@ theorem checker_with_safety_generation {cfg : limits.Config} {t : term.Terms} {e
   obtain ⟨store1, hs1, h⟩ := bind_eq_ok h
   obtain ⟨en, hnew, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
-  exact (engine_new_same_generation hnew).trans (new_local_context_generation hs1)
+  exact (engine_new_pool_fields hnew).1.trans (new_local_context_generation hs1)
 
 /-- A continuing checker's store has the handed store's generation. -/
 theorem checker_continuing_generation {cfg : limits.Config} {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
@@ -234,8 +233,7 @@ theorem checker_continuing_generation {cfg : limits.Config} {t : term.Terms} {ev
   obtain ⟨b, -, hil⟩ := bind_eq_ok hil
   obtain ⟨_, -, hil⟩ := bind_eq_ok hil
   cases Result.ok_injective hil
-  have := engine_new_same_generation hnew
-  exact this
+  exact (engine_new_pool_fields hnew).1
 
 theorem NatReservedOK.mono_world {W W' : World} (hX : WorldExtends W W') (h : NatReservedOK W) : NatReservedOK W' := by
   obtain ⟨hz, hs⟩ := h

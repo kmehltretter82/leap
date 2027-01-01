@@ -1,0 +1,810 @@
+//! Build, cache, and link standalone native executables through bundled LLVM (`opt`, `llc`,
+//! `rust-lld`) against stock Lean's runtime and core archives (`#![forbid(unsafe_code)]`).
+#![forbid(unsafe_code)]
+
+use crate::exe::emit_exe_module_with_refs_in_closure;
+use crate::exe_meta::{ExeModuleInfo, ExeWorld};
+use lean_rt::native::hex;
+use rustc_hash::FxHashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+const EXE_OPT: &[&str] = &["-O3", "-mtriple=x86_64-unknown-linux-gnu", "-mcpu=x86-64"];
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+const EXE_LLC: &[&str] = &[
+    "-O3",
+    "-mtriple=x86_64-unknown-linux-gnu",
+    "-mcpu=x86-64",
+    "-relocation-model=pic",
+    "-function-sections",
+    "-data-sections",
+    "-filetype=obj",
+];
+
+// Floating-point contraction stays off to match stock `LEANC_EXTRA_FLAGS` (`-ffp-contract=off`):
+// emitted IR uses plain `fmul`/`fadd` without the `contract` fast-math flag (which x86-64 honors
+// directly; passing `-fp-contract` on x86-64 only emits an llc warning), and aarch64 pins
+// `-fp-contract=off` explicitly in `EXE_LLC`.
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+const EXE_OPT: &[&str] = &["-O3", "-mtriple=aarch64-unknown-linux-gnu", "-mcpu=generic"];
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+const EXE_LLC: &[&str] = &[
+    "-O3",
+    "-mtriple=aarch64-unknown-linux-gnu",
+    "-mcpu=generic",
+    "-relocation-model=pic",
+    "-fp-contract=off",
+    "-function-sections",
+    "-data-sections",
+    "-filetype=obj",
+];
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const EXE_OPT: &[&str] = &["-O3", "-mtriple=arm64-apple-macosx14.0", "-mcpu=apple-m1"];
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const EXE_LLC: &[&str] = &[
+    "-O3",
+    "-mtriple=arm64-apple-macosx14.0",
+    "-mcpu=apple-m1",
+    "-relocation-model=pic",
+    "-function-sections",
+    "-data-sections",
+    "-filetype=obj",
+];
+
+pub fn exe_compiler_id() -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(include_bytes!("exe.rs"));
+    h.update(include_bytes!("exe_borrow.rs"));
+    h.update(include_bytes!("exe_lean_h.rs"));
+    h.update(include_bytes!("exe_build.rs"));
+    h.update(include_bytes!("exe_meta.rs"));
+    h.update(EXE_OPT.join(" ").as_bytes());
+    h.update(EXE_LLC.join(" ").as_bytes());
+    h.update(env!("LEAP_LLVM_VERSION").as_bytes());
+    *h.finalize().as_bytes()
+}
+
+/// Machine-code compilation flags mapped from Lake `moreLeancArgs` / `weakLeancArgs` onto
+/// bundled `opt` and `llc`. Harmless C-frontend flags (`-W...`, `-fbracket-depth=...`,
+/// `-mstackrealign`, `-DNDEBUG`, etc.) are accepted quietly; other unrecognized flags are
+/// recorded in `unapplied_flags` so the caller can warn once per target. Preprocessor flags
+/// (`-I`, `-D`, `-U`, `-isystem`, `-include`) are forwarded to `clang` when compiling companion
+/// `@[extern c inline]` shims.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExeCompileFlags {
+    pub opt_level: Option<String>,
+    pub mcpu: Option<String>,
+    pub mattrs: Vec<String>,
+    pub debug: bool,
+    pub frame_pointer: bool,
+    pub c_shim_args: Vec<String>,
+    pub unapplied_flags: Vec<String>,
+}
+
+fn is_quiet_leanc_flag(arg: &str) -> bool {
+    arg == "-w"
+        || arg.starts_with("-W")
+        || arg == "-DNDEBUG"
+        || arg == "-mstackrealign"
+        || arg.starts_with("-fbracket-depth=")
+        || arg.starts_with("-fvisibility=")
+        || arg.starts_with("-fdiagnostics-color")
+        || arg.starts_with("-std=")
+        || arg.starts_with("-ferror-limit=")
+        || arg.starts_with("-ftemplate-depth=")
+        || matches!(
+            arg,
+            "-fPIC"
+                | "-fpic"
+                | "-fPIE"
+                | "-fpie"
+                | "-pipe"
+                | "-c"
+                | "-fno-common"
+                | "-fwrapv"
+                | "-fno-strict-aliasing"
+                | "-ffp-contract=off"
+                | "-fdata-sections"
+                | "-ffunction-sections"
+                | "-m64"
+                | "-fcolor-diagnostics"
+                | "-fno-color-diagnostics"
+                | "-pedantic"
+                | "-pedantic-errors"
+                | "-fexceptions"
+                | "-fno-exceptions"
+                | "-frtti"
+                | "-fno-rtti"
+        )
+}
+
+impl ExeCompileFlags {
+    /// Parse machine-code flags from Lake `weakLeancArgs` followed by `leancArgs` (later flags win).
+    pub fn from_leanc_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut out = Self::default();
+        let mut iter = args.into_iter();
+        while let Some(arg) = iter.next() {
+            match arg {
+                "-O0" | "-O1" | "-O2" | "-O3" | "-Os" | "-Oz" => {
+                    out.opt_level = Some(arg.to_owned());
+                }
+                "-O" => out.opt_level = Some("-O1".to_owned()),
+                "-g" | "-g1" | "-g2" | "-g3" | "-ggdb" | "-gdwarf" => out.debug = true,
+                "-g0" => out.debug = false,
+                "-fno-omit-frame-pointer" => out.frame_pointer = true,
+                "-fomit-frame-pointer" => out.frame_pointer = false,
+                "-fbracket-depth" => {
+                    let _ = iter.next();
+                }
+                "-I" | "-D" | "-U" | "-isystem" | "-include" => {
+                    if let Some(val) = iter.next() {
+                        out.c_shim_args.push(arg.to_owned());
+                        out.c_shim_args.push(val.to_owned());
+                    }
+                }
+                _ if arg.starts_with("-gdwarf-") => out.debug = true,
+                _ if (arg.starts_with("-I")
+                    || arg.starts_with("-D")
+                    || arg.starts_with("-U"))
+                    && arg.len() > 2 =>
+                {
+                    out.c_shim_args.push(arg.to_owned());
+                }
+                _ if arg.starts_with("-isystem") && arg.len() > 8 => {
+                    out.c_shim_args.push(arg.to_owned());
+                }
+                _ => {
+                    if cfg!(target_arch = "x86_64") {
+                        if let Some(arch) = arg.strip_prefix("-march=")
+                            && !arch.is_empty()
+                        {
+                            out.mcpu = Some(arch.to_owned());
+                            continue;
+                        }
+                        if let Some(feat) = arg.strip_prefix("-mno-")
+                            && is_x86_mattr(feat)
+                        {
+                            out.mattrs.push(format!("-{feat}"));
+                            continue;
+                        }
+                        if let Some(feat) = arg.strip_prefix("-m")
+                            && is_x86_mattr(feat)
+                        {
+                            out.mattrs.push(format!("+{feat}"));
+                            continue;
+                        }
+                    } else if cfg!(target_arch = "aarch64") {
+                        if let Some(cpu) = arg.strip_prefix("-mcpu=")
+                            && !cpu.is_empty()
+                        {
+                            out.mcpu = Some(cpu.to_owned());
+                            continue;
+                        }
+                    }
+                    if !is_quiet_leanc_flag(arg) && !out.unapplied_flags.iter().any(|u| u == arg) {
+                        out.unapplied_flags.push(arg.to_owned());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn hash_into(&self, h: &mut blake3::Hasher) {
+        let opt = self.opt_level.as_deref().unwrap_or("");
+        h.update(&(opt.len() as u64).to_le_bytes()).update(opt.as_bytes());
+        let cpu = self.mcpu.as_deref().unwrap_or("");
+        h.update(&(cpu.len() as u64).to_le_bytes()).update(cpu.as_bytes());
+        h.update(&(self.mattrs.len() as u64).to_le_bytes());
+        for a in &self.mattrs {
+            h.update(&(a.len() as u64).to_le_bytes()).update(a.as_bytes());
+        }
+        h.update(&[u8::from(self.debug), u8::from(self.frame_pointer)]);
+        h.update(&(self.c_shim_args.len() as u64).to_le_bytes());
+        for a in &self.c_shim_args {
+            h.update(&(a.len() as u64).to_le_bytes()).update(a.as_bytes());
+        }
+    }
+
+    fn size_opt_attr(&self) -> Option<&'static str> {
+        match self.opt_level.as_deref() {
+            Some("-Os") => Some("optsize"),
+            Some("-Oz") => Some("minsize optsize"),
+            _ => None,
+        }
+    }
+
+    /// Codegen and preprocessor flags to pass to `clang -emit-llvm` when compiling `@[extern c inline]`
+    /// shims for bitcode linking into the module's `.llvm.o`. Always passes `-g0` so shim bitcode
+    /// has no conflicting DWARF metadata when linked into a `-g` Lean module.
+    pub fn shim_clang_args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        args.push(self.opt_level.clone().unwrap_or_else(|| "-O3".to_owned()));
+        args.push("-g0".to_owned());
+        if self.frame_pointer {
+            args.push("-fno-omit-frame-pointer".to_owned());
+        }
+        if let Some(cpu) = &self.mcpu {
+            if cfg!(target_arch = "x86_64") {
+                args.push(format!("-march={cpu}"));
+            } else if cfg!(target_arch = "aarch64") {
+                args.push(format!("-mcpu={cpu}"));
+            }
+        }
+        for attr in &self.mattrs {
+            if let Some(feat) = attr.strip_prefix('+') {
+                args.push(format!("-m{feat}"));
+            } else if let Some(feat) = attr.strip_prefix('-') {
+                args.push(format!("-mno-{feat}"));
+            }
+        }
+        args.extend(self.c_shim_args.iter().cloned());
+        args
+    }
+
+    fn opt_args(&self) -> Vec<String> {
+        let mut args: Vec<String> = EXE_OPT.iter().map(|s| (*s).to_owned()).collect();
+        if let Some(opt) = &self.opt_level {
+            // LLVM `opt` dropped `-Os`/`-Oz` in favor of `-O2` + `optsize`/`minsize` function attributes.
+            let opt_flag = match opt.as_str() {
+                "-Os" | "-Oz" => "-O2",
+                other => other,
+            };
+            if let Some(slot) = args.iter_mut().find(|a| a.starts_with("-O")) {
+                *slot = opt_flag.to_owned();
+            } else {
+                args.push(opt_flag.to_owned());
+            }
+        }
+        if let Some(cpu) = &self.mcpu {
+            let flag = format!("-mcpu={cpu}");
+            if let Some(slot) = args.iter_mut().find(|a| a.starts_with("-mcpu=")) {
+                *slot = flag;
+            } else {
+                args.push(flag);
+            }
+        }
+        if !self.mattrs.is_empty() {
+            args.push(format!("-mattr={}", self.mattrs.join(",")));
+        }
+        args
+    }
+
+    fn llc_args(&self) -> Vec<String> {
+        let mut args: Vec<String> = EXE_LLC.iter().map(|s| (*s).to_owned()).collect();
+        if let Some(opt) = &self.opt_level {
+            let llc_opt = match opt.as_str() {
+                "-Os" | "-Oz" => "-O2",
+                other => other,
+            };
+            if let Some(slot) = args.iter_mut().find(|a| a.starts_with("-O")) {
+                *slot = llc_opt.to_owned();
+            } else {
+                args.push(llc_opt.to_owned());
+            }
+        }
+        if let Some(cpu) = &self.mcpu {
+            let flag = format!("-mcpu={cpu}");
+            if let Some(slot) = args.iter_mut().find(|a| a.starts_with("-mcpu=")) {
+                *slot = flag;
+            } else {
+                args.push(flag);
+            }
+        }
+        if !self.mattrs.is_empty() {
+            args.push(format!("-mattr={}", self.mattrs.join(",")));
+        }
+        if self.debug || self.frame_pointer {
+            args.push("-frame-pointer=all".to_owned());
+        }
+        args
+    }
+}
+
+fn is_x86_mattr(feat: &str) -> bool {
+    matches!(
+        feat,
+        "sse3"
+            | "ssse3"
+            | "sse4.1"
+            | "sse4.2"
+            | "avx"
+            | "avx2"
+            | "avx512f"
+            | "avx512bw"
+            | "avx512cd"
+            | "avx512dq"
+            | "avx512vl"
+            | "fma"
+            | "bmi"
+            | "bmi2"
+            | "popcnt"
+            | "lzcnt"
+            | "aes"
+            | "sha"
+            | "f16c"
+            | "pclmul"
+            | "adx"
+            | "rdseed"
+            | "rdrnd"
+    )
+}
+
+pub struct CompileStats {
+    pub total_modules: usize,
+    pub compiled_modules: usize,
+    pub emit_ll_ms: u64,
+    pub compile_o_ms: u64,
+    pub total_ll_bytes: usize,
+}
+
+/// Emit and compile a batch of modules into cached `.o` files under `cache_dir/objects/`.
+pub fn compile_exe_modules(
+    modules: &[ExeModuleInfo<'_>],
+    world: &ExeWorld,
+    cache_dir: &Path,
+) -> Result<(Vec<PathBuf>, CompileStats), String> {
+    let objects_dir = cache_dir.join("objects");
+    let work_dir = cache_dir.join("work");
+    std::fs::create_dir_all(&objects_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&work_dir).map_err(|e| e.to_string())?;
+
+    let id = exe_compiler_id();
+    let bin = crate::tools();
+
+    let t_emit = std::time::Instant::now();
+    let mut objects = Vec::with_capacity(modules.len());
+    let mut jobs: Vec<(String, PathBuf, PathBuf)> = Vec::new();
+    let mut total_ll_bytes = 0usize;
+
+    let mut world_abi_hasher = blake3::Hasher::new();
+    world.hash_global_abi(&mut world_abi_hasher);
+    let world_abi_hash = *world_abi_hasher.finalize().as_bytes();
+
+    let mut mod_imports: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    for m in modules {
+        if let Some(mid) = world.module_id(&m.module_name) {
+            let imps: Vec<u32> = m
+                .imports
+                .iter()
+                .filter_map(|imp| world.module_id(&imp.module))
+                .collect();
+            mod_imports.insert(mid, imps);
+        }
+    }
+
+    for m in modules {
+        let mut closure = crate::exe_meta::ModSet::default();
+        let mut stack: Vec<u32> = m
+            .imports
+            .iter()
+            .filter_map(|imp| world.module_id(&imp.module))
+            .collect();
+        while let Some(cur) = stack.pop() {
+            if !closure.contains(cur) {
+                closure.insert(cur);
+                if let Some(imps) = mod_imports.get(&cur) {
+                    stack.extend(imps.iter().copied());
+                }
+            }
+        }
+        let ll = emit_exe_module_with_refs_in_closure(m, world, Some(&closure), false).ll_ir;
+        total_ll_bytes += ll.len();
+        let mut h = blake3::Hasher::new();
+        h.update(&id);
+        h.update(&world_abi_hash);
+        m.hash_meta(&mut h);
+        h.update(ll.as_bytes());
+        let key = hex(&h.finalize().as_bytes()[..16]);
+        let obj = objects_dir.join(format!("{key}.o"));
+        if !crate::used(&obj) {
+            let ll_path = work_dir.join(format!("{key}-{}.ll", leap_sys::fs::unique_name()));
+            std::fs::write(&ll_path, &ll).map_err(|e| e.to_string())?;
+            jobs.push((m.module_name.to_string(), ll_path, obj.clone()));
+        }
+        objects.push(obj);
+    }
+    let emit_ll_ms = t_emit.elapsed().as_millis() as u64;
+
+    let t_comp = std::time::Instant::now();
+    let compiled_modules = jobs.len();
+    let jobs = std::sync::Mutex::new(jobs);
+    let failed = std::sync::Mutex::new(Vec::<String>::new());
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(compiled_modules.max(1));
+
+    let default_flags = ExeCompileFlags::default();
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| loop {
+                let Some((name, ll_path, obj_path)) = jobs.lock().unwrap().pop() else {
+                    break;
+                };
+                if let Err(e) = compile_ll_to_o(&bin, &ll_path, &obj_path, &default_flags) {
+                    failed.lock().unwrap().push(format!("{name}: {e}"));
+                }
+            });
+        }
+    });
+    let failed = failed.into_inner().unwrap();
+    if !failed.is_empty() {
+        return Err(failed.join("\n"));
+    }
+    let compile_o_ms = t_comp.elapsed().as_millis() as u64;
+
+    Ok((
+        objects,
+        CompileStats {
+            total_modules: modules.len(),
+            compiled_modules,
+            emit_ll_ms,
+            compile_o_ms,
+            total_ll_bytes,
+        },
+    ))
+}
+
+/// Attach `optsize` or `minsize optsize` function attributes to every `define` line for `-Os`/`-Oz`.
+fn apply_size_opt_attrs(ll_src: &str, attr: &str) -> String {
+    let mut out = String::with_capacity(ll_src.len() + 1024);
+    for line in ll_src.lines() {
+        if line.starts_with("define ") && line.ends_with(" {") {
+            if let Some(pos) = line.rfind(" !dbg ") {
+                out.push_str(&line[..pos]);
+                out.push(' ');
+                out.push_str(attr);
+                out.push_str(&line[pos..]);
+            } else {
+                out.push_str(&line[..line.len() - 2]);
+                out.push(' ');
+                out.push_str(attr);
+                out.push_str(" {");
+            }
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Compile in-memory LLVM IR text directly to a relocatable object file `obj` via bundled `opt`/`llc`,
+/// writing atomically through a temporary file next to `obj`.
+pub fn compile_ll_str_to_obj(ll_src: &str, obj: &Path, flags: &ExeCompileFlags) -> Result<(), String> {
+    compile_ll_str_with_bc_to_obj(ll_src.to_owned(), None, obj, flags)
+}
+
+/// Compile in-memory LLVM IR text, optionally linked with companion LLVM bitcode `extra_bc` via
+/// bundled `llvm-link` (so `@[extern c inline]` shims inline directly into their callers), to a
+/// relocatable object file `obj` via bundled `opt`/`llc`. Takes ownership of `ll_src` so the IR
+/// string is freed as soon as it is written to disk, before `llvm-link`/`opt`/`llc` run.
+pub fn compile_ll_str_with_bc_to_obj(
+    ll_src: String,
+    extra_bc: Option<&Path>,
+    obj: &Path,
+    flags: &ExeCompileFlags,
+) -> Result<(), String> {
+    let bin = crate::tools();
+    if let Some(parent) = obj.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let ll = obj.with_extension(format!("ll.tmp.{}", leap_sys::fs::unique_name()));
+    if let Some(attr) = flags.size_opt_attr() {
+        let patched = apply_size_opt_attrs(&ll_src, attr);
+        drop(ll_src);
+        std::fs::write(&ll, &patched).map_err(|e| format!("{}: {e}", ll.display()))?;
+    } else {
+        std::fs::write(&ll, &ll_src).map_err(|e| format!("{}: {e}", ll.display()))?;
+        drop(ll_src);
+    }
+    let linked = if let Some(shim_bc) = extra_bc {
+        let linked_bc = obj.with_extension(format!("linked.{}.bc", leap_sys::fs::unique_name()));
+        let link_res = crate::run(
+            Command::new(bin.join("llvm-link"))
+                .arg(&ll)
+                .arg(shim_bc)
+                .arg("-o")
+                .arg(&linked_bc),
+        );
+        let _ = std::fs::remove_file(&ll);
+        if let Err(e) = link_res {
+            let _ = std::fs::remove_file(&linked_bc);
+            return Err(e);
+        }
+        linked_bc
+    } else {
+        ll
+    };
+    compile_ll_to_o(&bin, &linked, obj, flags)
+}
+
+fn compile_ll_to_o(bin: &Path, ll: &Path, obj: &Path, flags: &ExeCompileFlags) -> Result<(), String> {
+    let bc = obj.with_extension(format!("opt.{}.bc", leap_sys::fs::unique_name()));
+    let tmp = obj.with_extension(format!("o.tmp{}", leap_sys::fs::unique_name()));
+    let opt_args = flags.opt_args();
+    let llc_args = flags.llc_args();
+    let res = crate::run(Command::new(bin.join("opt")).args(&opt_args).arg(ll).arg("-o").arg(&bc))
+        .and_then(|()| crate::run(Command::new(bin.join("llc")).args(&llc_args).arg(&bc).arg("-o").arg(&tmp)))
+        .and_then(|()| std::fs::rename(&tmp, obj).map_err(|e| e.to_string()));
+    let _ = std::fs::remove_file(&bc);
+    let _ = std::fs::remove_file(ll);
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+fn linux_dyn_linker() -> &'static str {
+    #[cfg(target_arch = "x86_64")]
+    {
+        "/lib64/ld-linux-x86-64.so.2"
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        "/lib/ld-linux-aarch64.so.1"
+    }
+}
+
+/// Link options for `link_executable`.
+#[derive(Clone, Debug)]
+pub struct LinkOptions<'a> {
+    /// Stock Lean toolchain `lib/` directory containing glibc stubs, CRT objects, and support archives.
+    pub sysroot: &'a Path,
+    /// Export dynamic symbols (`--export-dynamic`) for `supportInterpreter`.
+    pub export_dynamic: bool,
+}
+
+/// Collect stock runtime/support archive paths from a Lean toolchain or executable kit directory.
+///
+/// Order matches stock `Lean.Compiler.FFI.getBuiltinLinkerFlags (linkStatic := true)`, omitting
+/// `libLean.a`, `libLake.a`, `libleancpp.a`, `libStd.a` unless requested.
+pub fn stock_runtime_archives(
+    stock_root: &Path,
+    need_std: bool,
+    need_lean: bool,
+    need_lake: bool,
+) -> Result<Vec<PathBuf>, String> {
+    let lib = stock_root.join("lib");
+    let lib_lean = lib.join("lean");
+    let req = |p: PathBuf| -> Result<PathBuf, String> {
+        if p.is_file() {
+            Ok(p)
+        } else {
+            Err(format!("missing stock archive {}", p.display()))
+        }
+    };
+    let mut out = Vec::new();
+    if need_lake {
+        out.push(req(lib_lean.join("libLake.a"))?);
+    }
+    if need_lean {
+        out.push(req(lib_lean.join("libleancpp.a"))?);
+        out.push(req(lib_lean.join("libLean.a"))?);
+        let export_a = lib_lean.join("libLeanExport.a");
+        if export_a.is_file() {
+            out.push(export_a);
+        }
+    }
+    if need_std || need_lean || need_lake {
+        out.push(req(lib_lean.join("libStd.a"))?);
+    }
+    out.push(req(lib_lean.join("libInit.a"))?);
+    out.push(req(lib_lean.join("libleanrt.a"))?);
+    for name in [
+        "libgmp.a",
+        "libuv.a",
+        "libssl.a",
+        "libcrypto.a",
+        "libc++.a",
+        "libc++abi.a",
+        "libunwind.a",
+    ] {
+        out.push(req(lib.join(name))?);
+    }
+    Ok(out)
+}
+
+fn find_sysroot_file(sr: &Path, name: &str) -> Result<PathBuf, String> {
+    let direct = sr.join(name);
+    if direct.is_file() {
+        return Ok(direct);
+    }
+    let clang_dir = sr.join("clang");
+    if let Ok(vers) = std::fs::read_dir(&clang_dir) {
+        for v in vers.flatten() {
+            let lib_dir = v.path().join("lib");
+            if let Ok(triples) = std::fs::read_dir(&lib_dir) {
+                for t in triples.flatten() {
+                    let cand = t.path().join(name);
+                    if cand.is_file() {
+                        return Ok(cand);
+                    }
+                }
+            }
+        }
+    }
+    Err(format!("missing {name} under {}", sr.display()))
+}
+
+/// Link project `.o` files, stock archives, and optional user `.o`/`.a` inputs into a standalone
+/// Linux native executable using bundled `rust-lld` against the stock toolchain sysroot.
+pub fn link_executable(
+    project_objs: &[PathBuf],
+    runtime_libs: &[PathBuf],
+    extra_inputs: &[PathBuf],
+    opts: &LinkOptions<'_>,
+    output: &Path,
+) -> Result<(), String> {
+    let bin = crate::tools();
+    let lld = bin.join("rust-lld");
+    let tmp = output.with_extension(format!("tmp.{}", leap_sys::fs::unique_name()));
+    if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+
+    let sr = opts.sysroot;
+    let req = |p: PathBuf| -> Result<PathBuf, String> {
+        if p.is_file() {
+            Ok(p)
+        } else {
+            Err(format!("missing sysroot file {}", p.display()))
+        }
+    };
+    let scrt1 = req(sr.join("Scrt1.o"))?;
+    let crti = req(sr.join("crti.o"))?;
+    let crtbegin = find_sysroot_file(sr, "clang_rt.crtbegin.o")?;
+    let crtend = find_sysroot_file(sr, "clang_rt.crtend.o")?;
+    let crtn = req(sr.join("crtn.o"))?;
+    let builtins = find_sysroot_file(sr, "libclang_rt.builtins.a")?;
+    let glibc = sr.join("glibc");
+    let libc_nonshared = req(glibc.join("libc_nonshared.a"))?;
+    let libpthread_nonshared = req(glibc.join("libpthread_nonshared.a"))?;
+    let ld_so = req(glibc.join("ld.so"))?;
+    let _ = ld_so;
+
+    let mut cmd = Command::new(&lld);
+    cmd.args([
+        "-flavor",
+        "gnu",
+        "-pie",
+        "--eh-frame-hdr",
+        "--gc-sections",
+        "-dynamic-linker",
+        linux_dyn_linker(),
+    ]);
+    if opts.export_dynamic {
+        cmd.arg("--export-dynamic");
+    }
+    cmd.arg("-o")
+        .arg(&tmp)
+        .arg(&scrt1)
+        .arg(&crti)
+        .arg(&crtbegin)
+        .arg(format!("-L{}", glibc.display()))
+        .arg(format!("-L{}", sr.display()))
+        .args(project_objs)
+        .args(extra_inputs)
+        .arg("--start-group")
+        .args(runtime_libs)
+        .arg(&builtins)
+        .arg("--end-group")
+        .args([
+            "-lm",
+            "-lpthread",
+            "-ldl",
+            "-lrt",
+            "-lc",
+        ])
+        .arg(&libc_nonshared)
+        .args(["--as-needed", "-l:ld.so", "--no-as-needed"])
+        .arg(&libpthread_nonshared)
+        .arg(&crtend)
+        .arg(&crtn);
+
+    crate::run(&mut cmd)?;
+    std::fs::rename(&tmp, output).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_leanc_args_maps_machine_code_flags() {
+        let f = ExeCompileFlags::from_leanc_args([
+            "-O3",
+            "-DNDEBUG",
+            "-fbracket-depth=512",
+            "-mstackrealign",
+            "-O1",
+            "-g",
+            "-Wunused",
+        ]);
+        assert_eq!(f.opt_level.as_deref(), Some("-O1"));
+        assert!(f.debug);
+        assert!(f.unapplied_flags.is_empty(), "{:?}", f.unapplied_flags);
+        assert!(f.opt_args().iter().any(|a| a == "-O1"));
+        assert!(f.llc_args().iter().any(|a| a == "-O1"));
+        assert!(f.llc_args().iter().any(|a| a == "-frame-pointer=all"));
+
+        let f_warn = ExeCompileFlags::from_leanc_args([
+            "-Wall",
+            "-fsanitize=address",
+            "-fprofile-instr-generate",
+            "-fcoverage-mapping",
+            "-ffast-math",
+            "-fstack-protector-strong",
+            "-pg",
+            "-fsanitize=address",
+            "-fbracket-depth=512",
+            "-mstackrealign",
+            "-DNDEBUG",
+        ]);
+        assert_eq!(
+            f_warn.unapplied_flags,
+            vec![
+                "-fsanitize=address",
+                "-fprofile-instr-generate",
+                "-fcoverage-mapping",
+                "-ffast-math",
+                "-fstack-protector-strong",
+                "-pg",
+            ]
+        );
+
+        let f_os = ExeCompileFlags::from_leanc_args(["-Os", "-g", "-g0", "-DFOO=1", "-I", "/tmp/inc"]);
+        assert_eq!(f_os.opt_level.as_deref(), Some("-Os"));
+        assert!(!f_os.debug);
+        assert_eq!(f_os.size_opt_attr(), Some("optsize"));
+        assert!(f_os.opt_args().iter().any(|a| a == "-O2"));
+        assert!(f_os.llc_args().iter().any(|a| a == "-O2"));
+        assert_eq!(f_os.c_shim_args, vec!["-DFOO=1", "-I", "/tmp/inc"]);
+        assert!(f_os.shim_clang_args().iter().any(|a| a == "-Os"));
+        assert!(f_os.shim_clang_args().iter().any(|a| a == "-DFOO=1"));
+
+        let f_oz = ExeCompileFlags::from_leanc_args(["-Oz"]);
+        assert_eq!(f_oz.size_opt_attr(), Some("minsize optsize"));
+        let patched = apply_size_opt_attrs(
+            "define dso_local i32 @f(i32 %x) nounwind !dbg !6 {\n  ret i32 %x\n}\n",
+            "optsize",
+        );
+        assert!(
+            patched.contains("define dso_local i32 @f(i32 %x) nounwind optsize !dbg !6 {"),
+            "{patched}"
+        );
+
+        #[cfg(target_arch = "x86_64")]
+        {
+            let f_arch = ExeCompileFlags::from_leanc_args(["-march=x86-64-v3", "-mavx2", "-mno-fma"]);
+            assert_eq!(f_arch.mcpu.as_deref(), Some("x86-64-v3"));
+            assert_eq!(f_arch.mattrs, vec!["+avx2", "-fma"]);
+            assert!(f_arch.opt_args().iter().any(|a| a == "-mcpu=x86-64-v3"));
+            assert!(f_arch.llc_args().iter().any(|a| a == "-mattr=+avx2,-fma"));
+        }
+    }
+
+    #[test]
+    fn compile_ll_str_to_obj_handles_opt_levels_and_size_attrs() {
+        let dir = std::env::temp_dir().join(format!("leap-opt-flags-{}", leap_sys::fs::unique_name()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ll = "define dso_local i32 @f(i32 %x) nounwind {\n  %y = add i32 %x, 1\n  ret i32 %y\n}\n";
+        for args in [
+            vec!["-O0"],
+            vec!["-O1"],
+            vec!["-O2"],
+            vec!["-O3"],
+            vec!["-Os"],
+            vec!["-Oz"],
+        ] {
+            let flags = ExeCompileFlags::from_leanc_args(args.iter().copied());
+            let obj = dir.join(format!("out{}.o", args[0]));
+            compile_ll_str_to_obj(ll, &obj, &flags).unwrap_or_else(|e| panic!("failed {:?}: {e}", args));
+            assert!(obj.is_file());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

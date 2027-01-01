@@ -720,6 +720,7 @@ theorem derives_mono_known {W : Layered.Nbe.World} {knW : nbe.Known}
   | whnfRefl => exact .whnfRefl
   | whnfStep _ _ ih1 ih2 => exact .whnfStep ih1 ih2
   | stepLocal _ _ h3 ih1 ih2 => exact .stepLocal ih1 ih2 h3
+  | stepLet _ ih => exact .stepLet ih
   | stepProj _ _ _ ih1 ih2 ih3 => exact .stepProj ih1 ih2 ih3
   | stepNative h1 h2 h3 _ _ h6 ih1 ih2 =>
     exact .stepNative h1 h2 h3 ih1 ih2 (nativeResult_mono_known hExt h6)
@@ -782,12 +783,10 @@ theorem derives_mono_known {W : Layered.Nbe.World} {knW : nbe.Known}
   | convNatPred h1 h2 _ _ ih1 ih2 =>
     exact .convNatPred (natPredV_mono_known hExt h1) (natPredV_mono_known hExt h2) ih1 ih2
   | convProof h1 h2 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 => exact .convProof h1 h2 ih1 ih2 ih3 ih4 ih5
-  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
-    exact .convEta ih1 ih2 h3 ih3 ih4 ih5 ih6 h8 h9 h10 h11 h12
-      ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14
-  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
-    exact .convEtaR ih1 ih2 h3 ih3 ih4 ih5 ih6 h8 h9 h10 h11 h12
-      ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14
+  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
+    exact .convEta ih1 ih2 h3 ih3 ih4 ih5 ih6 h8 h9 h10 h11 h12 ih7 ih8 ih9 ih10
+  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
+    exact .convEtaR ih1 ih2 h3 ih3 ih4 ih5 ih6 h8 h9 h10 h11 h12 ih7 ih8 ih9 ih10
   | convNatL h1 _ ih => exact .convNatL (natCtor_mono_known hExt h1) ih
   | convNatR h1 _ ih => exact .convNatR (natCtor_mono_known hExt h1) ih
   | convStrL _ _ _ ih1 ih2 ih3 => exact .convStrL ih1 ih2 ih3
@@ -832,6 +831,7 @@ theorem derives_mono_known {W : Layered.Nbe.World} {knW : nbe.Known}
   | headConst h1 h2 h3 _ ih => exact .headConst h1 h2 h3 ih
   | headProj _ _ ih1 ih2 => exact .headProj ih1 ih2
   | headStuck _ ih => exact .headStuck ih
+  | headLet => exact .headLet
   | inferBound h1 h2 _ ih => exact .inferBound h1 h2 ih
   | inferFree h1 h2 h3 => exact .inferFree h1 h2 h3
   | inferSort h1 h2 h3 =>

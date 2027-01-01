@@ -44,6 +44,7 @@ theorem engineWorld_matches_with_authorization {en : nbe.Engine} {rows : U32 →
   viewMask := world_viewMask (fun _ _ h => h) hok.terms hnb.1
   packedMask := world_packedMask (fun _ _ h => h) hok.terms hnb.1
   packedShortBoundLe := world_packedShortBoundLe (fun _ _ h => h) hok.terms hnb.1
+  packedLooseBound := world_packedLooseBound (fun _ _ h => h) hok.terms hnb.1
   levelZero := engineWorld_levelZero hlw
   levelDefined := engineWorld_levelDefined hok hlw
   argsDefined := engineWorld_argsDefined hok hlw
@@ -166,7 +167,7 @@ theorem engine_new_overlay_fields {cfg : limits.Config} {t : term.Terms} {ev : e
   obtain ⟨o1, ho1, hk⟩ := bind_eq_ok hk
   obtain ⟨s8, hs8, hk⟩ := bind_eq_ok hk
   obtain ⟨s9, hs9, hk⟩ := bind_eq_ok hk
-  iterate 7 obtain ⟨_, _, hk⟩ := bind_eq_ok hk
+  iterate 8 obtain ⟨_, _, hk⟩ := bind_eq_ok hk
   cases Result.ok_injective hk
   subst hf1 he2 hc2
   simp only [lift] at hs4 hs6 hs8 hs9

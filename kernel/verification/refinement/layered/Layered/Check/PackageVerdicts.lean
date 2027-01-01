@@ -123,7 +123,7 @@ private theorem stageStoreResult {inp : parse.Input} {checks store rest : nbe.St
     obtain ⟨_, _, known⟩ := bind_eq_ok known
     exact (Result.ok_injective known).symm
   cases keyIs
-  simp only [Layered.Nbe.verdict_known_eq, bind_ok] at run
+  simp only [Layered.Nbe.verdict_known_eq, lift, bind_ok] at run
   change (if decide (ctx.known = inp.base_verdicts.1) = true then _ else _) = _ at run
   split at run
   · rename_i hkey
@@ -299,7 +299,7 @@ theorem stage_store_fresh_fieldsP {inp : parse.Input} {ctx : synthetic.Context}
   have freshSrc := Leap.Host.Transfer.nbe.Store.Insts.CoreDefaultDefault.default_src legal freshRun
   have seededShape := (Result.ok_injective (body_lift_ok tail).1).symm
   obtain ⟨selected, _, select, stagedShape⟩ := stage_store_fields select
-  have generation := (Layered.Nbe.store_default_spec freshSrc).2.2.2
+  have generation := (Layered.Nbe.store_default_spec freshSrc).2.2.2.1
   rw [seededShape] at select
   unfold nbe.Store.for_context at select
   simp only [generation, core.option.Option.is_some_and, bind_ok, Bool.false_eq_true, ↓reduceIte] at select
@@ -426,9 +426,11 @@ def StoreInvAt (ctx : synthetic.Context) (t : term.Terms) (ev : env.Environment)
 theorem reset_keeping_verdicts_spec {before after : nbe.Store}
     (hs : nbe.Store.reset_keeping_verdicts before = Result.ok after) :
     (∃ fresh, nbe.Store.Insts.CoreDefaultDefault.default = Result.ok fresh ∧
-      after = { fresh with native := before.native, verdict_known := before.verdict_known }) ∧
+      after = { fresh with
+          seed := before.seed, speculative := before.speculative, native := before.native, verdict_known := before.verdict_known }) ∧
     (∀ W ev, NativeOK W ⟨after, ev⟩ → StoreInv W Ghost.init after ev) := by
   unfold nbe.Store.reset_keeping_verdicts at hs
+  simp only [core.option.Option.take, Aeneas.Std.uncurry_apply_pair] at hs
   obtain ⟨⟨old, replacement⟩, htake, hs⟩ := bind_eq_ok hs
   unfold core.mem.take at htake
   obtain ⟨_, _, htake⟩ := bind_eq_ok htake

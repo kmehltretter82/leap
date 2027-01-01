@@ -61,6 +61,7 @@ theorem Derives.with_context {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ
   | whnfRefl => intro c; exact .whnfRefl
   | whnfStep _ _ ih1 ih2 => intro c; exact .whnfStep (ih1 c) (ih2 c)
   | stepLocal _ _ h3 ih1 ih2 => intro c; exact .stepLocal (ih1 c) (ih2 c) h3
+  | stepLet _ ih => intro c; exact .stepLet (ih c)
   | stepProj _ _ _ ih1 ih2 ih3 => intro c; exact .stepProj (ih1 c) (ih2 c) (ih3 c)
   | stepSucc h1 h2 h3 h4 h5 _ ih => intro c; exact .stepSucc h1 h2 h3 h4 h5 (ih c)
   | stepNative h1 h2 h3 _ _ h6 ih1 ih2 => intro c; exact .stepNative h1 h2 h3 (ih1 c) (ih2 c) h6
@@ -128,14 +129,12 @@ theorem Derives.with_context {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ
     intro c; exact .convNatPred h1 h2 (fun hd => ih1 hd c) (fun hd => ih2 hd c)
   | convProof h1 h2 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro c; exact .convProof h1 h2 (ih1 c) (ih2 c) (ih3 c) (fun hd => ih4 hd c) (fun hd => ih5 hd c)
-  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
+  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     intro c; exact .convEta (ih1 c) (ih2 c) h3 (ih3 c) (ih4 c) (fun hd => ih5 hd c) (fun hd => ih6 hd c)
-      h8 h9 h10 h11 h12 (ih7 c) (ih8 c) (ih9 c) (ih10 c)
-      (fun hd => ih11 hd c) (fun hd => ih12 hd c) (fun hd => ih13 hd c) (fun hd => ih14 hd c)
-  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
+      h8 h9 h10 h11 h12 (ih7 c) (ih8 c) (fun hd => ih9 hd c) (fun hd => ih10 hd c)
+  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     intro c; exact .convEtaR (ih1 c) (ih2 c) h3 (ih3 c) (ih4 c) (fun hd => ih5 hd c) (fun hd => ih6 hd c)
-      h8 h9 h10 h11 h12 (ih7 c) (ih8 c) (ih9 c) (ih10 c)
-      (fun hd => ih11 hd c) (fun hd => ih12 hd c) (fun hd => ih13 hd c) (fun hd => ih14 hd c)
+      h8 h9 h10 h11 h12 (ih7 c) (ih8 c) (fun hd => ih9 hd c) (fun hd => ih10 hd c)
   | convNatL h1 _ ih => intro c; exact .convNatL h1 (ih c)
   | convNatR h1 _ ih => intro c; exact .convNatR h1 (ih c)
   | convStrL _ _ _ ih1 ih2 ih3 => intro c; exact .convStrL (ih1 c) (ih2 c) (ih3 c)
@@ -185,6 +184,7 @@ theorem Derives.with_context {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ
   | headConst h1 h2 h3 _ ih => intro c; exact .headConst h1 h2 h3 (ih c)
   | headProj _ _ ih1 ih2 => intro c; exact .headProj (ih1 c) (ih2 c)
   | headStuck _ ih => intro c; exact .headStuck (ih c)
+  | headLet => intro _; exact .headLet
   | inferBound h1 h2 _ ih => intro c; exact .inferBound h1 h2 (ih c)
   | inferFree h1 h2 h3 => intro c; exact .inferFree h1 h2 h3
   | inferSort h1 h2 h3 => intro c; exact .inferSort h1 h2 h3
@@ -268,7 +268,7 @@ private theorem store_clear_levels {s s' : nbe.Store} (h : nbe.Store.clear s = o
     LevelArenaWF s'.u.levels := by
   unfold nbe.Store.clear at h
   obtain ⟨u, hu, h⟩ := bind_eq_ok h
-  iterate 58 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  iterate 59 obtain ⟨_, _, h⟩ := bind_eq_ok h
   rcases s.last_scope with ⟨_, _, _, _⟩
   dsimp only at h
   unfold nbe.Store.init at h
@@ -317,7 +317,7 @@ theorem store_clear_pruned {s s' : nbe.Store} (h : nbe.Store.clear s = ok s') :
   unfold nbe.Store.clear at h
   iterate 9 obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨pc, hpc, h⟩ := bind_eq_ok h
-  iterate 49 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  iterate 50 obtain ⟨_, _, h⟩ := bind_eq_ok h
   rcases s.last_scope with ⟨_, _, _, _⟩
   dsimp only at h
   unfold nbe.Store.init at h
@@ -351,7 +351,7 @@ theorem store_clear_inv {W : World} {G : Ghost} {s s' : nbe.Store} {env : env.En
     (hinv : StoreInv W G s env) (h : nbe.Store.clear s = ok s') :
     StoreInv W Ghost.init s' env ∧ s'.context = 0#u32 ∧
       s'.signatures = s.signatures ∧ s'.native = s.native ∧ s'.generation = s.generation := by
-  obtain ⟨hpost, hsig, hnat, hgen⟩ := store_clear_spec hinv.clearable h
+  obtain ⟨hpost, hsig, hnat, hgen, _⟩ := store_clear_spec hinv.clearable h
   exact ⟨storeInv_of_post_init hpost (store_clear_pruned h) (store_clear_levels h) (nativeOK_transfer hinv hnat)
     (signaturesOK_reset hinv hsig), hpost.empty.context, hsig, hnat, hgen⟩
 
@@ -363,6 +363,7 @@ theorem store_release_values_inv {W : World} {G : Ghost} {s s' : nbe.Store}
     StoreInv W Ghost.init s' env ∧ s'.context = 0#u32 ∧
       s'.signatures = s.signatures ∧ s'.native = s.native ∧ s'.generation = s.generation := by
   unfold nbe.Store.release_values core.mem.take at h
+  simp only [core.option.Option.take, Aeneas.Std.uncurry_apply_pair] at h
   obtain ⟨⟨hm, _⟩, hhm, h⟩ := bind_eq_ok h
   obtain ⟨_, _, hhm⟩ := bind_eq_ok hhm
   cases Result.ok_injective hhm
@@ -374,6 +375,7 @@ theorem store_release_values_inv {W : World} {G : Ghost} {s s' : nbe.Store}
   obtain ⟨hpost, _, _, _⟩ := store_default_spec hs1
   have hpost' :
       StorePostInit { s1 with
+        seed := s.seed, speculative := s.speculative,
         native := s.native, signatures := s.signatures,
         generation := s.generation, verdict_known := s.verdict_known } := by
     cases hpost with
@@ -1811,6 +1813,10 @@ theorem check_telescope_sound (W : World)
                  cases Result.ok_injective hs
                  exact ⟨G3, hp3, fun l hl => hout3 l hl, fun e he => herr3 e he⟩
                | Err _ =>
+                 obtain ⟨_, _, hs⟩ := bind_eq_ok hs
+                 split at hs
+                 · cases Result.ok_injective hs
+                   exact ⟨G3, hp3, (fun _ no => by cases no), fun _ _ => herr3 _ rfl⟩
                  cases Result.ok_injective hs
                  refine ⟨G3, hp3.trans (EnginePost.of_failure hp3.inv), (fun l hl => by cases hl),
                    fun _ _ fo hfo => ?_⟩

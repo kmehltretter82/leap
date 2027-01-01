@@ -56,7 +56,7 @@ pub(crate) fn poll_nowait<H: Host>(rt: &mut Rt<H>) -> R<()> {
 
 /// `EST.Out.ok v`.
 pub(crate) fn ok_value<T>(v: Obj<T>) -> R<Obj> {
-    Ok(Obj::<crate::view::IoResult<T>>::ok(v).erase())
+    Ok(Obj::<crate::view::IoResult<T>>::ok(v).erase_any())
 }
 /// `Except.ok v`.
 pub(crate) fn except_ok(v: Obj) -> Obj {
@@ -87,6 +87,7 @@ pub(crate) fn resolve_with_code<H: Host>(rt: &mut Rt<H>, promise: Ref<'_, Promis
 crate::prim! {
     /// `Std.Internal.UV.Loop.configure (options)`: { accumulateIdleTime, blockSigProfSignal : Bool }.
     pub(crate) fn loop_configure(rt, options: crate::obj::Obj, _w: crate::typed::Erased) -> crate::obj::Obj {
+        rt.check_reader_side_effect()?;
         let o = options.borrow();
         let r = ffi::loop_configure(o.scalar_field::<u8>(0, 0) != 0, o.scalar_field::<u8>(0, 1) != 0);
         if r != 0 { return uv_fail(r); }

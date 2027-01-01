@@ -137,15 +137,25 @@ fn mapped_constants<C: Core>(h: &mut H<C>, root: &LazyValue) -> Vec<crate::name:
     meta.env().lazy_constants(meta.st_ref(), m, root.source.1)
 }
 
-// Compiled callers of getUsedConstants can run its entire fold in native code.
-// Read the same distinct names in first-visit order directly from the mapped root.
+// Expr.getUsedConstants and Expr.getUsedConstantsAsSet visit the same distinct names
+// in first-occurrence order. Read a mapped expression without decoding the graph.
+fn used_names<C: Core>(h: &mut H<C>, e: Ref<'_, lean_rt::views::Expr>) -> Option<Obj<lean_rt::view::Array<lean_rt::views::Name>>> {
+    let root = e.erase().external::<LazyValue>()?;
+    let names = mapped_constants(h, root.get());
+    Some(Obj::array_of(names.into_iter().map(|n| super::syntax::lean_name_owned(h, n))))
+}
+
 lean_rt::prim! {
     pub(super) fn used_constants[C: Core](rt: H<C>) for lean_rt::overrides::ExprUsedConstants => (e) -> Obj<lean_rt::view::Array<lean_rt::views::Name>> {
-        let Some(root) = e.borrow().erase().external::<LazyValue>() else {
-            return rt.fallback_fn((e,));
-        };
-        let names = mapped_constants(&mut rt.host, root.get());
-        Ok(Obj::array_of(names.into_iter().map(|n| super::syntax::lean_name_owned(&mut rt.host, n))))
+        let Some(names) = used_names(&mut rt.host, e.borrow()) else { return rt.fallback_fn((e,)); };
+        Ok(names)
+    }
+}
+
+lean_rt::prim! {
+    pub(super) fn used_constants_as_set[C: Core](rt: H<C>) for lean_rt::overrides::ExprUsedConstantsAsSet => (e) -> Obj<lean_rt::views::TreeImpl<lean_rt::views::Name, lean_rt::obj::Any>> {
+        let Some(names) = used_names(&mut rt.host, e.borrow()) else { return rt.fallback_fn((e,)); };
+        lean_rt::calls::name_set_of_array(rt, names.borrow())
     }
 }
 
@@ -183,18 +193,26 @@ fn built<'a, C: Core>(rt: &mut Rt<H<C>>, addr: usize, l: &'a LazyValue) -> R<Ref
         if let Some(&handle) = rt.host.exts.lazy_type_handles.get(&addr) {
             return Ok(handle);
         }
-        return super::env::import_work(rt, |rt| {
-            let e = decode(&mut rt.host, l);
+        if let Some(&b) = l.built.get() { return Ok(b.get()); }
+        let e = super::env::import_work(rt, |rt| Ok(decode(&mut rt.host, l)))?;
+        if rt.elab().m.st_ref().ex.is_stable(e) {
             let handle = handles::term(&mut rt.host, e).erase().persist();
             rt.host.exts.lazy_type_handles.insert(addr, handle);
-            Ok(handle)
-        });
+            return Ok(handle);
+        }
+        // A private decode has no handle that could outlive this read. Share
+        // the Lean graph of that type just as for values.
+        return publish(rt, l, e);
     }
     if let Some(&b) = l.built.get() {
         return Ok(b.get());
     }
+    let e = super::env::import_work(rt, |rt| Ok(decode(&mut rt.host, l)))?;
+    publish(rt, l, e)
+}
+
+fn publish<'a, C: Core>(rt: &mut Rt<H<C>>, l: &'a LazyValue, e: Expr) -> R<Ref<'a>> {
     super::env::import_work(rt, |rt| {
-        let e = decode(&mut rt.host, l);
         let mut graph = Some(genuine(rt, e)?);
         // Only the initialization that wins makes its graph persistent: another thread's graph of the same value, built
         // meanwhile, stays owned and is dropped here.
@@ -403,16 +421,16 @@ mod tests {
                 assert_eq!(handles::expr_data(rt, root1.borrow()).unwrap(), handles::expr_data(rt, handle1.borrow().erase()).unwrap());
                 let dom_lazy = handles::proj(rt, root1.borrow(), 1).unwrap().to_owned();
                 let dom_handle = handles::proj(rt, handle1.borrow().erase(), 1).unwrap().to_owned();
-                assert_eq!(handles::to_expr(&mut rt.host, dom_lazy.borrow()).unwrap(), handles::to_expr(&mut rt.host, dom_handle.borrow()).unwrap());
+                assert_eq!(handles::to_expr_closed(&mut rt.host, dom_lazy.borrow()).unwrap(), handles::to_expr_closed(&mut rt.host, dom_handle.borrow()).unwrap());
                 // The runtime keeps the resolved handle alive across `collect_lasting`.
                 drop(handle1);
                 rt.host.hs.collect_lasting();
                 let dom_after_gc = handles::proj(rt, root1.borrow(), 1).unwrap().to_owned();
-                assert_eq!(handles::to_expr(&mut rt.host, dom_after_gc.borrow()).unwrap(), handles::to_expr(&mut rt.host, dom_lazy.borrow()).unwrap());
+                assert_eq!(handles::to_expr_closed(&mut rt.host, dom_after_gc.borrow()).unwrap(), handles::to_expr_closed(&mut rt.host, dom_lazy.borrow()).unwrap());
                 let handle1 = handles::term(&mut rt.host, e1);
                 let body_lazy = handles::proj(rt, root1.borrow(), 2).unwrap().to_owned();
                 let body_handle = handles::proj(rt, handle1.borrow().erase(), 2).unwrap().to_owned();
-                assert_eq!(handles::to_expr(&mut rt.host, body_lazy.borrow()).unwrap(), handles::to_expr(&mut rt.host, body_handle.borrow()).unwrap());
+                assert_eq!(handles::to_expr_closed(&mut rt.host, body_lazy.borrow()).unwrap(), handles::to_expr_closed(&mut rt.host, body_handle.borrow()).unwrap());
                 let native1 = handles::native_term(rt, root1.borrow()).unwrap();
                 assert!(!native1.borrow().is_external());
                 assert_eq!(rt.host.exts.lazy_values.built[TYPE], 0, "lazy type must stay handle-backed");

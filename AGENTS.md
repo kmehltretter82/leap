@@ -4,7 +4,7 @@ Notes for coding agents, and people, working on leap. [CONTRIBUTING.md](CONTRIBU
 
 ## Build
 
-leap runs on Linux x86-64 with AVX2. The Rust toolchain is pinned in `leap/rust-toolchain.toml` (rustup picks it up), and the Lean toolchain in `leap/lean-meta/lean-toolchain` (elan picks it up).
+leap runs on Linux, on x86-64 with AVX2 and on aarch64, each with its own release build and binary cache ([release/README.md](release/README.md)). The Rust toolchain is pinned in `leap/rust-toolchain.toml` (rustup picks it up), and the Lean toolchain in `leap/lean-meta/lean-toolchain` (elan picks it up).
 
 ```sh
 cd leap
@@ -17,7 +17,7 @@ Build on a machine with enough cores and memory: a release build of `leap-elab` 
 
 ## Test
 
-- Unit tests: `cargo test --release --lib --bins` in `leap/` and in `leap/lean-rt/`, `cargo test --release --locked` in `kernel/` (`bench/gate/unit-tests.sh` runs them).
+- Unit tests: `cargo test --release --lib --bins` in `leap/` and in `leap/lean-rt/`, `cargo test --release --lib` in `leap/leap-sys/`, `cargo test --release --locked` in `kernel/` (`bench/gate/unit-tests.sh` runs them).
 - A feature's fixture against stock Lean: the `leap/*-regress.sh` scripts.
 - Lean's own test suite: `bench/lean-tests/run.py`.
 - A failed CI item again, as the CI ran it: the `bench/gate/rerun.sh` command the failing check names.
@@ -26,7 +26,7 @@ The CI's jobs (`bench/ci/job.sh`) also build Lean core and project modules over 
 
 ## Conventions
 
-- Match stock Lean's observable behaviour: results, errors and messages, names and types. How leap computes them is its own.
+- Make the same things work as stock Lean. Fix a difference when it breaks a project or affects soundness; don't copy stock Lean's behaviour everywhere. How leap computes results is its own.
 - Port a Lean component whole, from Lean's source: every branch, option and error path. No special cases that only make one test pass.
 - Keep `main` merged into your branch: merge, never rebase or force-push.
 - A change that undoes a file's later change on `main` needs a `Reverts: COMMIT` trailer naming that commit, or the revert check stops it.

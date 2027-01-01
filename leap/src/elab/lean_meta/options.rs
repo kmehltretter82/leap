@@ -9,17 +9,24 @@ use lean_rt::obj::*;
 use lean_rt::typed::Erased;
 use lean_rt::view::{IoResult, Str};
 use lean_rt::views as lean;
-use std::{cell::{Cell, RefCell}, rc::Rc};
+use std::cell::RefCell;
+use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
+
+// Scope and caller snapshots can originate on different evaluators. Their
+// order survives checkout without renumbering the enclosing lexical scopes.
+static SNAPSHOTS: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     // Native elaboration re-enters the interpreter through its thread-local pointer. Keep this snapshot
     // outside the borrowed runtime so its installation remains observable across native calls.
     // With the count of Lean snapshots made when it was installed: a scope's snapshot made later already has it.
     static INHERITED: RefCell<Option<(Obj<lean::Options>, usize, u64)>> = const { RefCell::new(None) };
-    // How many scope snapshots Lean's commands gave back (`ScopeOptions::forwarded`).
-    static SNAPSHOTS: Cell<u64> = const { Cell::new(0) };
     static SMART_UNFOLDING: Obj<lean::Name> = Obj::<lean::Name>::of_str("smartUnfolding");
     static IGNORE_BORROW_ANNOTATION: Obj<lean::Name> = Obj::<lean::Name>::str(Obj::<lean::Name>::of_str("compiler"), Obj::string_of("ignoreBorrowAnnotation"));
+    static CHECK_CACHE_HITS: Obj<lean::Name> = Obj::<lean::Name>::str(
+        Obj::<lean::Name>::str(Obj::<lean::Name>::of_str("debug"), Obj::string_of("synthInstance")),
+        Obj::string_of("checkCacheHits"),
+    );
 }
 
 /// The options Lean code's snapshot installs while native work runs, with where its source scope starts.
@@ -29,6 +36,10 @@ fn inherited() -> Option<(Obj<lean::Options>, usize, u64)> {
 
 pub(super) fn ignore_borrow_annotation(core: Ref<'_, lean::CoreContext>) -> bool {
     IGNORE_BORROW_ANNOTATION.with(|key| bool_in(core.to_cold().options(), key.borrow(), false))
+}
+
+pub(super) fn check_cache_hits(core: Ref<'_, lean::CoreContext>) -> bool {
+    CHECK_CACHE_HITS.with(|key| bool_in(core.to_cold().options(), key.borrow(), false))
 }
 
 /// The direct reader matters for commands such as `#reduce` that set this option via `withTheReader`.
@@ -46,7 +57,74 @@ pub(super) fn smart_unfolding_cached<C: Core>(rt: &mut Rt<MetaHost<C>>, core: Re
     val
 }
 
+/// Build a `Lean.Name` with Lean's exact hash from a dot-separated option name.
+fn option_key(name: &str) -> Obj<lean::Name> {
+    let mut key = lean_rt::name::anonymous().to_owned();
+    for part in name.split('.') {
+        key = lean_rt::name::mk_str(key, part);
+    }
+    key
+}
+
+/// The effective value of boolean option `name` (defaulting to `default`), respecting
+/// `ScopeOptions` snapshots, source/project options, and enclosing Lean `set_option ... in`
+/// scopes (`INHERITED`), matching `caller_scope` + `of_scope`.
+pub(in crate::elab) fn read_bool_option<C: Core>(elab: &Elab<C>, name: &str, default: bool) -> bool {
+    let parse = |v: &str| match v {
+        "true" => true,
+        "false" => false,
+        _ => default,
+    };
+    let scope = &elab.command.scope.options;
+    if let Some((opts, from, _)) = inherited().filter(|&(_, _, seq)| !scope.snapshot.as_ref().is_some_and(|s| s.seq > seq)) {
+        if let Some((_, v)) = scope.source().get(from..)
+            .and_then(|tail| tail.iter().rev().find(|(k, _)| k == name))
+        {
+            return parse(v);
+        }
+        let key = option_key(name);
+        return bool_in(opts.borrow(), key.borrow(), default);
+    }
+    if let Some(s) = &scope.snapshot {
+        if let Some((_, v)) = scope.source().iter().rev().find(|(k, _)| k == name) {
+            return parse(v);
+        }
+        let base = s.roots.lock().unwrap().value.acquire();
+        let key = option_key(name);
+        return bool_in(base.borrow(), key.borrow(), default);
+    }
+    elab.scope_option(name).as_deref().map_or(default, parse)
+}
+
+/// Whether tracing is enabled for `class` (e.g. `"grind.ematch.pattern"`), checking `trace.<class>`
+/// and its parent prefixes (`trace.grind.ematch`, `trace.grind`, `trace`) as `Lean.isTracingEnabledFor` does.
+pub(in crate::elab) fn trace_enabled<C: Core>(elab: &Elab<C>, class: &str) -> bool {
+    let full = format!("trace.{class}");
+    let mut cur: &str = &full;
+    loop {
+        // Explicit `false` on a more specific class disables tracing even if a parent is `true`.
+        if read_bool_option(elab, cur, false) {
+            return true;
+        }
+        // Check if `cur` is explicitly set to `false` (stop walking parents).
+        if !read_bool_option(elab, cur, true) {
+            return false;
+        }
+        let Some((parent, _)) = cur.rsplit_once('.') else {
+            return false;
+        };
+        cur = parent;
+    }
+}
+
+/// The effective value of `tactic.fun_induction.unfolding` (default `true`), respecting both
+/// source/project options and enclosing Lean `set_option ... in` scopes (`INHERITED`).
+pub(in crate::elab) fn fun_induction_unfolding<C: Core>(elab: &Elab<C>) -> bool {
+    read_bool_option(elab, "tactic.fun_induction.unfolding", true)
+}
+
 /// The Lean option reader inherited by a native term and the extent of its source option scope.
+#[derive(Clone)]
 pub(in crate::elab) struct SavedOptions(Option<(Obj<lean::Options>, usize, u64)>);
 
 impl std::fmt::Debug for SavedOptions {
@@ -71,49 +149,44 @@ impl SavedOptions {
 /// A command scope's native settings and the immutable Lean Options they project.
 #[derive(Clone, Default)]
 pub struct ScopeOptions {
-    entries: Rc<Vec<(String, String)>>,
-    /// The Lean options the scope's first entries project, with how many, and their place among the snapshots.
-    snapshot: Option<(Obj<lean::Options>, usize, u64)>,
+    entries: Arc<Vec<(String, String)>>,
+    snapshot: Option<Forwarded>,
 }
 
-/// A command scope's options with its Lean snapshot published for a proof runtime.
-pub(in crate::elab) struct BranchScopeOptions {
-    entries: Vec<(String, String)>,
-    snapshot: Option<(PublishedObj<lean_rt::views::Options>, usize, u64)>,
-    inherited: Option<(PublishedObj<lean_rt::views::Options>, usize, u64)>,
+/// The native literal settings depend on both immutable inputs. The roots travel together
+/// when this scope moves to a command worker. Each lexical scope keeps its own sequence.
+#[derive(Clone)]
+struct Forwarded {
+    roots: Arc<Mutex<ScopeRoots>>,
+    prefix: usize,
+    seq: u64,
 }
 
-impl BranchScopeOptions {
-    /// Capture the same command scope and inherited reader that `caller_scope` observes on this thread.
-    pub(in crate::elab) fn capture<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<Self> {
-        let scope = rt.elab().scope.options.clone();
-        let mut publish = |value: Ref<'_, lean::Options>| -> R<PublishedObj<lean_rt::views::Options>> {
-            let lasting = <MetaHost<C> as Host>::retain_cell_value(rt, value.erase(), bx(0) as usize)?;
-            let lasting = lasting.downcast::<lean_rt::views::Options>().map_err(lean_rt::interp::Trap)?;
-            PublishedObj::pure(lasting).map_err(lean_rt::interp::Trap)
-        };
-        let snapshot = scope.snapshot.as_ref().map(|(value, prefix, seq)| {
-            publish(value.borrow()).map(|shared| (shared, *prefix, *seq))
-        }).transpose()?;
-        let inherited = inherited().map(|(value, from, seq)| {
-            publish(value.borrow()).map(|shared| (shared, from, seq))
-        }).transpose()?;
-        Ok(Self { entries: scope.entries.as_ref().clone(), snapshot, inherited })
+struct ScopeRoots {
+    project: PublishedObj<lean::Options>,
+    value: PublishedObj<lean::Options>,
+}
+
+/// The active Core reader, if a Lean call entered the command.
+pub(in crate::elab) struct PublishedOptions(Option<(PublishedObj<lean::Options>, usize, u64)>);
+
+fn publish<C: Core>(rt: &mut Rt<MetaHost<C>>, value: Ref<'_, lean::Options>) -> R<PublishedObj<lean::Options>> {
+    let lasting = <MetaHost<C> as Host>::retain_cell_value(rt, 0, value.erase(), bx(0) as usize)?;
+    let lasting = lasting.downcast::<lean::Options>().map_err(lean_rt::interp::Trap)?;
+    PublishedObj::pure(lasting).map_err(lean_rt::interp::Trap)
+}
+
+impl SavedOptions {
+    pub(in crate::elab) fn publish<C: Core>(&self, rt: &mut Rt<MetaHost<C>>) -> R<PublishedOptions> {
+        self.0.as_ref().map(|(value, from, seq)| {
+            publish(rt, value.borrow()).map(|shared| (shared, *from, *seq))
+        }).transpose().map(PublishedOptions)
     }
+}
 
-    pub(in crate::elab) fn install(self) -> (ScopeOptions, SavedOptions) {
-        let scope_seq = self.snapshot.as_ref().map(|(_, _, seq)| *seq);
-        let inherited_seq = self.inherited.as_ref().map(|(_, _, seq)| *seq);
-        let first = SNAPSHOTS.get() + 1;
-        // `with_snapshot` ties with the last forwarded scope and wins that tie in `caller_scope`.
-        let scope_next = first + u64::from(matches!((scope_seq, inherited_seq), (Some(s), Some(i)) if s > i));
-        let inherited_next = first + u64::from(matches!((scope_seq, inherited_seq), (Some(s), Some(i)) if i > s));
-        if scope_seq.is_some() || inherited_seq.is_some() {
-            SNAPSHOTS.set(scope_next.max(inherited_next));
-        }
-        let snapshot = self.snapshot.map(|(value, prefix, _)| (value.into_obj(), prefix, scope_next));
-        let inherited = self.inherited.map(|(value, from, _)| (value.into_obj(), from, inherited_next));
-        (ScopeOptions { entries: Rc::new(self.entries), snapshot }, SavedOptions(inherited))
+impl PublishedOptions {
+    pub(in crate::elab) fn install(self) -> SavedOptions {
+        SavedOptions(self.0.map(|(value, from, seq)| (value.into_obj(), from, seq)))
     }
 }
 
@@ -124,15 +197,38 @@ impl std::fmt::Debug for ScopeOptions {
 }
 
 impl ScopeOptions {
-    pub(super) fn forwarded(options: Ref<'_, lean_rt::views::Options>, entries: Vec<(String, String)>) -> Self {
-        let seq = SNAPSHOTS.get() + 1;
-        SNAPSHOTS.set(seq);
-        let snapshot = Some((options.to_owned(), entries.len(), seq));
-        Self { entries: Rc::new(entries), snapshot }
+    /// Accept Lean's options as a new snapshot even when only the rest of the scope changed.
+    /// The native literals are a projection of two immutable values, the project and the scope.
+    pub(super) fn forward<C: Core>(&mut self, rt: &mut Rt<MetaHost<C>>, project: Ref<lean::Options>, value: Ref<lean::Options>) -> R<()> {
+        if let Some(s) = &mut self.snapshot && s.prefix == self.entries.len() {
+            let roots = s.roots.lock().unwrap();
+            if roots.project.acquire().borrow().same(project) && roots.value.acquire().borrow().same(value) {
+                s.seq = SNAPSHOTS.fetch_add(1, Ordering::Relaxed) + 1;
+                return Ok(());
+            }
+        }
+        let entries = if value.same(project) {
+            Vec::new()
+        } else {
+            let out = lean_rt::calls::scope_option_changes(rt, project.to_owned(), value.to_owned(), Erased)?;
+            let pairs = match out.into_result() {
+                Ok(pairs) => pairs,
+                Err(error) => {
+                    let message = lean_rt::calls::io_error_to_string(rt, error)?;
+                    return lean_rt::interp::trap(format!("building command scope failed: {}", message.borrow().as_str()));
+                }
+            };
+            pairs.borrow().iter().map(|kv| (kv.fst().as_str().to_owned(), kv.snd().as_str().to_owned())).collect()
+        };
+        let roots = ScopeRoots { project: publish(rt, project)?, value: publish(rt, value)? };
+        let seq = SNAPSHOTS.fetch_add(1, Ordering::Relaxed) + 1;
+        self.snapshot = Some(Forwarded { roots: Arc::new(Mutex::new(roots)), prefix: entries.len(), seq });
+        self.entries = Arc::new(entries);
+        Ok(())
     }
 
     fn source(&self) -> &[(String, String)] {
-        let start = self.snapshot.as_ref().map_or(0, |(_, prefix, _)| *prefix);
+        let start = self.snapshot.as_ref().map_or(0, |s| s.prefix);
         &self.entries[start..]
     }
 
@@ -141,11 +237,11 @@ impl ScopeOptions {
     }
 
     pub(in crate::elab) fn push(&mut self, setting: (String, String)) {
-        Rc::make_mut(&mut self.entries).push(setting);
+        Arc::make_mut(&mut self.entries).push(setting);
     }
 
     pub(in crate::elab) fn pop(&mut self) {
-        Rc::make_mut(&mut self.entries).pop();
+        Arc::make_mut(&mut self.entries).pop();
     }
 }
 
@@ -181,6 +277,14 @@ pub(super) fn bool_in(opts: Ref<'_, lean::Options>, name: Ref<'_, lean::Name>, d
     match find(opts.map(), name).map(|v| v.view()) {
         Some(lean::DataValueView::OfBool(b)) => b.v(),
         _ => default,
+    }
+}
+
+/// The `Nat` option `name` of `opts` as `usize`, or `default` when absent, or `None` if it does not fit.
+pub(super) fn nat_in_small(opts: Ref<'_, lean::Options>, name: Ref<'_, lean::Name>, default: usize) -> Option<usize> {
+    match find(opts.map(), name).map(|v| v.view()) {
+        Some(lean::DataValueView::OfNat(n)) => n.v().to_machine(),
+        _ => Some(default),
     }
 }
 
@@ -267,23 +371,26 @@ fn strip_weak_prefix(name: Ref<'_, lean::Name>) -> Obj<lean::Name> {
 /// - Visibility: mark each CLI entry `frontend` iff its canonical name (with one leading `weak.` stripped,
 ///   matching `LakeOptions.lean:53`) is in the captured frontend `OptionDecls`, so library options still go
 ///   through `LeapMeta.moduleOptions`'s import and IR-phase visibility check.
-fn resolve_cli_defines<C: Core>(rt: &mut Rt<MetaHost<C>>, settings: &str) -> R<Option<String>> {
-    if !settings.contains("\"cliDefines\"") && !settings.contains("\"cliDefineError\"") {
-        return Ok(None);
+fn resolve_cli_defines<C: Core>(rt: &mut Rt<MetaHost<C>>, settings: &str) -> R<(Option<String>, usize)> {
+    let default_limit = crate::elab::log::DEFAULT_MAX_ERRORS;
+    let needs_frontend_infer = settings.contains("\"frontend\":null");
+    if !settings.contains("\"cliDefines\"") && !settings.contains("\"cliDefineError\"") && !needs_frontend_infer {
+        return Ok((None, default_limit));
     }
-    let parsed: SettingsWithCliDefines = serde_json::from_str(settings)
+    let mut parsed: SettingsWithCliDefines = serde_json::from_str(settings)
         .map_err(|e| lean_rt::interp::Trap(format!("invalid module settings JSON: {e}")))?;
     if let Some(err) = parsed.cli_define_error {
         return Err(lean_rt::interp::Trap(err));
     }
-    if parsed.cli_defines.is_empty() {
-        return Ok(None);
+    if parsed.cli_defines.is_empty() && !needs_frontend_infer {
+        return Ok((None, default_limit));
     }
     let frontend_decls = rt.host.frontend_option_decls.clone().ok_or_else(|| {
         lean_rt::interp::Trap("frontend option declarations snapshot not initialized".to_owned())
     })?;
     let empty_opts = lean_rt::calls::options_empty(rt)?;
 
+    let mut max_errors = default_limit;
     let mut cli_entries: Vec<(Obj<lean::Name>, String, serde_json::Value, bool)> = Vec::new();
     for (raw_name, raw_val) in &parsed.cli_defines {
         let exact_name = lean_rt::calls::string_to_name(rt, Obj::<Str>::string_of(raw_name))?;
@@ -316,6 +423,11 @@ fn resolve_cli_defines<C: Core>(rt: &mut Rt<MetaHost<C>>, settings: &str) -> R<O
                     )));
                 }
             };
+            if emit_name == "maxErrors"
+                && let Some(limit) = crate::elab::log::parse_max_errors(raw_val)
+            {
+                max_errors = limit;
+            }
             (json_val, true)
         } else {
             let canonical = strip_weak_prefix(exact_name.borrow());
@@ -335,11 +447,30 @@ fn resolve_cli_defines<C: Core>(rt: &mut Rt<MetaHost<C>>, settings: &str) -> R<O
     }
 
     let mut lake_keys: Vec<Obj<lean::Name>> = Vec::with_capacity(parsed.settings.len());
-    for entry in &parsed.settings {
-        let Some(name_str) = entry.get("name").and_then(|n| n.as_str()) else {
+    for entry in &mut parsed.settings {
+        let Some(name_str) = entry.get("name").and_then(|n| n.as_str()).map(str::to_owned) else {
             return Err(lean_rt::interp::Trap("invalid Lake setup setting: missing string `name`".to_owned()));
         };
-        lake_keys.push(lean_rt::calls::string_to_name(rt, Obj::<Str>::string_of(name_str))?);
+        let exact_name = lean_rt::calls::string_to_name(rt, Obj::<Str>::string_of(&name_str))?;
+        if entry.get("frontend").is_none_or(serde_json::Value::is_null) {
+            let canonical = strip_weak_prefix(exact_name.borrow());
+            let is_frontend = find(frontend_decls.borrow(), canonical.borrow()).is_some();
+            if let Some(obj) = entry.as_object_mut() {
+                obj.insert("frontend".to_owned(), serde_json::Value::Bool(is_frontend));
+            }
+        }
+        if name_str == "maxErrors"
+            && let Some(val) = entry.get("value")
+        {
+            if let Some(u) = val.as_u64() {
+                max_errors = usize::try_from(u).unwrap_or(usize::MAX);
+            } else if let Some(s) = val.as_str()
+                && let Some(limit) = crate::elab::log::parse_max_errors(s)
+            {
+                max_errors = limit;
+            }
+        }
+        lake_keys.push(exact_name);
     }
 
     let mut merged: Vec<serde_json::Value> = Vec::with_capacity(cli_entries.len() + parsed.settings.len());
@@ -360,30 +491,63 @@ fn resolve_cli_defines<C: Core>(rt: &mut Rt<MetaHost<C>>, settings: &str) -> R<O
         "settings": merged,
         "package": parsed.package,
     });
-    Ok(Some(out.to_string()))
+    Ok((Some(out.to_string()), max_errors))
 }
 
 /// Keep the raw setup snapshot for import initializers, extension states and imported realizations.
 /// Commands receive the reparsed snapshot after import.
 pub(super) fn prepare_import<C: Core>(rt: &mut Rt<MetaHost<C>>, settings: &str) -> R<()> {
-    if rt.host.file_setup.as_ref().map(|(json, _)| json.as_str()) == Some(settings) { return Ok(()); }
-    let effective = resolve_cli_defines(rt, settings)?;
+    if rt.host.file_setup.as_ref().map(|(json, _, _)| json.as_str()) == Some(settings) { return Ok(()); }
+    let (effective, max_errors) = resolve_cli_defines(rt, settings)?;
     env::forget_import_option_states(rt);
     let input = effective.as_deref().unwrap_or(settings);
     let out = lean_rt::calls::import_options(rt, Obj::<Str>::string_of(input), Erased)?;
     let setup = super::io_value(rt, out, "Lake setup options")?;
-    rt.host.file_setup = Some((settings.to_owned(), setup));
+    rt.host.file_setup = Some((settings.to_owned(), setup, max_errors));
     Ok(())
 }
 
+/// The options in Lake's settings that the plugins declare, whose module is the current one while they start, are the
+/// frontend's: `runFrontend` loads the plugins before it reads the options, so that no import has to declare them.
+pub(super) fn declare_plugin_options<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<()> {
+    let settings = rt.host.file_setup.as_ref().expect("prepared file options").0.clone();
+    let mut parsed: serde_json::Value = serde_json::from_str(&settings).map_err(|e| lean_rt::interp::Trap(format!("invalid module settings JSON: {e}")))?;
+    let registry = match lean_rt::calls::get_option_decls(rt, Erased)?.into_result() {
+        Ok(registry) => registry,
+        Err(_) => return Err(lean_rt::interp::Trap("the option declarations are not readable".to_owned())),
+    };
+    let mut declared = false;
+    for setting in parsed["settings"].as_array_mut().into_iter().flatten().filter(|s| s["frontend"] != true) {
+        let Some(name) = setting["name"].as_str() else { continue };
+        let name = lean_rt::calls::string_to_name(rt, Obj::<Str>::string_of(name))?;
+        let name = strip_weak_prefix(name.borrow());
+        let Some(declaration) = find(registry.borrow(), name.borrow()).map(|decl| decl.field(1).to_owned()) else { continue };
+        if env::lean_module_idx(rt, declaration.borrow())?.is_some() {
+            setting["frontend"] = true.into();
+            declared = true;
+        }
+    }
+    if declared { prepare_import(rt, &parsed.to_string())?; }
+    Ok(())
+}
+
+pub(super) fn cli_max_errors<C: Core>(rt: &Rt<MetaHost<C>>) -> usize {
+    rt.host.file_setup.as_ref().map_or(crate::elab::log::DEFAULT_MAX_ERRORS, |(_, _, n)| *n)
+}
+
 pub(super) fn in_server<C: Core>(rt: &Rt<MetaHost<C>>) -> bool {
-    let Some((_, setup)) = &rt.host.file_setup else { return false };
+    let Some((_, setup, _)) = &rt.host.file_setup else { return false };
     let key = lean_rt::name::mk_str(Obj::<lean::Name>::of_str("Elab"), "inServer");
     bool_in(setup.borrow().options(), key.borrow(), false)
 }
 
+pub(super) fn postpone_compile_in(opts: Ref<'_, lean::Options>) -> bool {
+    let key = lean_rt::name::mk_str(Obj::<lean::Name>::of_str("compiler"), "postponeCompile");
+    bool_in(opts, key.borrow(), false)
+}
+
 pub(super) fn header<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<Obj<lean::Options>> {
-    if let Some((_, setup)) = &rt.host.file_setup {
+    if let Some((_, setup, _)) = &rt.host.file_setup {
         return Ok(setup.borrow().options().to_owned());
     }
     lean_rt::calls::options_empty(rt)
@@ -414,16 +578,26 @@ pub(super) fn imported<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<Obj<lean::Options
     memoized(rt, Vec::new())
 }
 
+/// Module options for resuming postponed compilation, matching `leanir` (`compiler.inLeanIR := true`,
+/// `maxHeartbeats := 0`).
+pub(super) fn lean_ir<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<Obj<lean::Options>> {
+    let base = imported(rt)?;
+    extend(rt, base, &[
+        ("compiler.inLeanIR".into(), "true".into()),
+        ("maxHeartbeats".into(), "0".into()),
+    ])
+}
+
 /// The caller's owned options, including source scopes added since the enclosing native entry.
 pub(super) fn caller<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<Obj<lean::Options>> {
-    let scope = rt.elab().scope.options.clone();
+    let scope = rt.elab().command.scope.options.clone();
     caller_scope(rt, &scope)
 }
 
 pub(super) fn caller_scope<C: Core>(rt: &mut Rt<MetaHost<C>>, scope: &ScopeOptions) -> R<Obj<lean::Options>> {
     // The caller's options and the settings added since, unless a Lean command gave the scope its options since then
     // (the command ran in them).
-    let Some((base, from, _)) = inherited().filter(|&(_, _, seq)| !scope.snapshot.as_ref().is_some_and(|s| s.2 > seq)) else {
+    let Some((base, from, _)) = inherited().filter(|&(_, _, seq)| !scope.snapshot.as_ref().is_some_and(|s| s.seq > seq)) else {
         return of_scope(rt, scope);
     };
     let entries: Vec<_> = scope.source().iter().skip(from).cloned().collect();
@@ -432,8 +606,9 @@ pub(super) fn caller_scope<C: Core>(rt: &mut Rt<MetaHost<C>>, scope: &ScopeOptio
 
 /// Extend the typed caller scope or the project setup with its subsequent source settings.
 pub(super) fn of_scope<C: Core>(rt: &mut Rt<MetaHost<C>>, scope: &ScopeOptions) -> R<Obj<lean::Options>> {
-    if let Some((base, _, _)) = &scope.snapshot {
-        extend(rt, base.clone(), scope.source())
+    if let Some(s) = &scope.snapshot {
+        let base = s.roots.lock().unwrap().value.acquire();
+        extend(rt, base, scope.source())
     } else {
         memoized(rt, scope.entries.as_ref().clone())
     }
@@ -442,7 +617,7 @@ pub(super) fn of_scope<C: Core>(rt: &mut Rt<MetaHost<C>>, scope: &ScopeOptions) 
 /// The project's options extended with the source scope's `scope` (owned): Lean's `Options` are values, so each
 /// combination is made once.
 fn memoized<C: Core>(rt: &mut Rt<MetaHost<C>>, scope: Vec<(String, String)>) -> R<Obj<lean::Options>> {
-    let key = (rt.elab().project_options.clone(), scope);
+    let key = (rt.elab().project_options.to_vec(), scope);
     if let Some(o) = rt.host.options_memo.get(&key) {
         return Ok(o.clone());
     }
@@ -460,9 +635,9 @@ mod branch_tests {
 
     #[test]
     #[ignore = "requires a matching LeapMeta toolchain image"]
-    fn options_snapshot_reaches_proof_runtime() {
+    fn options_snapshot_reaches_command_runtime() {
         std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
-            use crate::elab::{Elab, proof_worker::ProofWorker};
+            use crate::elab::{Elab, command_worker::CommandWorker};
             use crate::env::{Env, Store};
             use crate::info::Info;
             use crate::meta::Meta as NativeMeta;
@@ -470,39 +645,42 @@ mod branch_tests {
             super::super::set_imports(&["Lean".into()]);
             let fresh = || Elab::new(NativeMeta::new(Store::empty(), Env::new(Vec::new()), Info::default()));
             let mut main = fresh();
-            main.scope.options.push(("Elab.async".into(), "false".into()));
+            main.command.scope.options.push(("Elab.async".into(), "false".into()));
             let (plain, inherited) = {
                 let mut meta = super::super::Meta::<NativeMeta>::enter(&mut main).unwrap();
                 let rt = &mut meta.rt;
-                let scope = rt.elab().scope.options.clone();
+                let scope = rt.elab().command.scope.options.clone();
                 let value = of_scope(rt, &scope).unwrap();
-                let scope = ScopeOptions::forwarded(value.borrow(), vec![("Elab.async".into(), "false".into())]);
-                rt.elab().scope.options = scope;
-                let plain = BranchScopeOptions::capture(rt).unwrap();
+                let project = of_scope(rt, &ScopeOptions::default()).unwrap();
+                let mut scope = ScopeOptions::default();
+                scope.forward(rt, project.borrow(), value.borrow()).unwrap();
+                rt.elab().command.scope.options = scope;
+                let plain = SavedOptions::capture().publish(rt).unwrap();
                 let mut override_scope = ScopeOptions::default();
                 override_scope.push(("Elab.async".into(), "true".into()));
                 let override_value = of_scope(rt, &override_scope).unwrap();
                 let inherited = with_snapshot(override_value, 0, || {
-                    BranchScopeOptions::capture(rt)
+                    SavedOptions::capture().publish(rt)
                 }).unwrap();
                 (plain, inherited)
             };
-            let runtime = super::super::ProofRuntime::capture(&mut main).unwrap();
-            let worker = ProofWorker::start_native(runtime, fresh).unwrap();
+            let runtime = super::super::CommandRuntime::capture(&mut main).unwrap();
+            let worker = CommandWorker::start_native(runtime, fresh).unwrap();
             for (packet, expected) in [(plain, 0), (inherited, 1)] {
+                let scope = main.command.scope.options.clone();
                 worker.submit(move |e| {
-                    let (scope, saved) = packet.install();
-                    e.scope.options = scope;
+                    let saved = packet.install();
+                    e.command.scope.options = scope;
                     let mut meta = super::super::Meta::<NativeMeta>::enter(e).unwrap();
                     saved.with(|| {
                         let rt = &mut meta.rt;
-                        let scope = rt.elab().scope.options.clone();
+                        let scope = rt.elab().command.scope.options.clone();
                         let value = caller_scope(rt, &scope).unwrap();
                         let key = lean_rt::name::mk_str(Obj::<lean::Name>::of_str("Elab"), "async");
                         assert_eq!(bool_in(value.borrow(), key.borrow(), true), expected != 0);
                         assert_eq!(scope.iter().count(), 1);
                     });
-                }).unwrap().recv().unwrap();
+                }).unwrap().wait().unwrap();
             }
         }).unwrap().join().unwrap();
     }
@@ -517,7 +695,7 @@ fn extend<C: Core>(rt: &mut Rt<MetaHost<C>>, base: Obj<lean::Options>, entries: 
 
 /// Execute native work with an owned option snapshot; restore the enclosing snapshot on every result.
 pub(super) fn with_inherited<C: Core, T>(rt: &mut Rt<MetaHost<C>>, opts: Obj<lean::Options>, f: impl FnOnce(&mut Rt<MetaHost<C>>) -> T) -> T {
-    let from = rt.elab().scope.options.source().len();
+    let from = rt.elab().command.scope.options.source().len();
     with_snapshot(opts, from, || f(rt))
 }
 
@@ -560,7 +738,7 @@ pub(super) fn with_native_from<C: Core, T>(rt: &mut Rt<MetaHost<C>>, base: Obj<l
 }
 
 fn with_snapshot<T>(opts: Obj<lean::Options>, from: usize, f: impl FnOnce() -> T) -> T {
-    let outer = INHERITED.replace(Some((opts, from, SNAPSHOTS.get())));
+    let outer = INHERITED.replace(Some((opts, from, SNAPSHOTS.load(Ordering::Relaxed))));
     let result = f();
     INHERITED.set(outer);
     result
@@ -586,19 +764,17 @@ pub(super) fn with_core_rt<C: Core, T>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, le
         super::take_up_before_native(rt, csref)?;
     }
     let opts = lean_rt::calls::core_options(rt, ctx)?;
-    let outer = rt.host.replace_core_state(Some(csref.to_owned()));
-    // The native elaborator names auxiliary declarations with the caller's generator, and gives it back advanced.
-    super::boundary::decl_ngen_from_core(&mut rt.host, csref)?;
-    super::frame::take_macro_scope(csref)?;
     // In the environment of the caller's Core state.
     let env = super::boundary::state_env(csref);
-    let exporting = {
-        let checked = super::env::Env::of(env.borrow())?;
-        if engine {
-            env::select_constants_epoch(rt, checked);
-        }
-        rt.elab().replace_exporting(checked.exporting())
-    };
+    let checked = super::env::Env::of(env.borrow())?;
+    // The native elaborator names auxiliary declarations with the caller's generator, and gives it back advanced.
+    let reader = super::boundary::enter_core(rt, ctx, csref)?;
+    let outer = rt.host.replace_core_state(Some(csref.to_owned()));
+    let names = super::scopes::enter_names(rt, ctx.to_cold());
+    if engine {
+        env::select_constants_epoch(rt, checked);
+    }
+    let exporting = rt.elab().replace_exporting(checked.exporting());
     // Lean code's exporting environment: in the public scope, where the view follows the flag (a definition whose body
     // is not exposed seen as its axiom while exporting), as for the module's own signatures.
     let public_scope = rt.elab().m.enter_public_view();
@@ -629,13 +805,13 @@ pub(super) fn with_core_rt<C: Core, T>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, le
     rt.elab().m.leave_view(public_scope);
     // The elaborator's own flag as it was before the Lean code ran (in a public scope its view with it).
     rt.elab().set_exporting(exporting);
-    let ngen = super::boundary::decl_ngen_to_core(rt, csref);
-    let scope = ngen.and_then(|()| super::frame::give_macro_scope(rt, csref));
+    let counters = super::boundary::leave_core(rt, csref, reader);
+    super::scopes::set_names(rt, names);
     rt.host.replace_core_state(outer);
     adopted?;
     left?;
     messages?;
-    scope?;
+    counters?;
     result?
 }
 
@@ -813,20 +989,38 @@ mod tests {
                 let set_bool: lean_rt::typed::Fun<(Obj<lean::Options>, Obj<lean::Name>, u8), Obj<lean::Options>> = rt.typed_fn(set_bool);
                 let empty = lean_rt::calls::options_empty(rt).unwrap();
                 let options = rt.call_fn(set_bool, (empty, name.clone(), 1)).unwrap();
-                rt.elab().scope.options = ScopeOptions::forwarded(options.borrow(), Vec::new());
+                let project = of_scope(rt, &ScopeOptions::default()).unwrap();
+                let mut scope = ScopeOptions::default();
+                scope.forward(rt, project.borrow(), options.borrow()).unwrap();
+                let entries = scope.entries.clone();
+                let seq = scope.snapshot.as_ref().unwrap().seq;
+                rt.elab().command.scope.options = scope;
                 let scopes = super::super::scopes::all(rt).unwrap();
                 super::super::scopes::set_native(rt, scopes.borrow()).unwrap().unwrap();
+                let scope = rt.elab().command.scope.options.clone();
+                assert!(Arc::ptr_eq(&entries, &scope.entries));
+                assert!(scope.snapshot.as_ref().unwrap().seq > seq);
                 let roundtrip = caller(rt).unwrap();
                 assert_eq!(roundtrip.borrow().addr(), options.borrow().addr());
                 let mut native = crate::meta::Opts::default();
                 native.max_synth_pending_depth = 1;
-                for (key, value) in rt.elab().scope.options.iter() { native.set(key, value); }
+                for (key, value) in rt.elab().command.scope.options.iter() { native.set(key, value); }
                 assert_eq!(native.max_synth_pending_depth, crate::meta::Opts::default().max_synth_pending_depth);
-                rt.elab().scope.options.push(("autoImplicit".into(), "false".into()));
+                rt.elab().command.scope.options.push(("autoImplicit".into(), "false".into()));
                 let extended = caller(rt).unwrap();
                 assert!(bool_in(extended.borrow(), name.borrow(), false));
                 let auto = Obj::<lean::Name>::of_str("autoImplicit");
                 assert!(!bool_in(extended.borrow(), auto.borrow(), true));
+
+                // A source suffix is absent from Lean's returned snapshot. A different project
+                // also needs its own projection even when the scope options are identical.
+                let mut scope = rt.elab().command.scope.options.clone();
+                scope.forward(rt, project.borrow(), options.borrow()).unwrap();
+                assert_eq!(scope.entries, entries);
+                let empty = lean_rt::calls::options_empty(rt).unwrap();
+                scope.forward(rt, empty.borrow(), options.borrow()).unwrap();
+                assert!(!scope.iter().any(|(key, _)| key == "maxSynthPendingDepth"));
+                assert!(scope.iter().any(|(key, value)| key == "elaboratingComputedFields" && value == "true"));
             });
         }).unwrap().join().unwrap();
     }

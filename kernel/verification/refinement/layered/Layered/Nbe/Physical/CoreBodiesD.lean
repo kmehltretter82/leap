@@ -10,8 +10,8 @@ Invokes `core_component_body` once for each Batch D component:
   `checked_type.closure.closure_2`
 - `projection_type` (3): `projection_type_loop0`, `projection_type_loop0_loop0`,
   `projection_type`
-- `infer` + `infer_compound` + `check_argument` (13): `infer`, `infer.closure`,
-  `infer.closure_1`, `infer.closure_2`, `infer_compound_loop0`, `infer_compound_loop1`,
+- `infer` + `infer_compound` + `check_argument` (15): `infer`, `infer.closure`,
+  `infer.closure_1`, `infer.closure_2`, `infer_wide`, `infer_wide.closure`, `infer_compound_loop0`, `infer_compound_loop1`,
   `infer_compound_loop1_loop1`, `infer_compound_loop1_loop2`, `infer_compound`,
   `infer_compound.closure`, `infer_compound.closure_1`, `infer_compound.closure_2`,
   `check_argument`
@@ -31,6 +31,8 @@ core_component_body Proof.Core.projection_type_loop0_loop0
 core_component_body Proof.Core.projection_type
 core_component_body Proof.Core.infer
 core_component_body Proof.Core.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once
+core_component_body Proof.Core.infer_wide
+core_component_body Proof.Core.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once
 core_component_body Proof.Core.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once
 core_component_body Proof.Core.infer.closure_2.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once
 core_component_body Proof.Core.infer_compound_loop0

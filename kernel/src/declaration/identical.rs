@@ -117,6 +117,13 @@ impl Equal {
     }
 }
 
+/// Replay may reuse an expression handle only when selection also sees the same
+/// universe handles. The level memo records every comparison of distinct handles.
+pub(crate) fn same_replay_type(t: &Terms, prior: Expr, incoming: Expr) -> bool {
+    let mut equal = Equal::default();
+    equal.expr(t, prior, incoming) && equal.levels.len() == 0
+}
+
 /// The structural fingerprint of the closed expression `e`: 128 bits folded
 /// over its nodes, with constants and projected structures by their
 /// declaration identity ([`Input::declaration_identity`]), universe parameters
@@ -352,8 +359,8 @@ impl Input {
 
     /// False denotes a fresh name. An occupied name must match every source
     /// field; partial blocks and conflicting names fail before any mutation.
-    /// A redeclared theorem is fingerprinted with fingerprints of its own,
-    /// so that the check leaves the input unchanged.
+    /// When the stored theorem has a fingerprint, compute the new one
+    /// with a private memo so the check leaves the input unchanged.
     pub(super) fn identical_redeclaration(&self, new: &Declaration) -> Result<bool> {
         if let Declaration::Inductive(block) = new {
             return self.identical_block(block);
@@ -372,6 +379,12 @@ impl Input {
         let Some(old) = self.env.decls().get(&signature.name) else {
             return Ok(false);
         };
+        if self.is_opaque_def(signature.name) {
+            return Err(crate::error::Error::structured(
+                crate::error::KernelException::AlreadyDeclared { name: signature.name },
+                "conflicting duplicate declaration",
+            ));
+        }
         let mut eq = Equal::default();
         let same = eq.signature(self, signature, old)
             && match new {

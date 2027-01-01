@@ -156,6 +156,14 @@ pub(super) fn eta_expanded_strict(st: &crate::env::Store, e: Expr) -> Option<Exp
     (st.ex.lbr(b) == 0).then_some(b)
 }
 
+/// The event of an instance record in a local scope.
+pub(super) fn local_instance(record: &crate::record::Record) -> std::sync::Arc<crate::info::LocalInstance> {
+    let crate::record::Record::Instance { name, class, priority, synth_order, keys, .. } = record else { unreachable!("an instance record") };
+    std::sync::Arc::new(crate::info::LocalInstance {
+        name: *name, priority: priority.clone(), class: *class, synth_order: synth_order.clone(), keys: keys.clone(),
+    })
+}
+
 impl<C: Core> Elab<C> {
     /// Build the instance view before elaborating its header: resolve its attribute priority
     /// in the enclosing scope and give anonymous declarations their hygienic name.
@@ -163,7 +171,7 @@ impl<C: Core> Elab<C> {
         let d = c.arg(1);
         if d.kind() != self.k.instance { return Ok(c.clone()); }
         // `mkDefViewOfInstance`'s `toAttributeKind` uses the declaration's current namespace.
-        if AttrKind::of(&d.arg(0)) == AttrKind::Scoped && self.scope.ns.is_anon() {
+        if AttrKind::of(&d.arg(0)) == AttrKind::Scoped && self.command.scope.ns.is_anon() {
             return self.with_ref(c, |_| err("Scoped attributes must be used inside namespaces"));
         }
         // `mkDefViewOfInstance`'s `expandOptNamedPrio`, under `elabMutualDef`'s `withExporting (isExporting :=
@@ -194,7 +202,7 @@ impl<C: Core> Elab<C> {
         let exporting = !self.decl_private(&mods);
         let name = self.without_modifying_quot(|me| me.mk_instance_name(sig.arg(0).args(), &sig.arg(1).arg(1), exporting))?;
         if tracing {
-            let full = self.m.st().names.append(self.scope.ns, name);
+            let full = self.m.st().names.append(self.command.scope.ns, name);
             let input = Syntax::node(self.k.null, vec![d.arg(1), Syntax::ident(full), declared.clone()]);
             self.lean_builtin_command("Leap.traceInstanceName", "instance name", false, &input.to_stx())?;
         }
@@ -245,25 +253,28 @@ impl<C: Core> Elab<C> {
     fn mk_instance_name_saved(&mut self, binders: &[Syntax], ty: &Syntax, exporting: bool) -> R<Name> {
         // `runTermElabM`: a fresh elaboration, nothing of the command before it cached (its own names were hidden).
         self.reset();
-        self.scope.sync(&mut self.m);
+        self.command.scope.sync(&mut self.m);
         let saved = self.save_elab();
         let info = std::mem::take(&mut self.info);
         self.info.enabled = info.enabled;
         let aux_gen = (self.aux_name_base, self.aux_name_idx, self.command_aux_name_idx, std::mem::take(&mut self.aux_name_parents));
         // `runTermElabM` names auxiliary declarations, a matcher of the type say, on the command's generator (prefix
         // `_private.M.0`): under exporting, a type that needs a new one fails and the name is the fresh `inst`.
-        self.aux_name_base = self.mk_private_name(Name::ANON);
-        self.aux_name_idx = self.command_aux_name_idx;
+        let cmd_prefix = self.mk_private_name(Name::ANON);
+        if self.aux_name_base != cmd_prefix || !aux_gen.3.is_empty() {
+            self.aux_name_base = cmd_prefix;
+            self.aux_name_idx = self.command_aux_name_idx;
+        }
         let exporting = self.replace_exporting(exporting);
         let saved_errors = std::mem::take(&mut self.errors);
         let lctx = self.m.lctx();
-        let univs = std::mem::replace(&mut self.level_names, self.scope.univs.clone());
-        let vars = self.scope.vars.clone();
+        let univs = std::mem::replace(&mut self.level_names, self.command.scope.univs.clone());
+        let vars = self.command.scope.vars.clone();
         // `runTermElabM`'s `sectionFVars`: the variables' unique names stand for these locals.
         let section_fvars = std::mem::take(&mut self.section_fvars);
         let name: R<Name> = (|| {
             // Auto-implicit binder types may depend on the section variables in scope at the restart.
-            let (locals, autos) = self.elab_section_vars(&vars, vars.len())?;
+            let (locals, autos) = self.elab_section_vars(&vars, vars.len(), None)?;
             let locals = self.add_auto_bound_inferring_names(autos, locals, &mut [])?;
             let declared = &locals[locals.len() - vars.len()..];
             self.section_fvars.extend(vars.iter().map(|v| v.uid).zip(declared.iter().copied()));
@@ -300,7 +311,7 @@ impl<C: Core> Elab<C> {
     /// `mkUnusedBaseName`: `name`, or `name_i` for the first `i` from 1 on, whichever the current namespace does not
     /// have yet, in its private or its public form (`Macro.hasDecl`).
     pub(super) fn unused_base_name(&mut self, name: Name) -> R<Name> {
-        let ns = self.scope.ns;
+        let ns = self.command.scope.ns;
         let taken = |me: &mut Self, n: Name| {
             let full = me.m.st().names.append_scoped(ns, n);
             let private = me.mk_private_name(full);
@@ -329,7 +340,7 @@ impl<C: Core> Elab<C> {
         let ty = self.m.instantiate_mvars(ty);
         let mut st = NameState::default();
         // `visitNamespace`: each prefix of the namespace that is a constant counts as seen.
-        let mut ns = self.scope.ns;
+        let mut ns = self.command.scope.ns;
         while !ns.is_anon() {
             if matches!(self.m.st_ref().names.part(ns), Part::Str(_)) && self.m.find(ns).is_some() {
                 st.seen.insert(self.m.st().cnst(ns, &[]));
@@ -402,7 +413,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// `isTypeFormer`: whether `e`'s type is a sort after its binders.
-    fn is_type_former(&mut self, e: Expr) -> R<bool> {
+    pub(super) fn is_type_former(&mut self, e: Expr) -> R<bool> {
         let mut ty = self.m.infer(e)?;
         let mut result = ty;
         while let E::Pi(_, _, _, body) = self.m.st_ref().get(result) {
@@ -582,13 +593,13 @@ impl<C: Core> Elab<C> {
     /// `instanceExtension`, where Lean code finds it), or the instance record (`instanceExtension`'s entry), global or
     /// scoped to the current namespace.
     fn add_instance(&mut self, decl: Name, kind: AttrKind, prio: InstancePriority) -> R<()> {
-        let mut rec = self.instance_record(decl, prio.clone())?;
+        let mut rec = self.instance_record(decl, prio)?;
         if kind == AttrKind::Local {
-            self.scope_instance_event(crate::info::InstanceScopeAction::Local(decl, prio));
+            self.scope_instance_event(crate::info::InstanceScopeAction::Local(local_instance(&rec)));
             return self.lean_meta_local_entry(&rec, "Leap.addLocalInstanceEntry");
         }
         if kind == AttrKind::Scoped && let crate::record::Record::Instance { scope, .. } = &mut rec {
-            *scope = Some(self.scope.ns);
+            *scope = Some(self.command.scope.ns);
         }
         self.pend_entry(rec);
         Ok(())
@@ -715,8 +726,8 @@ impl<C: Core> Elab<C> {
             Key::Const(n, a) => format!("const:{}:{a}", name(n)),
             Key::FVar(..) => "fvar".into(),
             Key::Lit(v) => format!("lit:{v}"),
-            Key::BigLit(i) => match self.m.info().big_lits.iter().find(|(_, j)| **j == i) {
-                Some((v, _)) => format!("lit:{v}"),
+            Key::BigLit(i) => match self.m.info().big_lit_value(i) {
+                Some(v) => format!("lit:{v}"),
                 None => return err("a key's literal is not in the literal table"),
             },
             Key::Str(n) => format!("lit:{}", super::core_macros::quote_str(names.last_str(n).expect("literal string component"))),

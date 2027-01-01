@@ -1,0 +1,41 @@
+# The CI's checks job (bench/ci/job.sh run checks) on GitHub's hosted runners: the check `Actions / checks` of each pull request to main or
+# next, whose result the host's CI takes for its head, and of each merge group, where it's beside the host's CI. It has no secrets and a read-only
+# token (bench-internal's actions-ci.md). Actions are pinned by commit, Lean's toolchain manager by version.
+name: Actions shadow
+# Which pull request a run is for, and into which branch it merged the head: what the host's CI takes a head's result by. The head alone may
+# be two pull requests', or have been for another branch before.
+run-name: "${{ github.event_name == 'pull_request' && format('checks of #{0} into {1}', github.event.pull_request.number, github.base_ref) || github.ref_name }}"
+on:
+  pull_request:
+    branches: [main, next]
+  merge_group:
+    branches: [main, next]
+permissions:
+  contents: read
+concurrency:
+  group: actions-shadow-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    name: Actions / checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      # The merge (a pull request's merge with its base, or the merge group) with the whole history: the landing guards
+      # read the base branch's last two weeks.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Type-check and test the CI's Python
+        run: |
+          python -m pip install --require-hashes -r bench/ci/requirements-mypy.txt
+          python -m mypy --strict bench/ci/actions_job.py bench/ci/test_actions_job.py
+          python -B -m unittest discover -s bench/ci -p 'test_actions_job.py'
+      # leap's and lean-rt's build scripts run the pinned toolchain's lean by its path, not through elan's shims.
+      - uses: ./.github/actions/lean
+      - name: checks
+        run: python bench/ci/actions_job.py checks "$RUNNER_TEMP/out"

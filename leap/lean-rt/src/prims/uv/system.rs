@@ -56,11 +56,13 @@ macro_rules! c_str {
 
 crate::prim! {
     pub(crate) fn get_process_title(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         text(ffi::process_title())
     }
 }
 crate::prim! {
     pub(crate) fn set_process_title(rt, title: Ref, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let t = c_str!(title);
         let r = ffi::set_process_title(&t);
         if r < 0 { uv_fail(r) } else { unit() }
@@ -69,6 +71,8 @@ crate::prim! {
 crate::prim! {
     /// `System.uptime`: whole seconds.
     pub(crate) fn uptime(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
+        crate::prims::sys::differs_between_processes(rt)?;
         match ffi::uptime() {
             Ok(t) => ok_value(box_u64(t as u64)),
             Err(r) => uv_fail(r),
@@ -77,17 +81,22 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn os_getpid(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
+        crate::prims::sys::differs_between_processes(rt)?;
         ok_value(box_u64(ffi::getpid() as u64))
     }
 }
 crate::prim! {
     pub(crate) fn os_getppid(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
+        crate::prims::sys::differs_between_processes(rt)?;
         ok_value(box_u64(ffi::getppid() as u64))
     }
 }
 crate::prim! {
     /// `System.cpuInfo`: `CPUInfo` { model, times : CPUTimes { user nice sys idle irq : UInt64 }; speed : UInt64 }.
     pub(crate) fn cpu_info(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let infos = match ffi::cpu_info() {
             Ok(i) => i,
             Err(r) => return uv_fail(r),
@@ -105,11 +114,13 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn cwd(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         text(ffi::cwd())
     }
 }
 crate::prim! {
     pub(crate) fn chdir(rt, path: Ref, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let p = c_str!(path);
         let r = ffi::chdir(&p);
         if r < 0 { crate::prims::io::fail(crate::prims::io::uv_error(r, -r, Some(path))) } else { unit() }
@@ -117,27 +128,32 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn os_homedir(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         text(ffi::homedir())
     }
 }
 crate::prim! {
     pub(crate) fn os_tmpdir(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         text(ffi::tmpdir())
     }
 }
 crate::prim! {
     pub(crate) fn os_gethostname(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         text(ffi::hostname())
     }
 }
 crate::prim! {
     pub(crate) fn exepath(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         text(ffi::exepath())
     }
 }
 crate::prim! {
     /// `System.osGetPasswd`: `PasswdInfo` { username; uid, gid : Option UInt64; shell, homedir : Option String }.
     pub(crate) fn os_get_passwd(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let p = match ffi::passwd() {
             Ok(p) => p,
             Err(r) => return uv_fail(r),
@@ -153,6 +169,7 @@ crate::prim! {
 crate::prim! {
     /// `System.osGetGroup (gid)`: `GroupInfo` { groupname, members; gid : UInt64 }, if the group exists.
     pub(crate) fn os_get_group(rt, gid: u64, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         match ffi::group(gid) {
             Ok(Some(g)) => {
                 let members = array(g.members.iter().map(|m| string(m)).collect::<Vec<_>>().into_iter());
@@ -168,6 +185,7 @@ crate::prim! {
 crate::prim! {
     /// `System.osEnviron`: the environment's (name, value) pairs.
     pub(crate) fn os_environ(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         match ffi::environ() {
             Ok(env) => ok_value(array(env.iter().map(|(n, v)| Obj::ctor(0, [string(n), string(v)], 0)).collect::<Vec<_>>().into_iter())),
             Err(r) => uv_fail(r),
@@ -177,6 +195,7 @@ crate::prim! {
 crate::prim! {
     /// `System.osGetenv (name : @&)`: the variable's value, if set.
     pub(crate) fn os_getenv(rt, name: Ref, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let Ok(n) = CString::new(name.str()) else { return ok_value(none()) };
         match ffi::getenv(&n) {
             Ok(v) => ok_value(v.map_or_else(none, |v| some(string(&v)))),
@@ -186,6 +205,7 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn os_setenv(rt, name: Ref, value: Ref, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let (n, v) = (c_str!(name), c_str!(value));
         let r = ffi::setenv(&n, &v);
         if r < 0 { uv_fail(r) } else { unit() }
@@ -193,6 +213,7 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn os_unsetenv(rt, name: Ref, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let n = c_str!(name);
         let r = ffi::unsetenv(&n);
         if r < 0 { uv_fail(r) } else { unit() }
@@ -200,6 +221,7 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn os_getpriority(rt, pid: u64, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         match ffi::getpriority(pid as libc::pid_t) {
             Ok(p) => ok_value(box_u64(p as i64 as u64)),
             Err(r) => uv_fail(r),
@@ -208,12 +230,14 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn os_setpriority(rt, pid: u64, priority: u64, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         uv_status(ffi::setpriority(pid as libc::pid_t, priority as i64 as i32))
     }
 }
 crate::prim! {
     /// `System.osUname`: `UnameInfo` { sysname, release, version, machine }.
     pub(crate) fn os_uname(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         match ffi::uname() {
             Ok([sysname, release, version, machine]) => ok_value(Obj::ctor(0, [string(&sysname), string(&release), string(&version), string(&machine)], 0)),
             Err(r) => uv_fail(r),
@@ -222,6 +246,8 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn hrtime(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
+        crate::prims::sys::differs_between_processes(rt)?;
         ok_value(box_u64(ffi::hrtime()))
     }
 }
@@ -248,6 +274,8 @@ extern "C" fn on_random<H: Host>(req: *mut uv_req_t, status: i32, _buf: *mut lib
 crate::prim! {
     /// `System.random (size)`: the promise of `size` random bytes.
     pub(crate) fn random(rt, size: u64, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
+        crate::prims::sys::differs_between_processes(rt)?;
         let promise = new_promise(rt);
         // `UV_RANDOM`.
         let req = Req::new(10, RandomReq { promise: promise.clone(), bytes: vec![0u8; size as usize] });
@@ -261,6 +289,7 @@ crate::prim! {
 crate::prim! {
     /// `System.getrusage`: `RUsage`, sixteen `UInt64`s, the two times in milliseconds.
     pub(crate) fn getrusage(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let u = match ffi::getrusage() {
             Ok(u) => u,
             Err(r) => return uv_fail(r),
@@ -276,21 +305,25 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn free_memory(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         ok_value(box_u64(ffi::free_memory()))
     }
 }
 crate::prim! {
     pub(crate) fn total_memory(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         ok_value(box_u64(ffi::total_memory()))
     }
 }
 crate::prim! {
     pub(crate) fn constrained_memory(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         ok_value(box_u64(ffi::constrained_memory()))
     }
 }
 crate::prim! {
     pub(crate) fn available_memory(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         ok_value(box_u64(ffi::available_memory()))
     }
 }

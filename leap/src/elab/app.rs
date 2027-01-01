@@ -55,43 +55,13 @@ enum LRes {
 /// Full cross-command elaborator state checkpoint used by the LSP incremental file worker
 /// to roll back cleanly to any prior command boundary.
 pub(crate) struct CommandElabSnapshot {
+    command: super::CommandState,
     env: EnvSaved,
-    scope: super::Scope,
-    scopes: Vec<super::command::OuterScope>,
-    scope_generation: u64,
-    parser_scopes: usize,
+    environment_scopes: super::environment_scopes::EnvironmentScopes,
     command_aux_name_idx: usize,
     module_records_len: usize,
-    file_namespaces: super::PersistentSet<Name>,
-    new_namespaces: Vec<Name>,
-    decl_refs: rustc_hash::FxHashMap<Name, Syntax>,
-    suppressed_decls: rustc_hash::FxHashSet<Name>,
     refused_consts: Vec<Name>,
-    declaration_options: super::PersistentMap<Name, (crate::meta::Opts, super::lean_meta::ScopeOptions)>,
-    extern_decls: super::PersistentSet<Name>,
-    marked_meta: super::MarkedMeta,
-    module_macros: super::local_entries::LocalEntries<(u64, Option<Name>, std::rc::Rc<super::syntax_cmds::native_macro::NativeMacro>)>,
-    macro_seq: u64,
-    rec_eqn_infos: rustc_hash::FxHashMap<Name, std::rc::Rc<super::predef::fun_ind::RecEqnInfo>>,
-    pf_eqn_infos: rustc_hash::FxHashMap<Name, std::rc::Rc<super::predef::partial_fixpoint::EqnInfo>>,
-    fun_ind_infos: rustc_hash::FxHashMap<Name, super::predef::fun_ind::FunIndInfo>,
-    height_overrides: rustc_hash::FxHashMap<Name, u32>,
-    equation_views: super::predef::EquationViews,
-    realized_by: super::PersistentMap<Name, super::Realization>,
-    realized_consts: super::PersistentSet<Name>,
-    realizations_enabled: super::PersistentMap<Name, usize>,
-    realization_env_len: super::PersistentMap<Name, usize>,
-    held_realizations: rustc_hash::FxHashMap<Name, super::HeldRealization>,
-    realized_for: rustc_hash::FxHashMap<Name, Vec<(Option<usize>, super::RealizationOwner)>>,
-    realization_owners_generation: u64,
-    realizations_of: rustc_hash::FxHashMap<Name, Vec<Name>>,
-    async_realized: super::PersistentSet<Name>,
-    branch_only_realized: super::PersistentSet<Name>,
-    private_realizations: super::PersistentSet<Name>,
-    unsafe_cliques: rustc_hash::FxHashSet<Name>,
-    proof_branches: super::PersistentMap<Name, std::rc::Rc<[Name]>>,
-    dropped_realized: super::PersistentSet<Name>,
-    method_specs: rustc_hash::FxHashMap<Name, super::method_specs::MethodSpecsAttr>,
+    quotation: super::hygiene::SavedQuotation,
 }
 
 /// The elaboration state saved for overloaded alternatives.
@@ -108,6 +78,7 @@ pub struct ElabSaved<C: Core> {
     next_param_idx: u32,
     let_recs: usize,
     info_assignment: super::info_tree::InfoAssignment,
+    info_trees: usize,
 }
 
 /// Lean's environment in the elaboration state: the constants, Lean code's environment, the auxiliary declarations,
@@ -130,8 +101,14 @@ pub(super) struct EnvSaved {
     implemented_by: usize,
     marked_meta: usize,
     effects: (usize, usize, usize, usize),
+    syntax: super::local_entries::SyntaxMark,
     realized: usize,
-    eqn_thm_owner: im::HashMap<crate::name::Name, crate::name::Name>,
+    replayed: usize,
+    eqn_thm_owner: super::PersistentMap<Name, Name>,
+    main_projections: super::PersistentSet<Name>,
+    mod_uses: super::command_state::ModUses,
+    file_namespaces: super::command_state::LayeredNameSet,
+    extern_decls: super::command_state::LayeredNameSet,
 }
 
 /// An overloaded alternative's state (Lean's `observing`): its metavariable assignments, pending problems, level
@@ -190,6 +167,66 @@ pub(crate) struct TaskTerm {
     /// The command's asynchronous realizations its frontend linters find (`Elab::linter_realized`): a linter's snapshot
     /// task, which runs after the command, keeps the set of the linters' run that forked it.
     linter_realized: rustc_hash::FxHashSet<Name>,
+    /// The auxiliary declarations, lemmas and matchers of the running declaration as the task has them: those there
+    /// were when it was created, and its own.
+    module_marks: super::ModuleMarks,
+    aux_decls: super::ModuleList<super::decl::AuxDecl>,
+    module_aux_lemmas: super::ModuleCache<super::AuxLemma>,
+    module_matchers: super::ModuleCache<super::matcher::ModuleMatcher>,
+    command_aux_commits: Vec<super::CommandAuxCommit>,
+    /// The names that a declaration in the task and what it makes get.
+    decl_name: Name,
+    decl_short: Name,
+    aux_name_base: Name,
+    aux_name_idx: usize,
+    aux_name_parents: Vec<usize>,
+    scope_level_names: Vec<Name>,
+    extra_level_names: Vec<Name>,
+    section_fvars: Vec<(Name, Expr)>,
+    aux_rec_decls: std::rc::Rc<Vec<(u32, Name)>>,
+    /// The namespace and `open`s that names resolve in, and whether the section is noncomputable.
+    names: (Name, std::sync::Arc<Vec<super::OpenDecl>>, bool),
+}
+
+/// The auxiliary declarations, lemmas and matchers that tasks of the running declaration made and an environment of
+/// Lean's has. Any number of tasks can go on in such an environment, so each takes a copy (`Elab::take_task_made`), and
+/// the first one to publish a declaration does it for all (`Elab::drain_aux_decls`).
+#[derive(Default)]
+pub(crate) struct TaskMade {
+    decls: Vec<super::decl::AuxDecl>,
+    lemmas: Vec<super::AuxLemma>,
+    matchers: Vec<super::matcher::ModuleMatcher>,
+    /// Which installation of its name each of their constants is, none for a realization that no environment of Lean's
+    /// has. A name can be declared again once an environment that had it is gone.
+    installations: rustc_hash::FxHashMap<Name, Option<Installation>>,
+    /// Those of the declarations that are the module's constants now.
+    published: rustc_hash::FxHashSet<Name>,
+}
+
+/// The identity of a constant's installation (`env::installation`).
+pub(crate) type Installation = std::sync::Arc<()>;
+
+impl TaskMade {
+    pub(crate) fn is_empty(&self) -> bool { self.decls.is_empty() && self.lemmas.is_empty() && self.matchers.is_empty() }
+
+    pub(crate) fn clear(&mut self) { *self = Self::default(); }
+
+    pub(crate) fn installations(&self) -> impl Iterator<Item = (Name, &Option<Installation>)> { self.installations.iter().map(|(&n, i)| (n, i)) }
+
+    /// The constants `names` left the module's environment: one of them that comes back is published again.
+    pub(crate) fn unpublish(&mut self, names: &[Name]) {
+        if self.published.is_empty() { return; }
+        for n in names { self.published.remove(n); }
+    }
+
+    /// Drop what the constant `n` is, which left the module.
+    pub(crate) fn forget(&mut self, n: Name) {
+        self.decls.retain(|d| d.name != n);
+        self.lemmas.retain(|l| l.name != n);
+        self.matchers.retain(|m| m.name != n);
+        self.installations.remove(&n);
+        self.published.remove(&n);
+    }
 }
 
 /// What an elaboration added to the environment since a saved state: the state after it and the logs' entries since,
@@ -206,12 +243,16 @@ pub(super) struct EnvForward {
     compile_queue: Vec<super::CompileGroup>,
     inline_marks: Vec<(Name, u8, bool)>,
     implemented_by: Vec<(Name, Name)>,
-    marked_meta: Vec<Name>,
+    marked_meta: super::local_entries::LocalEntries<Name>,
     effects: (Vec<crate::env::Const>, super::command::TaggedEntries, Vec<super::command::ParserEffect>, Vec<(super::command::HandlerCommand, super::command::HandlerScope)>),
+    syntax: (Vec<super::command::ParserEffect>, super::environment_scopes::ScopeChanges),
     realized: Vec<super::RealizationUndo>,
     realized_now: Vec<(Name, bool, bool)>,
+    replayed: Vec<Name>,
     branch_decls: Vec<Name>,
     registrations: Vec<super::decl::AuxRestore>,
+    /// The constants of the effects that ended tasks made ([`TaskMade::published`]).
+    published: Vec<Name>,
 }
 
 struct AppState {
@@ -250,13 +291,21 @@ impl<C: Core> Elab<C> {
             next_param_idx: self.next_param_idx,
             let_recs: self.let_recs_to_lift.len(),
             info_assignment: self.info.assignment.clone(),
+            info_trees: self.info.trees.len(),
         }
     }
     pub fn restore_elab(&mut self, s: &ElabSaved<C>) {
         self.m.restore(s.meta.clone());
         self.restore_term_state(s);
         self.restore_env(&s.env);
-        super::lean_meta::retain_declared_realizations::<C>(&self.realizations_enabled);
+    }
+
+    /// `SavedState.restore (restoreInfo := true)`: restore the elaboration state together with the
+    /// info trees and hole assignments recorded since `s`.
+    pub fn restore_elab_info(&mut self, s: &ElabSaved<C>) {
+        self.restore_elab(s);
+        self.info.assignment = s.info_assignment.clone();
+        self.info.trees.truncate(s.info_trees);
     }
 
     fn restore_term_state(&mut self, s: &ElabSaved<C>) {
@@ -296,8 +345,8 @@ impl<C: Core> Elab<C> {
         EnvSaved {
             environment: self.m.environment_checkpoint(),
             lean_environment: super::lean_meta::environment_checkpoint::<C>(),
-            hint_scope: self.scope.unification_hint_scope.clone(),
-            outer_hint_scopes: self.scopes.iter().map(|s| s.saved.unification_hint_scope.clone()).collect(),
+            hint_scope: self.command.scope.unification_hint_scope.clone(),
+            outer_hint_scopes: self.command.scopes.iter().map(|s| s.saved.unification_hint_scope.clone()).collect(),
             aux_decls: self.aux_decls.len(),
             command_aux_commits: self.command_aux_commits.len(),
             aux_lemmas: self.module_aux_lemmas.len(),
@@ -308,16 +357,22 @@ impl<C: Core> Elab<C> {
             compiled_groups: self.compile_queue.len(),
             inline_marks: self.inline_marks.len(),
             implemented_by: self.implemented_by.len(),
-            marked_meta: self.marked_meta.len(),
+            marked_meta: self.command.marked_meta.len(),
             effects: (self.effects.consts.len(), self.effects.entries.len(), self.effects.parser.len(), self.effects.commands.len()),
+            syntax: self.syntax_mark(),
             realized: self.realized_undo.len(),
-            eqn_thm_owner: self.eqn_thm_owner.clone(),
+            replayed: self.replayed.len(),
+            eqn_thm_owner: self.command.eqn_thm_owner.clone(),
+            main_projections: self.command.main_projections.clone(),
+            mod_uses: self.command.mod_uses.clone(),
+            file_namespaces: self.command.file_namespaces.clone(),
+            extern_decls: self.command.extern_decls.clone(),
         }
     }
     /// What was added to the environment since `base`, to replay with [`Self::replay_env`].
     pub(super) fn env_forward(&self, base: &EnvSaved) -> EnvForward {
         let realized: Vec<super::RealizationUndo> = self.realized_undo[base.realized.min(self.realized_undo.len())..].to_vec();
-        let realized_now = realized.iter().map(|&super::RealizationUndo { name: n, .. }| (n, self.branch_realized.contains(&n), self.async_realized.contains(&n))).collect();
+        let realized_now = realized.iter().map(|&super::RealizationUndo { name: n, .. }| (n, self.branch_realized.contains(&n), self.command.async_realized.contains(&n))).collect();
         let command_aux_commits: Vec<super::CommandAuxCommit> =
             self.command_aux_commits[base.command_aux_commits.min(self.command_aux_commits.len())..].to_vec();
         let (aux_decls, compile_queue, inline_marks, implemented_by) = if command_aux_commits.is_empty() {
@@ -341,24 +396,27 @@ impl<C: Core> Elab<C> {
             entries_since: self.m.branch_entries(&base.environment),
             aux_decls,
             command_aux_commits,
-            aux_lemmas: self.module_aux_lemmas[base.aux_lemmas..].to_vec(),
+            aux_lemmas: self.module_aux_lemmas.iter().skip(base.aux_lemmas).copied().collect(),
             aux_restore: self.aux_restore[base.aux_restore..].to_vec(),
-            matchers: self.module_matchers[base.matchers..].to_vec(),
+            matchers: self.module_matchers.iter().skip(base.matchers).copied().collect(),
             entries: self.new_entries.since(base.entries),
             compile_queue,
             inline_marks,
             implemented_by,
-            marked_meta: self.marked_meta.since(base.marked_meta),
+            marked_meta: self.command.marked_meta.since(base.marked_meta),
             effects: (
                 self.effects.consts[base.effects.0..].to_vec(),
                 self.effects.entries.since(base.effects.1),
                 self.effects.parser[base.effects.2.min(self.effects.parser.len())..].to_vec(),
                 self.effects.commands[base.effects.3..].to_vec(),
             ),
+            syntax: self.syntax_since(base.syntax),
             realized,
             realized_now,
+            replayed: self.replayed[base.replayed.min(self.replayed.len())..].to_vec(),
             branch_decls,
             registrations: self.aux_registrations(base.aux_restore),
+            published: self.effects.consts[base.effects.0..].iter().map(|c| c.name).filter(|n| self.task_made.published.contains(n)).collect(),
         }
     }
     /// Replay `f` onto the state it was taken from (Lean's `SavedState.restore` of an observed alternative).
@@ -380,19 +438,25 @@ impl<C: Core> Elab<C> {
         self.aux_restore.extend(f.aux_restore.iter().cloned());
         self.module_matchers.extend(f.matchers.iter().copied());
         self.new_entries.extend_tagged(&f.entries);
-        self.marked_meta.extend(&f.marked_meta);
+        self.command.marked_meta.extend(&f.marked_meta);
         self.effects.consts.extend(f.effects.0.iter().cloned());
+        self.task_made.published.extend(f.published.iter().copied());
         self.effects.entries.extend_tagged(&f.effects.1);
         self.effects.parser.extend(f.effects.2.iter().cloned());
         self.effects.commands.extend(f.effects.3.iter().cloned());
         self.realized_undo.extend(f.realized.iter().copied());
+        self.replayed.extend(f.replayed.iter().copied());
         for &(n, branch, asynchronous) in &f.realized_now {
             if branch { self.branch_realized.insert(n); } else { self.branch_realized.remove(&n); }
-            if asynchronous { self.async_realized.insert(n); } else { self.async_realized.remove(&n); }
-            self.dropped_realized.remove(&n);
+            if asynchronous { self.command.async_realized.insert(n); } else { self.command.async_realized.remove(&n); }
+            self.command.dropped_realized.remove(&n);
         }
         self.branch_decls.extend(f.branch_decls.iter().copied());
-        self.eqn_thm_owner = f.after.eqn_thm_owner.clone();
+        self.command.eqn_thm_owner = f.after.eqn_thm_owner.clone();
+        self.command.main_projections = f.after.main_projections.clone();
+        self.command.mod_uses = f.after.mod_uses.clone();
+        self.command.file_namespaces = f.after.file_namespaces.clone();
+        self.command.extern_decls = f.after.extern_decls.clone();
         self.restore_hint_scopes(&f.after);
         self.new_entries.restore_visibility(&f.after.layers.0);
         self.effects.entries.restore_visibility(&f.after.layers.1);
@@ -406,12 +470,18 @@ impl<C: Core> Elab<C> {
         self.restore_aux_registrations(f.registrations.clone());
         super::lean_meta::restore_environment::<C>(&f.after.lean_environment, true);
         debug_assert_eq!(aux, self.m.aux_len(), "the replayed auxiliary declarations are the state's");
+        // The parsers are made of the constants restored.
+        self.resume_syntax(&f.syntax);
     }
 
     fn restore_hint_scopes(&mut self, saved: &EnvSaved) {
-        self.scope.unification_hint_scope.clone_from(&saved.hint_scope);
-        for (scope, hints) in self.scopes.iter_mut().zip(&saved.outer_hint_scopes) {
-            scope.saved.unification_hint_scope.clone_from(hints);
+        if !self.command.scope.unification_hint_scope.same(&saved.hint_scope) {
+            self.command.scope.unification_hint_scope.clone_from(&saved.hint_scope);
+        }
+        for (i, hints) in saved.outer_hint_scopes.iter().take(self.command.scopes.len()).enumerate() {
+            if !self.command.scopes[i].saved.unification_hint_scope.same(hints) {
+                self.command.scopes[i].saved.unification_hint_scope.clone_from(hints);
+            }
         }
     }
 
@@ -440,6 +510,33 @@ impl<C: Core> Elab<C> {
 
     pub(super) fn restore_env(&mut self, s: &EnvSaved) {
         self.restore_hint_scopes(s);
+        self.restore_environment_storage(s);
+        self.command.eqn_thm_owner = s.eqn_thm_owner.clone();
+        self.command.main_projections = s.main_projections.clone();
+        self.command.mod_uses = s.mod_uses.clone();
+        self.command.file_namespaces = s.file_namespaces.clone();
+        self.command.extern_decls = s.extern_decls.clone();
+        self.command.marked_meta.truncate(s.marked_meta);
+        let mut undone = Vec::new();
+        while self.realized_undo.len() > s.realized {
+            let super::RealizationUndo { name: n, branch, asynchronous, .. } = self.realized_undo.pop().expect("a realization mark past the checkpoint");
+            if branch { self.branch_realized.insert(n); } else { self.branch_realized.remove(&n); }
+            if asynchronous { self.command.async_realized.insert(n); } else { self.command.async_realized.remove(&n); }
+            undone.push(n);
+        }
+        // A realization the restore took back with its constant is realized again by the next request. One whose
+        // constant the engine keeps (an asynchronous proof's, made in its realization context) stays memoized, as
+        // Lean's realization context outlives the environment's restore: the next request replays it.
+        for n in undone {
+            if self.m.find(n).is_none() {
+                self.command.dropped_realized.insert(n);
+            }
+        }
+    }
+
+    /// Roll back installed declarations and records. An editor restart replaces all command
+    /// roots at once, whereas a term alternative only rewinds its environment effects.
+    fn restore_environment_storage(&mut self, s: &EnvSaved) {
         self.restore_command_aux_commits(s.command_aux_commits);
         let dropped_aux: Vec<Name> = self.aux_decls[s.aux_decls.min(self.aux_decls.len())..]
             .iter()
@@ -448,6 +545,10 @@ impl<C: Core> Elab<C> {
         for &name in &dropped_aux {
             self.branch_decls.remove(&name);
         }
+        let left = self.effects.consts.get(s.effects.0..).unwrap_or_default().iter().map(|c| c.name);
+        let left: Vec<Name> = left.chain(dropped_aux.iter().copied()).collect();
+        self.note_code_left(&left);
+        self.task_made.unpublish(&left);
         self.truncate_module_lists(s.aux_decls, s.aux_lemmas, s.matchers);
         if !dropped_aux.is_empty() {
             self.m.retract_pending_decide(&dropped_aux);
@@ -456,35 +557,20 @@ impl<C: Core> Elab<C> {
             let entry = self.aux_restore.pop().expect("an entry past the saved length");
             if entry.suspended.is_none() { self.undo_aux(entry.restore); }
         }
-        self.eqn_thm_owner = s.eqn_thm_owner.clone();
         self.new_entries.truncate(s.entries);
         self.new_entries.restore_visibility(&s.layers.0);
         self.effects.entries.restore_visibility(&s.layers.1);
         self.compile_queue.truncate(s.compiled_groups);
         self.inline_marks.truncate(s.inline_marks);
         self.implemented_by.truncate(s.implemented_by);
-        self.marked_meta.truncate(s.marked_meta);
         self.effects.consts.truncate(s.effects.0);
         self.effects.entries.truncate(s.effects.1);
         self.effects.parser.truncate(s.effects.2);
+        self.restore_syntax(s.syntax);
         self.effects.commands.truncate(s.effects.3);
-        let mut undone = Vec::new();
-        while self.realized_undo.len() > s.realized {
-            let super::RealizationUndo { name: n, branch, asynchronous, .. } = self.realized_undo.pop().expect("a realization mark past the checkpoint");
-            if branch { self.branch_realized.insert(n); } else { self.branch_realized.remove(&n); }
-            if asynchronous { self.async_realized.insert(n); } else { self.async_realized.remove(&n); }
-            undone.push(n);
-        }
+        self.replayed.truncate(s.replayed);
         let aux = self.m.aux_len();
         let native_restored = self.m.restore_environment(&s.environment);
-        // A realization the restore took back with its constant is realized again by the next request. One whose
-        // constant the engine keeps (an asynchronous proof's, made in its realization context) stays memoized, as
-        // Lean's realization context outlives the environment's restore: the next request replays it.
-        for n in undone {
-            if self.m.find(n).is_none() {
-                self.dropped_realized.insert(n);
-            }
-        }
         if native_restored {
             self.simp_const_thms.clear();
             self.simp_const_thms_decl.clear();
@@ -496,115 +582,58 @@ impl<C: Core> Elab<C> {
     }
 
     pub(crate) fn save_command_snapshot(&self) -> CommandElabSnapshot {
+        let command_aux_name_idx = if self.is_at_command_aux_names() { self.aux_name_idx } else { self.command_aux_name_idx };
         CommandElabSnapshot {
+            command: self.command.clone(),
             env: self.save_env(),
-            scope: self.scope.clone(),
-            scopes: self.scopes.clone(),
-            scope_generation: self.scope_generation,
-            parser_scopes: self.parser_scopes,
-            command_aux_name_idx: self.command_aux_name_idx,
+            environment_scopes: self.environment_scopes.clone(),
+            command_aux_name_idx,
             module_records_len: self.module_records.len(),
-            file_namespaces: self.file_namespaces.clone(),
-            new_namespaces: self.new_namespaces.clone(),
-            decl_refs: self.decl_refs.clone(),
-            suppressed_decls: self.suppressed_decls.clone(),
             refused_consts: self.refused_consts.clone(),
-            declaration_options: self.declaration_options.clone(),
-            extern_decls: self.extern_decls.clone(),
-            marked_meta: self.marked_meta.clone(),
-            module_macros: self.module_macros.clone(),
-            macro_seq: self.macro_seq,
-            rec_eqn_infos: self.rec_eqn_infos.clone(),
-            pf_eqn_infos: self.pf_eqn_infos.clone(),
-            fun_ind_infos: self.fun_ind_infos.clone(),
-            height_overrides: self.height_overrides.clone(),
-            equation_views: self.equation_views.clone(),
-            realized_by: self.realized_by.clone(),
-            realized_consts: self.realized_consts.clone(),
-            realizations_enabled: self.realizations_enabled.clone(),
-            realization_env_len: self.realization_env_len.clone(),
-            held_realizations: self.held_realizations.clone(),
-            realized_for: self.realized_for.clone(),
-            realization_owners_generation: self.realization_owners_generation,
-            realizations_of: self.realizations_of.clone(),
-            async_realized: self.async_realized.clone(),
-            branch_only_realized: self.branch_only_realized.clone(),
-            private_realizations: self.private_realizations.clone(),
-            unsafe_cliques: self.unsafe_cliques.clone(),
-            proof_branches: self.proof_branches.clone(),
-            dropped_realized: self.dropped_realized.clone(),
-            method_specs: self.method_specs.clone(),
+            quotation: super::hygiene::save_quotation(),
         }
     }
 
     pub(crate) fn restore_command_snapshot(&mut self, s: &CommandElabSnapshot) {
-        self.scope = s.scope.clone();
-        self.scopes = s.scopes.clone();
-        self.scope_generation = s.scope_generation.max(self.scope_generation + 1);
-        self.parser_scopes = s.parser_scopes;
+        self.environment_scopes.clone_from(&s.environment_scopes);
+        self.note_command_left();
         self.command_aux_name_idx = s.command_aux_name_idx;
+        self.aux_name_base = self.mk_private_name(Name::ANON);
+        self.aux_name_idx = s.command_aux_name_idx;
+        self.aux_name_parents.clear();
         self.module_records.truncate(s.module_records_len);
-        self.file_namespaces = s.file_namespaces.clone();
-        self.new_namespaces = s.new_namespaces.clone();
-        self.decl_refs = s.decl_refs.clone();
-        self.decl_kernel.clear();
-        self.decl_kernel_seq = 0;
-        self.sorry_marker_decls.clear();
-        self.task_had_err_or_sorry = false;
-        self.suppressed_decls = s.suppressed_decls.clone();
+        self.clear_command_tasks();
         self.refused_consts = s.refused_consts.clone();
-        self.declaration_options = s.declaration_options.clone();
-        self.extern_decls = s.extern_decls.clone();
-        self.marked_meta = s.marked_meta.clone();
-        self.module_macros = s.module_macros.clone();
-        self.macro_seq = s.macro_seq;
-        self.rec_eqn_infos = s.rec_eqn_infos.clone();
-        self.pf_eqn_infos = s.pf_eqn_infos.clone();
-        self.fun_ind_infos = s.fun_ind_infos.clone();
-        self.height_overrides = s.height_overrides.clone();
-        self.equation_views = s.equation_views.clone();
-        self.realized_by = s.realized_by.clone();
-        self.realized_consts = s.realized_consts.clone();
-        self.realizations_enabled = s.realizations_enabled.clone();
-        self.realization_env_len = s.realization_env_len.clone();
-        self.held_realizations = s.held_realizations.clone();
-        self.realized_for = s.realized_for.clone();
-        self.realization_owners_generation = s.realization_owners_generation.max(self.realization_owners_generation + 1);
-        self.realizations_of = s.realizations_of.clone();
-        self.async_realized = s.async_realized.clone();
-        self.branch_only_realized = s.branch_only_realized.clone();
-        self.private_realizations = s.private_realizations.clone();
-        self.unsafe_cliques = s.unsafe_cliques.clone();
-        self.proof_branches = s.proof_branches.clone();
-        self.dropped_realized = s.dropped_realized.clone();
-        self.method_specs = s.method_specs.clone();
+        super::hygiene::restore_quotation(&s.quotation);
 
-        self.restore_env(&s.env);
-        self.scope.sync(&mut self.m);
+        self.restore_environment_storage(&s.env);
+        self.realized_undo.clear();
+        self.branch_realized.clear();
+        self.command.resume(&s.command);
+        self.command.scope.sync(&mut self.m);
 
         // Re-apply active scope options over project options.
         let mut opts = self.m.project_opts();
-        for (k, v) in self.scope.options.iter() {
+        for (k, v) in self.command.scope.options.iter() {
             opts.set(k, v);
         }
         *self.m.opts_mut() = opts;
 
         // Clear caches that depend on command-local declarations or macros.
         self.deprecated_syntax = None;
-        self.lean_handlers.clear();
-        self.macro_candidates_of.clear();
+        self.invalidate_tactic_handlers();
         self.extra_mod_uses_of.clear();
         self.simp_const_thms.clear();
         self.simp_const_thms_decl.clear();
         self.simp_param_deps.clear();
         self.simp_unify_failed.clear();
         self.simp_local_blocks.clear();
+        self.grind_norm_cache = None;
+        self.grind_prio_cache = None;
         self.omega_heads.clear();
         self.messages = Default::default();
         // The task logs and proof trees a rolled-back command left for its end are gone with it.
         self.task_logs.clear();
-        self.task_had_err_or_sorry = false;
-        self.sorry_marker_decls.clear();
         self.info.lazy.clear();
         self.suppress_elab_errors = false;
     }
@@ -620,8 +649,10 @@ impl<C: Core> Elab<C> {
         for c in self.m.env().since(self.m.st_ref(), consts0) {
             if let crate::env::Kind::Def { value, .. } = c.kind {
                 added.push((c.name, c.lparams.clone(), value));
-            } else if let crate::env::Kind::Thm { ref value, .. } = c.kind {
-                added.push((c.name, c.lparams.clone(), self.m.thm_value(value)));
+            } else if let crate::env::Kind::Thm { ref value, .. } = c.kind
+                && let Some(proof) = self.m.thm_value(value)
+            {
+                added.push((c.name, c.lparams.clone(), proof));
             }
         }
         self.restore_command_aux_commits(s.command_aux_commits);
@@ -726,6 +757,7 @@ impl<C: Core> Elab<C> {
                 }
                 let snap = results[i].1.as_ref().unwrap().clone();
                 self.goto_elab(&base, &snap);
+                self.info.assignment = snap.info_assignment;
                 let record = self.info.enabled;
                 if record { self.push_info_frame(); }
                 let fine = self.synthesize(Postpone::Yes).is_ok() && {
@@ -737,7 +769,7 @@ impl<C: Core> Elab<C> {
                     good.push(i);
                 }
             }
-            self.restore_elab(&base);
+            self.restore_elab_info(&base);
             if good.len() == 1 {
                 let (r, snap, choices) = results.swap_remove(good[0]);
                 commit(self, snap.unwrap(), choices, true);
@@ -748,6 +780,7 @@ impl<C: Core> Elab<C> {
                 for &i in &ok {
                     let snap = results[i].1.as_ref().unwrap().clone();
                     self.goto_elab(&base, &snap);
+                    self.info.assignment = snap.info_assignment;
                     let record = self.info.enabled;
                     if record { self.push_info_frame(); }
                     let solved = self.synthesize(Postpone::No).is_ok();
@@ -757,7 +790,7 @@ impl<C: Core> Elab<C> {
                     }
                 }
             }
-            self.restore_elab(&base);
+            self.restore_elab_info(&base);
             if fully.len() == 1 {
                 let (r, snap, choices) = results.swap_remove(fully[0]);
                 commit(self, snap.unwrap(), choices, true);
@@ -772,12 +805,12 @@ impl<C: Core> Elab<C> {
                 let expr = *result.as_ref().unwrap();
                 let ty = self.m.infer(expr);
                 let message = ty.map(|ty| self.msg(crate::md![expr, " : ", ty]));
-                self.restore_elab(&base);
+                self.restore_elab_info(&base);
                 messages.push(message?);
             }
             return self.with_ref(f, |me| Err(Ex::error(me.app_ambiguity(&messages))));
         }
-        self.restore_elab(&base);
+        self.restore_elab_info(&base);
         let errors = results.into_iter().filter_map(|(r, _, _)| r.err());
         self.with_ref(f, |me| me.throw_nested_errors("overloaded", errors))
     }
@@ -804,7 +837,23 @@ impl<C: Core> Elab<C> {
 
     /// The term state of a task that starts now: the running task's, without the messages its calls logged.
     pub(crate) fn new_task_term(&self) -> TaskTerm {
+        let module_marks = super::ModuleMarks::default();
         TaskTerm {
+            aux_decls: self.aux_decls.fork(&module_marks),
+            module_aux_lemmas: self.module_aux_lemmas.fork(&module_marks),
+            module_matchers: self.module_matchers.fork(&module_marks),
+            module_marks,
+            command_aux_commits: Vec::new(),
+            decl_name: self.decl_name,
+            decl_short: self.decl_short,
+            aux_name_base: self.aux_name_base,
+            aux_name_idx: self.aux_name_idx,
+            aux_name_parents: self.aux_name_parents.clone(),
+            scope_level_names: self.scope_level_names.clone(),
+            extra_level_names: self.extra_level_names.clone(),
+            section_fvars: self.section_fvars.clone(),
+            aux_rec_decls: self.aux_rec_decls.clone(),
+            names: (self.command.scope.ns, self.command.scope.opens.clone(), self.command.scope.noncomputable),
             reference: self.reference.clone(),
             messages: Default::default(),
             info: super::info_tree::State { enabled: self.info.enabled, ..Default::default() },
@@ -837,6 +886,78 @@ impl<C: Core> Elab<C> {
         }
     }
 
+    /// The mark of a task that goes on with the lists of `t`, for one that a task of an earlier declaration holds.
+    pub(in crate::elab) fn mark_in_task(t: &TaskTerm) -> super::TaskEntryMark {
+        t.module_marks.mark([t.aux_decls.len(), t.module_aux_lemmas.len(), t.module_matchers.len()])
+    }
+
+    /// Put what a task made since its mark `mark`, now that an environment of Lean's has all of it, where the native work
+    /// that goes on in such an environment finds it, on whichever fibers that is. `made` are their constants.
+    pub(crate) fn leave_task_made(&mut self, mark: [usize; 3], made: Vec<(Name, Option<Installation>)>) {
+        let [decls, lemmas, matchers] = mark;
+        let mut known = rustc_hash::FxHashSet::default();
+        for (n, installation) in made {
+            let same = self.task_made.installations.get(&n).is_some_and(|i| match (i, &installation) {
+                (Some(i), Some(j)) => std::sync::Arc::ptr_eq(i, j),
+                (i, j) => i.is_none() && j.is_none(),
+            });
+            if same { known.insert(n); continue; }
+            self.task_made.forget(n);
+            self.task_made.installations.insert(n, installation);
+        }
+        self.task_made.decls.extend(self.aux_decls.drain_from(decls).filter(|d| !known.contains(&d.name)));
+        self.task_made.lemmas.extend(self.module_aux_lemmas.extract_from(lemmas, |_| true).filter(|l| !known.contains(&l.name)));
+        self.task_made.matchers.extend(self.module_matchers.extract_from(matchers, |_| true).filter(|m| !known.contains(&m.name)));
+    }
+
+    /// Take a copy of those of the entries that tasks left whose constants `sees` holds for, unless the running task has
+    /// it, or the module.
+    pub(crate) fn take_task_made(&mut self, sees: rustc_hash::FxHashSet<Name>) {
+        let made = &self.task_made;
+        let new = |d: &&super::decl::AuxDecl| sees.contains(&d.name) && !made.published.contains(&d.name)
+            && !self.aux_decls.iter().any(|own| own.name == d.name);
+        let decls: Vec<_> = made.decls.iter().filter(new).cloned().collect();
+        self.aux_decls.extend(decls);
+        // The caches are long. What is new of them is at the end.
+        let made = &self.task_made;
+        let mut lemmas: rustc_hash::FxHashSet<Name> = made.lemmas.iter().map(|l| l.name).filter(|n| sees.contains(n)).collect();
+        for own in self.module_aux_lemmas.iter().rev() {
+            if lemmas.is_empty() { break; }
+            lemmas.remove(&own.name);
+        }
+        let mut matchers: rustc_hash::FxHashSet<Name> = made.matchers.iter().map(|m| m.name).filter(|n| sees.contains(n)).collect();
+        for own in self.module_matchers.iter().rev() {
+            if matchers.is_empty() { break; }
+            matchers.remove(&own.name);
+        }
+        self.module_aux_lemmas.extend(made.lemmas.iter().filter(|l| lemmas.contains(&l.name)).copied());
+        self.module_matchers.extend(made.matchers.iter().filter(|m| matchers.contains(&m.name)).copied());
+    }
+
+    /// The auxiliary declarations from position `from` on, to be made the module's constants, without those of an ended
+    /// task that another one has published.
+    pub(super) fn drain_aux_decls(&mut self, from: usize) -> Vec<super::decl::AuxDecl> {
+        let made = &mut self.task_made;
+        self.aux_decls.drain_from(from)
+            .filter(|d| !made.decls.iter().any(|m| m.name == d.name) || made.published.insert(d.name))
+            .collect()
+    }
+
+    /// All auxiliary declarations, to be made the module's constants with a declaration that comes after the first
+    /// `before` of them: those before it and those after it (`Elab::drain_aux_decls`).
+    pub(super) fn drain_aux_decls_around(&mut self, before: usize) -> [Vec<super::decl::AuxDecl>; 2] {
+        let after = self.drain_aux_decls(before.min(self.aux_decls.len()));
+        [self.drain_aux_decls(0), after]
+    }
+
+    /// Name what a task that starts now adds from a child of the running code's name generator
+    /// (`DeclNameGenerator.mkChild`), which goes on past it: tasks made one after the other have different children.
+    pub(crate) fn name_as_child(&mut self, t: &mut TaskTerm) {
+        t.aux_name_parents.push(t.aux_name_idx);
+        t.aux_name_idx = 1;
+        self.aux_name_idx += 1;
+    }
+
     /// Exchange the running task's term state with `t`.
     pub(crate) fn swap_task_term(&mut self, t: &mut TaskTerm) {
         use std::mem::swap;
@@ -844,8 +965,16 @@ impl<C: Core> Elab<C> {
         fields!(reference, messages, info, traces, pending, level_errors, synth, synth_refs, level_names, next_param_idx, mvar_errors,
             may_postpone, err_to_sorry, check_deprecated, tactic_recover, heed_elab_as_elim, depth, discarding_errors,
             term_reader, auto_bound, auto_bound_forbidden, in_pattern, holes_as_synthetic_opaque, ignore_tc_failures,
-            save_rec_app_syntax, suppress_elab_errors, pattern_refinement, linter_realized);
+            save_rec_app_syntax, suppress_elab_errors, pattern_refinement, linter_realized,
+            module_marks, aux_decls, module_aux_lemmas, module_matchers, command_aux_commits,
+            decl_name, decl_short, aux_name_base, aux_name_idx, aux_name_parents, scope_level_names, extra_level_names,
+            section_fvars, aux_rec_decls);
         swap(&mut self.let_recs_to_lift, &mut t.let_recs);
+        // A scope that others share is copied when it is written.
+        let scope = &self.command.scope;
+        if scope.ns != t.names.0 { swap(&mut self.command.scope.ns, &mut t.names.0); }
+        if !std::sync::Arc::ptr_eq(&self.command.scope.opens, &t.names.1) { swap(&mut self.command.scope.opens, &mut t.names.1); }
+        if self.command.scope.noncomputable != t.names.2 { swap(&mut self.command.scope.noncomputable, &mut t.names.2); }
     }
 
     pub(super) fn elab_branch(&self, base: &ElabSaved<C>) -> ElabBranch<C::Snap> {
@@ -896,8 +1025,7 @@ impl<C: Core> Elab<C> {
             results.push((r, None, Vec::new()));
             return Ok(());
         }
-        self.restore_elab(base);
-        self.info.assignment = base.info_assignment.clone();
+        self.restore_elab_info(base);
         let record_info = self.info.enabled;
         if record_info {
             self.push_info_frame();
@@ -908,8 +1036,7 @@ impl<C: Core> Elab<C> {
         let info_trees = if record_info { self.pop_info_frame() } else { Vec::new() };
         let r = match raw {
             Err(ex) if ex.is_postpone() => {
-                self.restore_elab(base);
-                self.info.assignment = base.info_assignment.clone();
+                self.restore_elab_info(base);
                 return Err(ex);
             }
             Err(ex) if !ex.is_error() => return Err(ex),
@@ -918,8 +1045,7 @@ impl<C: Core> Elab<C> {
         let mut snap = self.elab_branch(base);
         snap.info_trees = info_trees;
         results.push((r, Some(snap), Vec::new()));
-        self.restore_elab(base);
-        self.info.assignment = base.info_assignment.clone();
+        self.restore_elab_info(base);
         Ok(())
     }
 
@@ -1071,10 +1197,10 @@ impl<C: Core> Elab<C> {
                 let (named2, args2) = (named.to_vec(), args.to_vec());
                 me.observe(base, overloaded, results, move |me| {
                     // `elabAppFn`'s `addTermInfo` for the function the identifier resolved to.
-                    let component = (!fields.is_empty()).then_some(IdentComponent { index: 0, fields: Some(fields.len()) });
-                    me.check_term_deprecation(id, fe, component, true)?;
-                    let info_stx = me.ident_component_syntax(id, component);
-                    me.add_term_info(&info_stx, fe, expected, None, super::info_tree::Elaborator::Anonymous, false);
+                    let component = IdentComponent { index: 0, fields: Some(fields.len()) };
+                    me.check_term_deprecation(id, fe, (!fields.is_empty()).then_some(component), true)?;
+                    let info_stx = me.ident_component_syntax(id, Some(component));
+                    let fe = me.term_with_info(&info_stx, fe, expected);
                     let e = me.elab_app_lvals(fe, lv, named2, args2, expected, explicit, ellipsis)?;
                     if overloaded { me.ensure_has_type(expected, e) } else { Ok(e) }
                 })?;
@@ -1116,7 +1242,8 @@ impl<C: Core> Elab<C> {
                         DottedResolution::Local(x) => x,
                     };
                     me.check_term_deprecation(reference, f, None, true)?;
-                    me.add_term_info(reference, f, expected, None, super::info_tree::Elaborator::Anonymous, false);
+                    // `forceTermInfo`: what the identifier resolves to is recorded also in a pattern.
+                    me.push_term_info(reference, f, expected, None, super::info_tree::Elaborator::Anonymous, false);
                     let e = me.elab_app_lvals(f, lvals, named, args, expected, explicit, ellipsis)?;
                     if overloaded { me.ensure_has_type(expected, e) } else { Ok(e) }
                 })?;
@@ -1260,75 +1387,65 @@ impl<C: Core> Elab<C> {
         Ok(lv)
     }
 
-    /// Slice a dotted identifier `stx` to the sub-span for `component` (mirrors `Lean.Syntax.identComponents`).
+    /// The syntax that a term's info or a pattern's term keeps for the part `component` of the identifier `stx`: that of
+    /// `Syntax.identComponents`, without macro scopes and preresolved names. A part of an identifier of the file has its own place there.
+    /// `stx` itself when neither is recorded.
     fn ident_component_syntax(&mut self, stx: &Syntax, component: Option<IdentComponent>) -> Syntax {
+        use crate::syntax::{IdentMeta, Info, Node};
+        if !self.in_pattern && !self.info.enabled { return stx.clone(); }
         let Some(comp) = component else { return stx.clone() };
-        let crate::syntax::Node::Ident(name, _) = &*stx.0 else { return stx.clone() };
-        let crate::syntax::Info::Orig { lead, pos, end, trail } = stx.1 else { return stx.clone() };
-        let (p, e) = (pos as usize, end as usize);
-        let Some(raw) = self.file_text.get(p..e) else { return stx.clone() };
-        // Split `raw` on `.` outside guillemets `«...»`, matching `Lean.Syntax.splitNameLit`.
-        let mut raw_comps: Vec<(usize, usize)> = Vec::new();
-        let mut cur_start = 0usize;
-        let mut in_guillemet = false;
-        for (idx, ch) in raw.char_indices() {
-            match ch {
-                '«' => in_guillemet = true,
-                '»' => in_guillemet = false,
-                '.' if !in_guillemet => {
-                    raw_comps.push((cur_start, idx));
-                    cur_start = idx + 1;
-                }
-                _ => {}
+        let Node::Ident(name, meta) = &*stx.0 else { return stx.clone() };
+        let names = &mut self.m.st().names;
+        let erased = names.erase_macro_scopes(*name);
+        let parts = names.parts(erased);
+        if parts.len() <= 1 {
+            return Syntax::with_info(Node::Ident(erased, IdentMeta::new(Vec::new(), meta.raw_arc())), stx.1);
+        }
+        // `nameComps`: with a number of fields, all parts before them are one.
+        let n_prefix = comp.fields.map_or(1, |n| parts.len().saturating_sub(n));
+        let prefix = parts[..n_prefix].iter().fold(Name::ANON, |acc, &part| names.mk(acc, part));
+        let count = 1 + parts.len() - n_prefix;
+        let Some(sub_name) = (if comp.index == 0 { Some(prefix) } else { parts.get(n_prefix + comp.index - 1).map(|&part| names.mk(Name::ANON, part)) })
+            else { return stx.clone() };
+        let Info::Orig { lead, pos, end, trail } = stx.1 else {
+            return Syntax::with_info(Node::Ident(sub_name, IdentMeta::EMPTY), stx.1);
+        };
+        // `rawStr`: a macro can give an identifier with a place in the file a spelling of its own. A place that the file doesn't have has no
+        // text to split.
+        let own = meta.raw_arc();
+        let raw = own.as_deref().or_else(|| self.file_text.get(pos as usize..end as usize)).unwrap_or_default();
+        let place = crate::parse::chars::split_name_lit(raw).and_then(|mut comps| {
+            if let Some(n) = comp.fields {
+                let n_prefix = comps.len().saturating_sub(n);
+                let stop = comps[..n_prefix].last().map_or(0, |c| c.end);
+                comps.splice(..n_prefix, [0..stop]);
+            }
+            (comps.len() == count).then(|| comps[comp.index].clone())
+        });
+        match place {
+            Some(place) => {
+                let (sub_pos, sub_end) = (pos + place.start as u32, pos + place.end as u32);
+                let info = Info::Orig {
+                    lead: if place.start == 0 { lead } else { sub_pos }, pos: sub_pos, end: sub_end,
+                    // What follows the identifier in the file follows a part that ends with it.
+                    trail: if sub_end == end { trail } else { sub_end },
+                };
+                let raw = own.as_deref().map(|raw| raw[place].into());
+                Syntax::with_info(Node::Ident(sub_name, IdentMeta::new(Vec::new(), raw)), info)
+            }
+            // The spelling isn't the name's: every part has the whole's place.
+            None => {
+                let raw = crate::pretty::names::to_string(&self.m.st_ref().names, sub_name).into();
+                Syntax::with_info(Node::Ident(sub_name, IdentMeta::new(Vec::new(), Some(raw))), stx.1)
             }
         }
-        raw_comps.push((cur_start, raw.len()));
-        let grouped: Vec<(usize, usize)> = if let Some(n_fields) = comp.fields {
-            if n_fields >= raw_comps.len() {
-                return stx.clone();
-            }
-            let n_prefix = raw_comps.len() - n_fields;
-            let prefix = (raw_comps[0].0, raw_comps[n_prefix - 1].1);
-            std::iter::once(prefix)
-                .chain(raw_comps[n_prefix..].iter().copied())
-                .collect()
-        } else {
-            raw_comps
-        };
-        let Some(&(off_s, off_e)) = grouped.get(comp.index) else { return stx.clone() };
-        let erased = self.m.st().names.erase_macro_scopes(*name);
-        let parts = self.m.st().names.parts(erased);
-        let sub_name = if let Some(n_fields) = comp.fields {
-            if n_fields >= parts.len() {
-                return stx.clone();
-            }
-            let n_prefix = parts.len() - n_fields;
-            if comp.index == 0 {
-                parts[..n_prefix]
-                    .iter()
-                    .fold(Name::ANON, |acc, &part| self.m.st().names.mk(acc, part))
-            } else if let Some(&part) = parts.get(n_prefix + comp.index - 1) {
-                self.m.st().names.mk(Name::ANON, part)
-            } else {
-                return stx.clone();
-            }
-        } else if let Some(&part) = parts.get(comp.index) {
-            self.m.st().names.mk(Name::ANON, part)
-        } else {
-            return stx.clone();
-        };
-        let sub_pos = (p + off_s) as u32;
-        let sub_end = (p + off_e) as u32;
-        let sub_lead = if off_s == 0 { lead } else { sub_pos };
-        let sub_trail = if off_e == raw.len() { trail } else { sub_end };
-        let info = crate::syntax::Info::Orig { lead: sub_lead, pos: sub_pos, end: sub_end, trail: sub_trail };
-        Syntax::with_info(crate::syntax::Node::Ident(sub_name, Vec::new()), info)
     }
 
-    /// `addProjTermInfo`: the projection's field `stx`, as an `identProj` node, elaborated to `e`.
-    fn add_proj_term_info(&mut self, stx: &Syntax, e: Expr) {
+    /// `addProjTermInfo`: the projection's field `stx`, as an `identProj` node, elaborated to `e` ([`Elab::term_with_info`]).
+    #[must_use]
+    fn proj_term_with_info(&mut self, stx: &Syntax, e: Expr) -> Expr {
         let node = Syntax::node(self.k.ident_proj, vec![stx.clone()]);
-        self.add_term_info(&node, e, None, None, super::info_tree::Elaborator::Anonymous, false);
+        self.term_with_info(&node, e, None)
     }
 
     /// `mkProjAndCheck`: no data projected out of a proof.
@@ -1360,9 +1477,9 @@ impl<C: Core> Elab<C> {
         let n = lvals.len();
         for (i, lval) in lvals.into_iter().enumerate() {
             let last = i + 1 == n;
-            if let LVal::Field(_, _, _, reference, _) = &lval {
-                let lctx = self.m.lctx();
-                self.push_info_leaf(super::info_tree::Info::DotTermCompletion { stx: reference.clone(), lctx, expr: f, expected });
+            if let LVal::Field(_, _, _, reference, component) = &lval && self.info.enabled {
+                let (stx, lctx) = (self.ident_component_syntax(reference, *component), self.m.lctx());
+                self.push_info_leaf(super::info_tree::Info::DotTermCompletion { stx, lctx, expr: f, expected });
             }
             let has_args = !named.is_empty() || !args.is_empty();
             let (f2, res) = self.resolve_lval(f, &lval, has_args)?;
@@ -1374,7 +1491,7 @@ impl<C: Core> Elab<C> {
             match res {
                 LRes::ProjIdx(s, idx) => {
                     f = self.mk_proj_and_check(s, idx, f)?;
-                    self.add_term_info(reference, f, None, None, super::info_tree::Elaborator::Anonymous, false);
+                    f = self.term_with_info(reference, f, None);
                     if last {
                         return self.elab_app_args(f, named, args, expected, explicit, ellipsis, true);
                     }
@@ -1391,7 +1508,7 @@ impl<C: Core> Elab<C> {
                     let pf = self.with_ref(reference, |me| me.mk_const(fi.proj_fn, &levels))?;
                     self.check_term_deprecation(reference, pf, component, false)?;
                     let proj_stx = self.ident_component_syntax(reference, component);
-                    self.add_proj_term_info(&proj_stx, pf);
+                    let pf = self.proj_term_with_info(&proj_stx, pf);
                     let np = match self.m.const_kind(base_s) {
                         Some(crate::env::Kind::Induct { nparams, .. }) => *nparams,
                         _ => 0,
@@ -1413,7 +1530,7 @@ impl<C: Core> Elab<C> {
                     let pf = self.with_ref(reference, |me| me.mk_const(c, &levels))?;
                     self.check_term_deprecation(reference, pf, component, false)?;
                     let proj_stx = self.ident_component_syntax(reference, component);
-                    self.add_proj_term_info(&proj_stx, pf);
+                    let pf = self.proj_term_with_info(&proj_stx, pf);
                     if last {
                         let (args2, named2) = self.add_lval_arg(base_s, f3, args.clone(), named.clone(), pf, explicit)?;
                         return self.elab_app_args(pf, named2, args2, expected, explicit, ellipsis, true);
@@ -1422,7 +1539,8 @@ impl<C: Core> Elab<C> {
                     f = self.elab_app_args(pf, named2, args2, None, false, false, true)?;
                 }
                 LRes::LocalRec(base, fv) => {
-                    self.add_proj_term_info(reference, fv);
+                    let proj_stx = self.ident_component_syntax(reference, component);
+                    let fv = self.proj_term_with_info(&proj_stx, fv);
                     if last {
                         let (args2, named2) = self.add_lval_arg(base, f, args.clone(), named.clone(), fv, explicit)?;
                         return self.elab_app_args(fv, named2, args2, expected, explicit, ellipsis, true);
@@ -1810,6 +1928,7 @@ impl<C: Core> Elab<C> {
             Some(c) => !self.m.info().elab_without_expected_type.contains(&c),
             None => true,
         };
+        let has_coe_m = self.has_constant(self.m.k().coe_m);
         let mut s = AppState {
             f,
             ftype: ft,
@@ -1825,7 +1944,7 @@ impl<C: Core> Elab<C> {
             explicit,
             ellipsis,
             num_implicit,
-            out_param_support: result_out_param_support && !explicit,
+            out_param_support: has_coe_m && result_out_param_support && !explicit,
             found_named: Vec::new(),
         };
         let saved = self.m.lctx();
@@ -2480,7 +2599,7 @@ mod replay_tests {
 
         let mut el = Elab::new(Meta::new(Store::empty(), Env::new(Vec::new()), Default::default()));
         let mark = |el: &mut Elab<Meta>, n: Name| {
-            if el.marked_meta.insert(n) {
+            if el.command.marked_meta.insert(n) {
                 el.effects.entries.push(Record::Tag(Tag::Meta, n));
             }
         };
@@ -2492,23 +2611,23 @@ mod replay_tests {
 
         // Rollback removes `rolled` from both `effects.entries` and `marked_meta` so re-marking emits its record.
         mark(&mut el, rolled);
-        assert!(el.marked_meta.contains(&rolled));
+        assert!(el.command.marked_meta.contains(&rolled));
         el.restore_elab(&saved);
-        assert!(el.marked_meta.contains(&before));
-        assert!(!el.marked_meta.contains(&rolled));
+        assert!(el.command.marked_meta.contains(&before));
+        assert!(!el.command.marked_meta.contains(&rolled));
         let entries_before = el.effects.entries.len();
         mark(&mut el, rolled);
         assert_eq!(el.effects.entries.len(), entries_before + 1);
-        assert!(el.marked_meta.contains(&rolled));
+        assert!(el.command.marked_meta.contains(&rolled));
 
         // Forward/replay across `with_saved_tactic_state` preserves `rolled` and discards `replayed`.
         el.with_saved_tactic_state(&saved, |el| {
-            assert!(!el.marked_meta.contains(&rolled));
+            assert!(!el.command.marked_meta.contains(&rolled));
             mark(el, replayed);
-            assert!(el.marked_meta.contains(&replayed));
+            assert!(el.command.marked_meta.contains(&replayed));
         });
-        assert!(el.marked_meta.contains(&rolled));
-        assert!(!el.marked_meta.contains(&replayed));
+        assert!(el.command.marked_meta.contains(&rolled));
+        assert!(!el.command.marked_meta.contains(&replayed));
     }
 
     #[test]
@@ -2524,9 +2643,7 @@ mod replay_tests {
                 exported: Exported::AsIs, unsafe_: false, partial: false,
                 check_limit: None, kernel_replacement: None, all: crate::env::Block::Alone,
             }, None, None);
-            el.compile_queue.push(super::super::CompileGroup {
-                names: vec![name], errors: super::super::CompileErrors::Ignore, reference: Syntax::missing(), realized_for: None,
-            });
+            el.queue_compile(vec![name], super::super::CompileErrors::Ignore);
             el.inline_marks.push((name, 1, false));
         };
         let simulate_commit = |el: &mut Elab<Meta>, mark: usize| {
@@ -2575,5 +2692,43 @@ mod replay_tests {
         assert_eq!(el.aux_decls.iter().map(|d| d.name).collect::<Vec<_>>(), vec![after]);
         assert_eq!(el.compile_queue.iter().map(|g| g.names[0]).collect::<Vec<_>>(), vec![after]);
         assert_eq!(el.command_aux_commits.len(), 1);
+    }
+
+    #[test]
+    fn a_replayed_helper_of_a_task_is_still_published() {
+        let mut el = Elab::new(Meta::new(Store::empty(), Env::new(Vec::new()), Default::default()));
+        let prop = el.m.st.prop();
+        let name = el.m.n("task_aux");
+        let initial = el.save_elab();
+        el.push_aux_decl(AuxDecl {
+            name, lparams: vec![], ty: prop, value: prop, kind: AuxKind::Axiom,
+            exported: Exported::AsIs, unsafe_: false, partial: false,
+            check_limit: None, kernel_replacement: None, all: crate::env::Block::Alone,
+        }, None, None);
+        el.leave_task_made([0; 3], vec![(name, None)]);
+        let sees = || std::iter::once(name).collect();
+        let constants = |el: &Elab<Meta>| el.effects.consts.iter().filter(|c| c.name == name).count();
+        el.take_task_made(sees());
+        el.commit_aux_since(0).unwrap();
+        assert_eq!((constants(&el), el.aux_decls.len()), (1, 0));
+
+        // The restore takes the constant back, so that another branch can publish it. The replay has it again.
+        let inside = el.with_saved_tactic_state(&initial, |el| {
+            let left = constants(el);
+            el.take_task_made(sees());
+            (left, el.aux_decls.len())
+        });
+        assert_eq!(inside, (0, 1));
+        assert_eq!((constants(&el), el.aux_decls.len()), (1, 0));
+        el.take_task_made(sees());
+        assert_eq!(el.aux_decls.len(), 0);
+
+        // Without a replay, it is published again, once.
+        el.restore_elab(&initial);
+        el.take_task_made(sees());
+        assert_eq!((constants(&el), el.aux_decls.len()), (0, 1));
+        el.commit_aux_since(0).unwrap();
+        el.take_task_made(sees());
+        assert_eq!((constants(&el), el.aux_decls.len()), (1, 0));
     }
 }

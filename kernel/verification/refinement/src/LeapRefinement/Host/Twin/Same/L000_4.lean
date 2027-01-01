@@ -9,7 +9,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.native.spelling_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.Store.finish_job_size
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.View.class
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.View.delta_rank
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.View.identity_levels_loop

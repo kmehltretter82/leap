@@ -34,12 +34,20 @@ pub(crate) fn run_on(guard: Option<(usize, usize)>) {
 /// process's; the alternate stack, the thread's own stack guard and the runtime are this thread's.
 pub(crate) fn install(rt: *const (), names: fn(*const ()) -> String) {
     static HANDLER: std::sync::Once = std::sync::Once::new();
-    HANDLER.call_once(|| unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = handler as usize;
-        action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
-        libc::sigemptyset(&mut action.sa_mask);
-        assert_eq!(libc::sigaction(libc::SIGSEGV, &action, std::ptr::null_mut()), 0, "installing the SIGSEGV handler");
+    HANDLER.call_once(|| {
+        let _action = unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = handler as usize;
+            action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+            libc::sigemptyset(&mut action.sa_mask);
+            assert_eq!(libc::sigaction(libc::SIGSEGV, &action, std::ptr::null_mut()), 0, "installing the SIGSEGV handler");
+            action
+        };
+        #[cfg(target_os = "macos")]
+        // SAFETY: on Apple silicon, faulting on a `PROT_NONE` stack guard page raises `SIGBUS`.
+        unsafe {
+            assert_eq!(libc::sigaction(libc::SIGBUS, &_action, std::ptr::null_mut()), 0, "installing the SIGBUS handler");
+        }
     });
     if FRAMES.get().1.is_none() {
         unsafe {
@@ -56,6 +64,7 @@ pub(crate) fn install(rt: *const (), names: fn(*const ()) -> String) {
 
 /// The guard below the calling thread's own stack: the pages below its lowest address and above it, as far as the
 /// thread's guard size reaches (at least a page), since whether the guard is inside the reported stack varies.
+#[cfg(not(target_os = "macos"))]
 fn thread_guard() -> (usize, usize) {
     unsafe {
         let mut attr: libc::pthread_attr_t = std::mem::zeroed();
@@ -67,6 +76,20 @@ fn thread_guard() -> (usize, usize) {
         let guard = guard.max(libc::sysconf(libc::_SC_PAGESIZE) as usize);
         (low as usize - guard, low as usize + guard)
     }
+}
+
+/// The guard below the calling thread's own stack on macOS, using `pthread_get_stackaddr_np` / `pthread_get_stacksize_np`.
+#[cfg(target_os = "macos")]
+fn thread_guard() -> (usize, usize) {
+    // SAFETY: `pthread_self()` returns the calling thread handle; the Darwin stack query functions and `sysconf` read
+    // thread/kernel metadata without taking mutable pointers.
+    let (low, guard) = unsafe {
+        let me = libc::pthread_self();
+        let top = libc::pthread_get_stackaddr_np(me) as usize;
+        let size = libc::pthread_get_stacksize_np(me);
+        (top.saturating_sub(size), libc::sysconf(libc::_SC_PAGESIZE) as usize)
+    };
+    (low - guard, low + guard)
 }
 
 /// A line of the report, formatted on the stack: the fault may have happened inside the allocator.
@@ -107,18 +130,98 @@ fn write_stderr(bytes: &[u8]) {
     unsafe { libc::write(libc::STDERR_FILENO, bytes.as_ptr() as *const c_void, bytes.len()) };
 }
 
-extern "C" fn handler(_: libc::c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
+// `libc` 0.2 does not define `ucontext_t` or `__darwin_mcontext64` on Apple targets; match
+// Darwin's `<sys/_types/_ucontext.h>` and `<mach/arm/_structs.h>` layouts and assert the offsets.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[repr(C)]
+struct DarwinMContext64 {
+    es_far: u64,
+    es_esr: u32,
+    es_exception: u32,
+    ss_x: [u64; 29],
+    ss_fp: u64,
+    ss_lr: u64,
+    ss_sp: u64,
+    ss_pc: u64,
+    ss_cpsr: u32,
+    ss_pad: u32,
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[repr(C)]
+struct DarwinUContext {
+    uc_onstack: libc::c_int,
+    uc_sigmask: libc::sigset_t,
+    uc_stack: libc::stack_t,
+    uc_link: *mut c_void,
+    uc_mcsize: usize,
+    uc_mcontext: *const DarwinMContext64,
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const _: () = {
+    assert!(std::mem::offset_of!(DarwinUContext, uc_mcontext) == 48);
+    assert!(std::mem::offset_of!(DarwinMContext64, es_far) == 0);
+    assert!(std::mem::offset_of!(DarwinMContext64, es_esr) == 8);
+    assert!(std::mem::offset_of!(DarwinMContext64, ss_pc) == 272);
+};
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn is_kernel_fault(code: libc::c_int, addr: usize, context: *mut c_void) -> bool {
+    if code <= 0 {
+        return false;
+    }
+    // XNU's arm64 `sendsig` (`bsd/dev/arm/unix_signal.c`) ignores the signal subcode, hardcodes
+    // `si_code = SEGV_ACCERR` (2), leaves `si_pid = 0`, and copies `si_addr` from `mctx->es.far`
+    // (the thread's last synchronous EL1 exception, per `osfmk/arm64/status.c`). Checking `es_esr`
+    // filters out sent signals delivered from a syscall (`EC == 0x15`), though an asynchronous
+    // `kill(..., SIGSEGV)` delivered right after a resolved VM page fault still carries that fault's
+    // `EC == 0x24` and `es_far` — a limit of POSIX `SA_SIGINFO` on macOS.
+    // SAFETY: the kernel passes a valid `ucontext_t` (`DarwinUContext`) to an `SA_SIGINFO` handler.
+    let (far, esr) = unsafe {
+        let mctx = (*(context as *const DarwinUContext)).uc_mcontext;
+        if mctx.is_null() {
+            return false;
+        }
+        ((*mctx).es_far as usize, (*mctx).es_esr)
+    };
+    matches!(esr >> 26, 0x20 | 0x22 | 0x24 | 0x26) && far == addr
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn fault_ip(context: *mut c_void) -> usize {
+    // SAFETY: the kernel passes a valid `ucontext_t` (`DarwinUContext`) to an `SA_SIGINFO` handler.
+    unsafe {
+        let mctx = (*(context as *const DarwinUContext)).uc_mcontext;
+        if mctx.is_null() { 0 } else { (*mctx).ss_pc as usize }
+    }
+}
+
+extern "C" fn handler(sig: libc::c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
     use std::fmt::Write as _;
     let (code, addr) = unsafe { ((*info).si_code, (*info).si_addr() as usize) };
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let kernel_fault = is_kernel_fault(code, addr, context);
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    let kernel_fault = code > 0;
     // A positive code is a fault the kernel raised; a signal another process sent has none.
-    if code > 0 {
+    if kernel_fault {
         let (low, high) = GUARD.get();
         let overflow = low <= addr && addr < high;
         if overflow { write_stderr(b"\nStack overflow detected. Aborting.\n"); }
         let mut line = Line::new();
         let _ = write!(line, "[segv] fault at {addr:#x} (si_code {code})");
         line.write();
-        let ip = unsafe { (*(context as *const libc::ucontext_t)).uc_mcontext.gregs[libc::REG_RIP as usize] as usize };
+        #[cfg(target_os = "linux")]
+        let ip = {
+            let registers = unsafe { &(*(context as *const libc::ucontext_t)).uc_mcontext };
+            #[cfg(target_arch = "x86_64")]
+            { registers.gregs[libc::REG_RIP as usize] as usize }
+            #[cfg(target_arch = "aarch64")]
+            { registers.pc as usize }
+        };
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let ip = fault_ip(context);
         let mut found: libc::Dl_info = unsafe { std::mem::zeroed() };
         let mut line = Line::new();
         let _ = write!(line, "[segv] ip {ip:#x} = ");
@@ -134,7 +237,7 @@ extern "C" fn handler(_: libc::c_int, info: *mut libc::siginfo_t, context: *mut 
         if overflow { unsafe { libc::abort() }; }
     }
     unsafe {
-        libc::signal(libc::SIGSEGV, libc::SIG_DFL);
-        libc::raise(libc::SIGSEGV);
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
     }
 }

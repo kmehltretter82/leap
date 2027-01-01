@@ -4,10 +4,12 @@
 use super::{Ex, MKind, Meta, R, Transparency as T};
 use crate::expr::{E, Expr};
 use crate::name::{Name, Names};
+use crate::shared::Shared;
+use num_bigint::BigUint;
 use rustc_hash::FxHashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Key {
     Star,
     Other,
@@ -82,11 +84,11 @@ impl Key {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Node {
     #[serde(deserialize_with = "node_values")]
-    vals: Rc<Vec<u32>>,
+    vals: Arc<Vec<u32>>,
     star: Option<u32>,
     children: Children,
     /// `children` by key, kept for nodes with many children.
-    index: Option<Rc<im::HashMap<Key, u32, rustc_hash::FxBuildHasher>>>,
+    index: Option<Arc<crate::shared::LayeredCopyMap<Key, u32>>>,
 }
 
 impl Default for Node {
@@ -95,14 +97,31 @@ impl Default for Node {
     }
 }
 
-fn empty_values() -> Rc<Vec<u32>> {
-    thread_local! { static EMPTY: Rc<Vec<u32>> = Rc::new(Vec::new()); }
+impl Node {
+    /// Clone an inherited zygote node into lane-owned storage without mutating inherited buffers on future edits.
+    fn clone_for_lane_edit(&self) -> Self {
+        let vals = if self.vals.is_empty() { empty_values() } else { Arc::new((*self.vals).clone()) };
+        let children = match &self.children {
+            Children::Empty => Children::Empty,
+            Children::Small(xs) => Children::Small(Arc::new((**xs).clone())),
+            Children::Large(xs) => Children::Large(Arc::new((**xs).clone())),
+        };
+        let index = self.index.as_ref().map(|idx| {
+            let mut copy = (**idx).clone();
+            copy.freeze_for_lane();
+            Arc::new(copy)
+        });
+        Self { vals, star: self.star, children, index }
+    }
+}
+fn empty_values() -> Arc<Vec<u32>> {
+    thread_local! { static EMPTY: Arc<Vec<u32>> = Arc::new(Vec::new()); }
     EMPTY.with(Clone::clone)
 }
 
-fn node_values<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Rc<Vec<u32>>, D::Error> {
+fn node_values<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Arc<Vec<u32>>, D::Error> {
     let values = <Vec<u32> as serde::Deserialize>::deserialize(deserializer)?;
-    Ok(if values.is_empty() { empty_values() } else { Rc::new(values) })
+    Ok(if values.is_empty() { empty_values() } else { Arc::new(values) })
 }
 
 /// Short edge lists share one flat allocation. Branching nodes use persistent append storage.
@@ -110,8 +129,8 @@ fn node_values<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Rc<V
 enum Children {
     #[default]
     Empty,
-    Small(Rc<Vec<(Key, u32)>>),
-    Large(Rc<crate::shared::AppendVec<(Key, u32)>>),
+    Small(Arc<Vec<(Key, u32)>>),
+    Large(Arc<crate::shared::AppendVec<(Key, u32)>>),
 }
 
 impl Children {
@@ -132,21 +151,21 @@ impl Children {
         *self = if edges.is_empty() {
             Self::Empty
         } else if edges.len() < INDEX_MIN {
-            Self::Small(Rc::new(edges))
+            Self::Small(Arc::new(edges))
         } else {
-            Self::Large(Rc::new(edges.into()))
+            Self::Large(Arc::new(edges.into()))
         };
     }
     fn push(&mut self, value: (Key, u32)) {
         match self {
-            Self::Empty => *self = Self::Small(Rc::new(vec![value])),
-            Self::Small(xs) if xs.len() + 1 < INDEX_MIN => Rc::make_mut(xs).push(value),
+            Self::Empty => *self = Self::Small(Arc::new(vec![value])),
+            Self::Small(xs) if xs.len() + 1 < INDEX_MIN => Arc::make_mut(xs).push(value),
             Self::Small(xs) => {
                 let mut edges = crate::shared::AppendVec::from((**xs).clone());
                 edges.push(value);
-                *self = Self::Large(Rc::new(edges));
+                *self = Self::Large(Arc::new(edges));
             }
-            Self::Large(xs) => Rc::make_mut(xs).push(value),
+            Self::Large(xs) => Arc::make_mut(xs).push(value),
         }
     }
 }
@@ -163,8 +182,8 @@ impl<'de> serde::Deserialize<'de> for Children {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let xs = <Vec<(Key, u32)> as serde::Deserialize>::deserialize(deserializer)?;
         Ok(if xs.is_empty() { Self::Empty }
-            else if xs.len() < INDEX_MIN { Self::Small(Rc::new(xs)) }
-            else { Self::Large(Rc::new(xs.into())) })
+            else if xs.len() < INDEX_MIN { Self::Small(Arc::new(xs)) }
+            else { Self::Large(Arc::new(xs.into())) })
     }
 }
 
@@ -178,13 +197,13 @@ const VIS_CHILDREN: u8 = 4;
 
 /// Lazy per-node subtree visibility cache for one trie and view.
 #[derive(Default)]
-pub(crate) struct FlatVisCache {
-    key: (usize, usize, u64),
+struct FlatVisCache<K> {
+    key: K,
     states: Vec<u8>,
 }
 
-impl FlatVisCache {
-    fn prepare(&mut self, key: (usize, usize, u64), len: usize) -> &mut [u8] {
+impl<K: PartialEq> FlatVisCache<K> {
+    fn prepare(&mut self, key: K, len: usize) -> &mut [u8] {
         if self.key != key || self.states.len() != len {
             self.key = key;
             self.states.clear();
@@ -192,43 +211,44 @@ impl FlatVisCache {
         }
         &mut self.states
     }
-    fn clear(&mut self) {
-        self.key = (0, 0, 0);
-        self.states.clear();
-    }
 }
 
-/// Per-view lazy subtree visibility caches for shared discrimination tries.
+/// Lazy visibility in the imported trees, independent of the current declaration.
+/// Instances use the view's immutable bitset. Simp theorems use module access and
+/// open namespaces, with a separate tree for each attribute and phase.
 #[derive(Default)]
-pub(crate) struct TrieVisCaches {
-    inst_base: FlatVisCache,
-    inst_added: FlatVisCache,
-    simp: FxHashMap<(usize, usize, u8), Vec<u8>>,
-    simp_stamp: u64,
+pub(super) struct TrieVisibility {
+    inst_base: FlatVisCache<(u64, u64)>,
+    inst_added: FlatVisCache<(u64, u64)>,
+    view: crate::modules::EntryView,
+    active: Vec<Name>,
+    image: u64,
+    mapped: FxHashMap<(Name, bool), Vec<u8>>,
+    added: FxHashMap<(Name, bool), FlatVisCache<u64>>,
 }
 
-impl TrieVisCaches {
-    pub(crate) fn clear(&mut self) {
-        self.inst_base.clear();
-        self.inst_added.clear();
-        crate::shared::clear_map(&mut self.simp);
-        self.simp_stamp = 0;
+impl TrieVisibility {
+    fn prepare_simp(&mut self, visible: Option<&crate::modules::ModuleSet>, modules: Option<&crate::modules::Modules>, active: &[Name]) {
+        if self.view.update(visible, modules) || self.active != active {
+            self.mapped.clear();
+            self.added.clear();
+            self.active.clear();
+            self.active.extend_from_slice(active);
+        }
     }
-    fn simp_states(&mut self, stamp: u64, key: (usize, usize, u8), len: usize) -> &mut [u8] {
-        if self.simp_stamp != stamp {
-            self.simp.clear();
-            self.simp_stamp = stamp;
+
+    fn mapped_states(&mut self, image: u64, name: Name, post: bool, len: usize) -> &mut [u8] {
+        if self.image != image {
+            self.mapped.clear();
+            self.image = image;
         }
-        let states = self.simp.entry(key).or_default();
-        if states.len() != len {
-            states.clear();
-            states.resize(len, 0);
-        }
+        let states = self.mapped.entry((name, post)).or_insert_with(|| vec![0; len]);
+        assert_eq!(states.len(), len);
         states
     }
 }
 
-fn next_trie_version() -> u64 {
+pub(crate) fn next_trie_version() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
@@ -293,6 +313,47 @@ impl InstTrieVis for Trie {
     }
 }
 
+/// Liberal matching compares sibling keys even when they refer to distinct locals.
+/// The caller owns the mapping from native variables to Lean's `FVarId` names.
+pub(crate) trait LiberalMatch {
+    fn engine(&mut self) -> &mut Meta;
+    fn cmp_fvars(&mut self, x: u32, y: u32) -> std::cmp::Ordering;
+}
+
+/// Lean's `getMatchLiberal` visits the star root and then every leaf beneath the matching root.
+/// The order of siblings breaks ties between theorems with the same priority.
+pub(crate) fn dt_get_match_liberal<T: MatchTree>(ctx: &mut impl LiberalMatch, trie: &T, e: Expr) -> R<Vec<(T::Value, u32)>> {
+    let root = trie.root();
+    if !trie.has_children(ctx.engine(), root) {
+        return Ok(Vec::new());
+    }
+    let m = ctx.engine();
+    let reduced = m.dt_reduce(e, true)?;
+    let (_, args) = m.st.app_args(reduced);
+    let num_args = args.len() as u32;
+    let (key, _) = m.dt_key_args_mode(reduced, true, true)?;
+    let mut out = Vec::new();
+    if let Some(star) = trie.edge(ctx.engine(), root, Key::Star) {
+        trie.push_values(star, &mut out);
+    }
+    if key != Key::Star {
+        let mut todo = trie.edge(ctx.engine(), root, key).into_iter().collect::<Vec<_>>();
+        let mut keys = Vec::new();
+        while let Some(node) = todo.pop() {
+            crate::units::unit(crate::units::Path::Traverse);
+            trie.push_values(node, &mut out);
+            trie.push_child_keys(ctx.engine(), node, &mut keys);
+            keys.sort_unstable_by(|&a, &b| match (a, b) {
+                (Key::FVar(x, i), Key::FVar(y, j)) if x != y => ctx.cmp_fvars(x, y).then(i.cmp(&j)),
+                _ => ctx.engine().dt_key_cmp(a, b),
+            });
+            keys.dedup();
+            todo.extend(keys.drain(..).rev().filter_map(|key| trie.edge(ctx.engine(), node, key)));
+        }
+    }
+    Ok(out.into_iter().map(|value| (value, num_args)).collect())
+}
+
 /// The part of a discrimination tree used by `getMatch`, including trees
 /// whose nodes and values are stored in several backing indexes.
 pub trait MatchTree {
@@ -346,11 +407,10 @@ pub(crate) enum SimpMatch {
 /// local arguments. Walk their shared visible paths together, in insertion order at a leaf.
 pub(crate) struct SimpMatchTree<'a> {
     pub mapped: Option<crate::info::FlatSet<'a>>,
-    pub added: Option<&'a crate::info::SimpSet>,
+    pub added: Option<(Name, &'a crate::info::SimpSet)>,
     pub local: Option<&'a Trie>,
     pub post: bool,
     pub active: &'a [Name],
-    pub scope_hash: u64,
 }
 
 impl<'a> SimpMatchTree<'a> {
@@ -358,30 +418,20 @@ impl<'a> SimpMatchTree<'a> {
         self.mapped.map(|f| if self.post { f.post } else { f.pre })
     }
     fn added_trie(&self) -> Option<&'a Trie> {
-        self.added.map(|s| if self.post { &s.post } else { &s.pre }).filter(|t| !t.is_empty())
+        self.added.map(|(_, s)| if self.post { &s.post } else { &s.pre }).filter(|t| !t.is_empty())
     }
     fn added_from(&self) -> u32 {
         self.mapped.map_or(0, |f| f.len())
     }
-    fn stamp(&self, m: &Meta) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut h = rustc_hash::FxHasher::default();
-        m.view_epoch.hash(&mut h);
-        m.environment_generation.hash(&mut h);
-        (m.view as u8).hash(&mut h);
-        self.scope_hash.hash(&mut h);
-        h.finish()
-    }
     fn mapped_vis(&self, m: &mut Meta, n: u32) -> u8 {
         let Some(set) = self.mapped else { return VIS_COMPUTED };
         let flat = if self.post { set.post } else { set.pre };
-        let stamp = self.stamp(m);
-        let key = (flat.nodes.as_ptr() as usize, flat.nodes.len(), 0);
         let active = self.active;
         let visible = &m.visible;
         let modules = &m.modules;
         let names = &m.st.names;
-        let states = m.caches.flat_vis.simp_states(stamp, key, flat.nodes.len());
+        m.trie_visibility.prepare_simp(visible.as_ref(), modules.as_ref(), active);
+        let states = m.trie_visibility.mapped_states(flat.image, set.attr(), self.post, flat.nodes.len());
         fn compute(
             flat: FlatTrie<'_>,
             set: crate::info::FlatSet<'_>,
@@ -410,18 +460,17 @@ impl<'a> SimpMatchTree<'a> {
         compute(flat, set, n, states, active, visible, modules, names)
     }
     fn added_vis(&self, m: &mut Meta, n: u32) -> u8 {
-        let Some(set) = self.added else { return VIS_COMPUTED };
+        let Some((name, set)) = self.added else { return VIS_COMPUTED };
         let trie = if self.post { &set.post } else { &set.pre };
         if trie.is_empty() {
             return VIS_COMPUTED;
         }
-        let stamp = self.stamp(m);
-        let key = (trie.version as usize, trie.nodes.len(), 1);
         let active = self.active;
         let visible = &m.visible;
         let modules = &m.modules;
         let names = &m.st.names;
-        let states = m.caches.flat_vis.simp_states(stamp, key, trie.nodes.len());
+        m.trie_visibility.prepare_simp(visible.as_ref(), modules.as_ref(), active);
+        let states = m.trie_visibility.added.entry((name, self.post)).or_default().prepare(trie.version, trie.node_count());
         fn compute(
             trie: &Trie,
             set: &crate::info::SimpSet,
@@ -436,10 +485,11 @@ impl<'a> SimpMatchTree<'a> {
             if s != 0 {
                 return s;
             }
-            let has_child = trie.star(n).is_some_and(|c| compute(trie, set, c, states, active, visible, modules, names) & VIS_SUBTREE != 0)
-                || trie.children(n).any(|(_, c)| compute(trie, set, c, states, active, visible, modules, names) & VIS_SUBTREE != 0);
+            let node = trie.node(n);
+            let has_child = node.star.is_some_and(|c| compute(trie, set, c, states, active, visible, modules, names) & VIS_SUBTREE != 0)
+                || node.children.iter().any(|&(_, c)| compute(trie, set, c, states, active, visible, modules, names) & VIS_SUBTREE != 0);
             let has_sub = has_child
-                || trie.vals(n).iter().any(|&i| {
+                || node.vals.iter().any(|&i| {
                     let t = set.thm(i);
                     t.scope.is_none_or(|ns| active.contains(&ns)) && entry_visible(visible, modules, names, t.module, t.origin)
                 });
@@ -585,6 +635,8 @@ pub struct FlatArrays {
 /// A discrimination tree read in place: its nodes (numbered from its root) and the arrays they index.
 #[derive(Clone, Copy)]
 pub struct FlatTrie<'a> {
+    /// Identity of the file mapping shared by all its trees.
+    pub(crate) image: u64,
     pub nodes: &'a [FlatNode],
     pub vals: &'a [u32],
     pub kids: &'a [Kid],
@@ -634,12 +686,157 @@ impl TrieRead for FlatTrie<'_> {
     }
 }
 
+const PAGE_LEN: usize = 16;
+const GROUP_LEN: usize = 64;
+const GROUP_NODES: usize = PAGE_LEN * GROUP_LEN;
+type NodePage = Shared<Vec<Node>>;
+type PageGroup = Shared<Vec<NodePage>>;
+
+/// Trie nodes have stable, consecutive numbers. Only the last page and group can be short.
+/// A snapshot shares all three levels. An edit copies the directory, group and page on its path
+/// the first time that path is written.
+#[derive(Clone, Default)]
+struct LaneNodes {
+    /// Exact 1-bit-per-node bitmap over inherited nodes (`0..frozen_len`) present in `overrides`.
+    /// Frozen tries are the unflushed deltas (`Info::simp_data`, `InstTrie::added`) kept bounded by
+    /// zygote restaging (`LEAP_SIMP_RESTAGE_THMS`, `LEAP_INST_RESTAGE_NODES`), with one bit per node
+    /// of that delta.
+    edited_bits: Shared<Vec<u64>>,
+    /// Lane-local copies of edited inherited nodes (`n < frozen_len`).
+    overrides: im::HashMap<u32, Arc<Node>, rustc_hash::FxBuildHasher>,
+    /// Lane-local appended nodes (`n >= frozen_len`), kept out of inherited `groups`.
+    tail: Shared<Vec<NodePage>>,
+}
+
+#[derive(Clone, Default)]
+struct Nodes {
+    groups: Shared<Vec<PageGroup>>,
+    len: usize,
+    /// Inherited zygote node count kept read-only in a forked lane (`0` outside a lane).
+    frozen_len: usize,
+    /// Lazily allocated on the first lane mutation so read-only frozen tries pay zero lookup/clone overhead.
+    lane: Option<Shared<LaneNodes>>,
+}
+
+impl Nodes {
+    fn freeze_for_lane(&mut self) {
+        if self.frozen_len == 0 {
+            self.frozen_len = self.len;
+        }
+    }
+
+    #[inline]
+    fn get(&self, n: u32) -> &Node {
+        let i = n as usize;
+        if let Some(lane) = &self.lane {
+            return self.get_layered(lane, i);
+        }
+        &self.groups[i / GROUP_NODES][i / PAGE_LEN % GROUP_LEN][i % PAGE_LEN]
+    }
+
+    #[inline]
+    fn get_layered<'a>(&'a self, lane: &'a LaneNodes, i: usize) -> &'a Node {
+        if i < self.frozen_len {
+            if let Some(&word) = lane.edited_bits.get(i >> 6)
+                && (word & (1u64 << (i & 63))) != 0
+            {
+                return lane.overrides.get(&(i as u32)).expect("edited_bits matches overrides");
+            }
+            &self.groups[i / GROUP_NODES][i / PAGE_LEN % GROUP_LEN][i % PAGE_LEN]
+        } else {
+            let j = i - self.frozen_len;
+            &lane.tail[j / PAGE_LEN][j % PAGE_LEN]
+        }
+    }
+
+    fn get_mut(&mut self, n: u32) -> &mut Node {
+        let i = n as usize;
+        if self.frozen_len == 0 {
+            return &mut self.groups[i / GROUP_NODES][i / PAGE_LEN % GROUP_LEN][i % PAGE_LEN];
+        }
+        let lane = self.lane.get_or_insert_with(Shared::default);
+        if i < self.frozen_len {
+            let w = i >> 6;
+            let bit = 1u64 << (i & 63);
+            let edited = lane.edited_bits.get(w).copied().unwrap_or(0) & bit != 0;
+            if !edited {
+                let orig = &self.groups[i / GROUP_NODES][i / PAGE_LEN % GROUP_LEN][i % PAGE_LEN];
+                let copy = orig.clone_for_lane_edit();
+                let words = self.frozen_len.div_ceil(64);
+                if lane.edited_bits.len() < words {
+                    lane.edited_bits.resize(words, 0);
+                }
+                lane.edited_bits[w] |= bit;
+                lane.overrides.insert(n, Arc::new(copy));
+            }
+            return Arc::make_mut(lane.overrides.get_mut(&n).expect("override node just inserted"));
+        }
+        let j = i - self.frozen_len;
+        &mut lane.tail[j / PAGE_LEN][j % PAGE_LEN]
+    }
+
+    fn push(&mut self, node: Node) {
+        if self.frozen_len == 0 {
+            if self.len.is_multiple_of(GROUP_NODES) {
+                self.groups.push(PageGroup::default());
+            }
+            let group = self.groups.last_mut().unwrap();
+            if self.len.is_multiple_of(PAGE_LEN) {
+                group.push(NodePage::default());
+            }
+            group.last_mut().unwrap().push(node);
+            self.len += 1;
+            return;
+        }
+        let lane = self.lane.get_or_insert_with(Shared::default);
+        let j = self.len - self.frozen_len;
+        if j.is_multiple_of(PAGE_LEN) {
+            lane.tail.push(NodePage::default());
+        }
+        lane.tail.last_mut().unwrap().push(node);
+        self.len += 1;
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &Node> {
+        (0..self.len).map(|i| self.get(i as u32))
+    }
+}
+
+/// Encode the nodes as one sequence in node-number order, independent of page boundaries.
+impl serde::Serialize for Nodes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.len))?;
+        for node in self.iter() {
+            seq.serialize_element(node)?;
+        }
+        seq.end()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Nodes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Nodes;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a sequence of discrimination tree nodes")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Nodes, A::Error> {
+                let mut nodes = Nodes::default();
+                while let Some(node) = seq.next_element()? {
+                    nodes.push(node);
+                }
+                Ok(nodes)
+            }
+        }
+        deserializer.deserialize_seq(Visitor)
+    }
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Trie {
-    nodes: im::Vector<Rc<Node>>,
-    /// A replay's contiguous read index, updated with the persistent tree on edits.
-    #[serde(skip)]
-    reads: Option<Rc<Vec<Node>>>,
+    nodes: Nodes,
     /// Monotonic version bumped on every mutation (for visibility cache invalidation).
     #[serde(skip, default = "next_trie_version")]
     version: u64,
@@ -651,7 +848,7 @@ impl Default for Trie {
     }
 }
 
-/// Parse a name rendered by `Name.toString` (with `«»` escapes).
+/// Parse a name rendered by `Name.toString` (with `«»` escapes, in which another `«` is part of the name).
 pub fn parse_name(names: &mut Names, s: &str) -> Name {
     let mut n = Name::ANON;
     let mut cur = String::new();
@@ -659,7 +856,7 @@ pub fn parse_name(names: &mut Names, s: &str) -> Name {
     let mut escaped_comp = false;
     for ch in s.chars() {
         match ch {
-            '«' => {
+            '«' if !esc => {
                 esc = true;
                 escaped_comp = true;
             }
@@ -733,56 +930,43 @@ pub fn parse_key(names: &mut Names, big_lits: &mut FxHashMap<num_bigint::BigUint
 impl Trie {
     pub fn new() -> Trie {
         thread_local! {
-            static EMPTY: Trie = Trie { nodes: std::iter::once(Rc::new(Node::default())).collect(), reads: None, version: 0 };
+            static EMPTY: Trie = {
+                let mut nodes = Nodes::default();
+                nodes.push(Node::default());
+                Trie { nodes, version: 0 }
+            };
         }
         EMPTY.with(Clone::clone)
     }
-    /// Materialize node-number reads for declaration replay, which reuses one module view for many queries.
-    /// File builds keep the shared pages so entering a module costs only its additions.
-    pub fn prepare_reads(&mut self) {
-        if self.reads.is_none() {
-            self.reads = Some(Rc::new(self.nodes.iter().map(|node| (**node).clone()).collect()));
-        }
+
+    pub fn freeze_for_lane(&mut self) {
+        self.nodes.freeze_for_lane();
     }
+
     #[inline]
     fn node(&self, n: u32) -> &Node {
-        match &self.reads {
-            Some(reads) => &reads[n as usize],
-            None => &self.nodes[n as usize],
-        }
+        self.nodes.get(n)
     }
+
     fn edit<R>(&mut self, n: u32, f: impl FnOnce(&mut Node) -> R) -> R {
-        self.own_reads();
         self.version = next_trie_version();
-        let node = Rc::make_mut(&mut self.nodes[n as usize]);
-        let result = f(node);
-        if let Some(reads) = &mut self.reads { Rc::get_mut(reads).expect("owned read index")[n as usize] = node.clone(); }
-        result
+        f(self.nodes.get_mut(n))
     }
-    /// Before an edit: a read index a copy of the trie shares (a saved state) stays that copy's, and this trie reads
-    /// its persistent nodes instead of copying the whole index.
-    fn own_reads(&mut self) {
-        if self.reads.as_mut().is_some_and(|r| Rc::get_mut(r).is_none()) {
-            self.reads = None;
-        }
-    }
+
     fn push_node(&mut self) -> u32 {
-        let n = self.nodes.len() as u32;
-        let node = Node::default();
-        self.own_reads();
+        let n = self.nodes.len as u32;
         self.version = next_trie_version();
-        if let Some(reads) = &mut self.reads { Rc::get_mut(reads).expect("owned read index").push(node.clone()); }
-        self.nodes.push_back(Rc::new(node));
+        self.nodes.push(Node::default());
         n
     }
     pub fn insert(&mut self, keys: &[Key], v: u32) {
         let n = self.ensure_leaf(keys);
-        self.edit(n, |node| Rc::make_mut(&mut node.vals).push(v));
+        self.edit(n, |node| Arc::make_mut(&mut node.vals).push(v));
     }
 
     pub(crate) fn edit_leaf<V>(&mut self, keys: &[Key], edit: impl FnOnce(&mut Vec<u32>) -> V) -> V {
         let node = self.ensure_leaf(keys);
-        self.edit(node, |node| edit(Rc::make_mut(&mut node.vals)))
+        self.edit(node, |node| edit(Arc::make_mut(&mut node.vals)))
     }
 
     /// Replace a caller's changed instance leaf, pruning paths with no values or descendants.
@@ -805,7 +989,7 @@ impl Trie {
             parents.push((node, key));
             node = next;
         }
-        self.edit(node, |leaf| Rc::make_mut(&mut leaf.vals).clear());
+        self.edit(node, |leaf| Arc::make_mut(&mut leaf.vals).clear());
         for (parent, key) in parents.into_iter().rev() {
             if keep(node) || !self.is_leaf(node) || !self.vals(node).is_empty() {
                 break;
@@ -818,7 +1002,7 @@ impl Trie {
                     if entry.children.len() < INDEX_MIN {
                         entry.index = None;
                     } else if let Some(index) = &mut entry.index {
-                        Rc::make_mut(index).remove(&key);
+                        Arc::make_mut(index).remove(&key);
                     }
                 }
             });
@@ -837,21 +1021,21 @@ impl Trie {
     pub fn remove(&mut self, keys: &[Key], v: u32) {
         let mut n = 0u32;
         for &k in keys {
-            n = if k == Key::Star { self.nodes[n as usize].star } else { self.child(n, k) }.expect("inserted keys");
+            n = if k == Key::Star { self.node(n).star } else { self.child(n, k) }.expect("inserted keys");
         }
-        self.edit(n, |node| Rc::make_mut(&mut node.vals).retain(|&x| x != v));
+        self.edit(n, |node| Arc::make_mut(&mut node.vals).retain(|&x| x != v));
     }
     /// Remove `v`, the last value inserted at the leaf of `keys`.
     pub fn pop(&mut self, keys: &[Key], v: u32) {
         let mut n = 0u32;
         for &k in keys {
-            n = if k == Key::Star { self.nodes[n as usize].star } else { self.child(n, k) }.expect("inserted keys");
+            n = if k == Key::Star { self.node(n).star } else { self.child(n, k) }.expect("inserted keys");
         }
-        assert_eq!(self.edit(n, |node| Rc::make_mut(&mut node.vals).pop()), Some(v));
+        assert_eq!(self.edit(n, |node| Arc::make_mut(&mut node.vals).pop()), Some(v));
     }
     fn child_or_new(&mut self, n: u32, k: Key) -> u32 {
         if k == Key::Star {
-            if let Some(c) = self.nodes[n as usize].star {
+            if let Some(c) = self.node(n).star {
                 return c;
             }
             let c = self.push_node();
@@ -865,9 +1049,9 @@ impl Trie {
         self.edit(n, |node| {
             node.children.push((k, c));
             if node.children.len() == INDEX_MIN {
-                node.index = Some(Rc::new(node.children.iter().copied().collect()));
+                node.index = Some(Arc::new(node.children.iter().copied().collect()));
             } else if let Some(index) = &mut node.index {
-                Rc::make_mut(index).insert(k, c);
+                Arc::make_mut(index).insert(k, c);
             }
         });
         c
@@ -882,7 +1066,7 @@ impl Trie {
     /// Append the trie to `out`, its root first: the range of `out.nodes` it takes.
     pub fn flatten(&self, out: &mut FlatArrays) -> (u32, u32) {
         let start = out.nodes.len() as u32;
-        for node in &self.nodes {
+        for node in self.nodes.iter() {
             let kids_start = out.kids.len() as u32;
             out.kids.extend(node.children.iter().map(|&(k, c)| Kid { key: k.rec(), node: c }));
             let table_start = out.table.len() as u32;
@@ -909,15 +1093,17 @@ impl Trie {
             });
             out.vals.extend_from_slice(&node.vals);
         }
-        (start, self.nodes.len() as u32)
+        (start, self.nodes.len as u32)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.nodes.len() <= 1 && self.nodes.front().is_none_or(|n| n.vals.is_empty() && n.star.is_none() && n.children.is_empty())
+        if self.nodes.len == 0 { return true; }
+        let root = self.node(0);
+        root.vals.is_empty() && root.star.is_none() && root.children.is_empty()
     }
 
     pub fn node_count(&self) -> usize {
-        self.nodes.len()
+        self.nodes.len
     }
 }
 
@@ -1062,6 +1248,7 @@ pub(crate) fn validate_flat_trie(nodes: &[FlatNode], vals: &[u32], kids: &[Kid],
 /// A file-backed flat discrimination tree mapped read-only from disk.
 #[derive(Clone)]
 struct MappedFlatTrie {
+    image: u64,
     nodes: std::ops::Range<usize>,
     vals: std::ops::Range<usize>,
     kids: std::ops::Range<usize>,
@@ -1075,6 +1262,7 @@ impl MappedFlatTrie {
     fn flat(&self) -> FlatTrie<'_> {
         let data: &[u8] = &self.backing;
         FlatTrie {
+            image: self.image,
             nodes: bytemuck::cast_slice(&data[self.nodes.clone()]),
             vals: bytemuck::cast_slice(&data[self.vals.clone()]),
             kids: bytemuck::cast_slice(&data[self.kids.clone()]),
@@ -1111,8 +1299,8 @@ impl MappedFlatTrie {
 
     fn try_map(path: &std::path::Path, stamp: u64, schema: u64, validate_contents: bool) -> Result<Self, String> {
         let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mmap = crate::artifact::map_immutable(&file).map_err(|e| format!("{}: {e}", path.display()))?;
-        mmap.advise(memmap2::Advice::Random).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mmap = crate::artifact::map_snapshot(&file, validate_contents).map_err(|e| format!("{}: {e}", path.display()))?;
+        mmap.advise(leap_sys::mmap::scattered_reads()).map_err(|e| format!("{}: {e}", path.display()))?;
         let mmap = std::sync::Arc::new(mmap);
         let data: &[u8] = &mmap;
         if data.len() < 56 || &data[..8] != INST_TRIE_MAGIC {
@@ -1152,7 +1340,7 @@ impl MappedFlatTrie {
                 .map_err(|e| format!("{}: {e}", path.display()))?;
         }
         let node_count = nodes_s.len();
-        Ok(Self { nodes, vals, kids, table, node_count, backing: mmap })
+        Ok(Self { image: next_trie_version(), nodes, vals, kids, table, node_count, backing: mmap })
     }
 
     fn map(path: &std::path::Path, stamp: u64, schema: u64) -> Self {
@@ -1177,8 +1365,8 @@ impl InstTrie {
         Self::default()
     }
 
-    pub fn prepare_reads(&mut self) {
-        self.added.prepare_reads();
+    pub fn freeze_for_lane(&mut self) {
+        self.added.freeze_for_lane();
     }
 
     pub fn node_count(&self) -> usize {
@@ -1210,7 +1398,7 @@ impl InstTrie {
             if let Some(base_vals) = self.base_vals_at(keys) && !base_vals.is_empty() {
                 let base_copy = base_vals.to_vec();
                 self.added.edit(node, |entry| {
-                    let vals = Rc::make_mut(&mut entry.vals);
+                    let vals = Arc::make_mut(&mut entry.vals);
                     let mut merged = Vec::with_capacity(base_copy.len() + vals.len());
                     merged.extend_from_slice(&base_copy);
                     merged.extend_from_slice(vals);
@@ -1219,14 +1407,14 @@ impl InstTrie {
                 self.overridden.insert(node);
             }
         }
-        self.added.edit(node, |entry| edit(Rc::make_mut(&mut entry.vals)))
+        self.added.edit(node, |entry| edit(Arc::make_mut(&mut entry.vals)))
     }
 
     pub(crate) fn replace_leaf(&mut self, keys: &[Key], values: Vec<u32>) {
         let has_base = self.base_vals_at(keys).is_some_and(|v| !v.is_empty());
         if has_base {
             let node = self.added.ensure_leaf(keys);
-            self.added.edit(node, |entry| *Rc::make_mut(&mut entry.vals) = values);
+            self.added.edit(node, |entry| *Arc::make_mut(&mut entry.vals) = values);
             self.overridden.insert(node);
         } else if self.overridden.is_empty() {
             self.added.replace_leaf(keys, values);
@@ -1599,7 +1787,7 @@ pub(crate) fn flatten_merged_stream<W: std::io::Write>(
         (None, Some(a)) => {
             assert_eq!(added_from, 0, "added_from without a mapped base");
             let start = stream.nodes_len;
-            for node in &a.nodes {
+            for node in a.nodes.iter() {
                 let kids_start = stream.kids_len;
                 for &(k, c) in node.children.iter() {
                     stream.push_kid(Kid { key: k.rec(), node: c })?;
@@ -1630,7 +1818,7 @@ pub(crate) fn flatten_merged_stream<W: std::io::Write>(
                     table_len,
                 })?;
             }
-            Ok((start, a.nodes.len() as u32))
+            Ok((start, a.nodes.len as u32))
         }
         (Some(f), None) => {
             let start = stream.nodes_len;
@@ -1782,28 +1970,41 @@ impl Meta {
     }
 
     /// The key of a numeral: a literal, `Nat.zero`, `Nat.succ` of a numeral, or `OfNat.ofNat _ n _`.
-    fn numeral_key(&mut self, e: Expr) -> Option<Key> {
-        match self.st.get(e) {
-            E::Nat(k) => Some(Key::Lit(k)),
-            E::BigNat(i) => Some(self.big_lit_key(i)),
-            _ => {
-                let (f, args) = self.st.app_args(e);
-                let c = self.st.const_name(f)?;
-                if c == self.k.nat_succ && args.len() == 1 {
-                    return match self.numeral_key(args[0])? {
-                        Key::Lit(k) => k.checked_add(1).map(Key::Lit),
-                        _ => None,
-                    };
+    fn numeral_key(&mut self, mut e: Expr) -> Option<Key> {
+        let mut succs = 0u64;
+        let small = loop {
+            match self.st.get(e) {
+                E::Nat(k) => break k,
+                E::BigNat(i) if succs == 0 => return Some(self.big_lit_key(i)),
+                E::BigNat(i) => {
+                    let n = &self.st.ex.bignats[i as usize] + succs;
+                    return Some(self.big_nat_key(n));
                 }
-                if c == self.k.of_nat && args.len() == 3 {
-                    return self.numeral_key(args[1]);
-                }
-                if c == self.k.nat_zero && args.is_empty() {
-                    return Some(Key::Lit(0));
-                }
-                None
+                _ => {}
             }
-        }
+            let (f, args) = self.st.app_args(e);
+            let c = self.st.const_name(f)?;
+            if c == self.k.nat_succ && args.len() == 1 {
+                succs += 1;
+                e = args[0];
+            } else if c == self.k.of_nat && args.len() == 3 {
+                e = args[1];
+            } else if c == self.k.nat_zero && args.is_empty() {
+                break 0;
+            } else {
+                return None;
+            }
+        };
+        Some(match small.checked_add(succs) {
+            Some(n) => Key::Lit(n),
+            None => self.big_nat_key(BigUint::from(small) + succs),
+        })
+    }
+
+    /// The key of a natural number beyond `u64`.
+    fn big_nat_key(&mut self, n: BigUint) -> Key {
+        let i = self.st.ex.bignats.intern(n);
+        self.big_lit_key(i)
     }
 
     /// The key of a big literal: its index in the literal table, which a literal no key named before joins, so that
@@ -1837,7 +2038,9 @@ impl Meta {
             return Ok(r.clone());
         }
         let r = self.dt_key_args_mode_go(e, root, is_match)?;
-        self.caches.dt_key.insert(mk, r.clone());
+        if self.reduction_complete() {
+            self.caches.dt_key.insert(mk, r.clone());
+        }
         Ok(r)
     }
     fn dt_key_args_mode_go(&mut self, e: Expr, root: bool, is_match: bool) -> R<(Key, Vec<Expr>)> {
@@ -1894,8 +2097,8 @@ impl Meta {
     }
 
     fn flat_inst_vis(&mut self, flat: FlatTrie<'_>, n: u32) -> u8 {
-        let key = (flat.nodes.as_ptr() as usize, flat.nodes.len(), self.info.instance_view_id());
-        let states = self.caches.flat_vis.inst_base.prepare(key, flat.nodes.len());
+        let key = (flat.image, self.info.instance_view_id());
+        let states = self.trie_visibility.inst_base.prepare(key, flat.nodes.len());
         let info = &self.info;
         fn compute(flat: FlatTrie<'_>, n: u32, states: &mut [u8], info: &crate::info::Info) -> u8 {
             let s = states[n as usize];
@@ -1913,17 +2116,18 @@ impl Meta {
     }
 
     fn added_inst_vis(&mut self, trie: &Trie, n: u32) -> u8 {
-        let key = (trie.version as usize, trie.nodes.len(), self.info.instance_view_id());
-        let states = self.caches.flat_vis.inst_added.prepare(key, trie.nodes.len());
+        let key = (trie.version, self.info.instance_view_id());
+        let states = self.trie_visibility.inst_added.prepare(key, trie.node_count());
         let info = &self.info;
         fn compute(trie: &Trie, n: u32, states: &mut [u8], info: &crate::info::Info) -> u8 {
             let s = states[n as usize];
             if s != 0 {
                 return s;
             }
-            let has_child = trie.star(n).is_some_and(|c| compute(trie, c, states, info) & VIS_SUBTREE != 0)
-                || trie.children(n).any(|(_, c)| compute(trie, c, states, info) & VIS_SUBTREE != 0);
-            let has_sub = has_child || trie.vals(n).iter().any(|&v| info.instance_visible(v));
+            let node = trie.node(n);
+            let has_child = node.star.is_some_and(|c| compute(trie, c, states, info) & VIS_SUBTREE != 0)
+                || node.children.iter().any(|&(_, c)| compute(trie, c, states, info) & VIS_SUBTREE != 0);
+            let has_sub = has_child || node.vals.iter().any(|&v| info.instance_visible(v));
             let s = VIS_COMPUTED | (if has_sub { VIS_SUBTREE } else { 0 }) | (if has_child { VIS_CHILDREN } else { 0 });
             states[n as usize] = s;
             s
@@ -1936,6 +2140,12 @@ impl Meta {
             (None, None) => VIS_COMPUTED,
             (Some(b), None) => self.flat_inst_vis(base, b),
             (None, Some(a)) => self.added_inst_vis(&trie.added, a),
+            // With no replacement leaves, each visibility bit is the union of
+            // the two trees' bits. A visible child sets every bit.
+            (Some(b), Some(a)) if trie.overridden.is_empty() => {
+                let flags = self.flat_inst_vis(base, b);
+                if flags & VIS_CHILDREN != 0 { flags } else { flags | self.added_inst_vis(&trie.added, a) }
+            }
             (Some(b), Some(a)) => {
                 let mut has_child = false;
                 let star = (base.star(b), trie.added.star(a));
@@ -2192,6 +2402,8 @@ impl Meta {
             hx.cmp(&hy).then_with(|| quick_cmp_aux(names, x, y))
         };
         match (a, b) {
+            // Lean's Literal.lt compares arbitrary naturals by value. Interning order is unrelated.
+            (Key::BigLit(x), Key::BigLit(y)) if x != y => self.info.big_lit_value(x).cmp(&self.info.big_lit_value(y)),
             (Key::Lit(x), Key::Lit(y)) => x.cmp(&y),
             (Key::Str(x), Key::Str(y)) => names.last_str(x).unwrap().cmp(names.last_str(y).unwrap()),
             (Key::Lit(_), Key::BigLit(_) | Key::Str(_)) | (Key::BigLit(_), Key::Str(_)) => Ordering::Less,
@@ -2247,36 +2459,6 @@ impl Meta {
         Ok(self.dt_get_match_core(trie, e)?.1)
     }
 
-    /// Lean's `getMatchLiberal` visits the star root and then every leaf beneath the matching root.
-    pub fn dt_get_match_liberal<Tr: MatchTree + ?Sized>(&mut self, trie: &Tr, e: Expr) -> R<Vec<(Tr::Value, u32)>> {
-        let root = trie.root();
-        if !trie.has_children(self, root) {
-            return Ok(Vec::new());
-        }
-        self.with_transparency(T::Reducible, |m| {
-            let reduced = m.dt_reduce(e, true)?;
-            let (_, args) = m.st.app_args(reduced);
-            let num_args = args.len() as u32;
-            let (key, _) = m.dt_key_args_mode(reduced, true, true)?;
-            let mut out = Vec::new();
-            if let Some(star) = trie.edge(m, root, Key::Star) {
-                trie.push_values(star, &mut out);
-            }
-            if key != Key::Star {
-                let mut todo = trie.edge(m, root, key).into_iter().collect::<Vec<_>>();
-                let mut keys = Vec::new();
-                while let Some(node) = todo.pop() {
-                    crate::units::unit(crate::units::Path::Traverse);
-                    trie.push_values(node, &mut out);
-                    trie.push_child_keys(m, node, &mut keys);
-                    keys.sort_unstable_by(|&a, &b| m.dt_key_cmp(a, b));
-                    keys.dedup();
-                    todo.extend(keys.drain(..).rev().filter_map(|key| trie.edge(m, node, key)));
-                }
-            }
-            Ok(out.into_iter().map(|value| (value, num_args)).collect())
-        })
-    }
     /// The matches of `e` and the key of `e` (Lean's `getMatchCore`).
     fn dt_get_match_core<Tr: MatchTree + ?Sized>(&mut self, trie: &Tr, e: Expr) -> R<(Key, Vec<Tr::Value>)> {
         let root = trie.root();
@@ -2445,7 +2627,216 @@ impl Meta {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn frozen_trie_isolates_inherited_pages_and_index_on_lane_edits() {
+        use super::*;
+        let mut t = Trie::new();
+        // Create > INDEX_MIN children at root so root gets an `index` map, plus deeper paths.
+        for i in 0..12u32 {
+            t.insert(&[Key::Const(Name(i + 1), 0), Key::Lit(i as u64)], i);
+        }
+        let groups_ptr = t.nodes.groups.as_ptr();
+        let page0_ptr = t.nodes.groups[0][0].as_ptr();
+        let frozen_len = t.node_count();
+        t.freeze_for_lane();
+
+        // Snapshot before lane mutations, then edit existing indexed node (root), existing leaf, and add new nodes.
+        let snap = t.clone();
+        t.insert(&[Key::Const(Name(1), 0), Key::Lit(0)], 999);
+        t.insert(&[Key::Const(Name(100), 1), Key::Star], 1000);
+        t.insert(&[Key::Const(Name(101), 2)], 1001);
+
+        // Inherited backing pages must stay untouched at the same addresses with original values.
+        assert_eq!(t.nodes.groups.as_ptr(), groups_ptr);
+        assert_eq!(t.nodes.groups[0][0].as_ptr(), page0_ptr);
+        assert_eq!(t.nodes.groups[0][0][0].children.len(), 12);
+        assert_eq!(snap.node_count(), frozen_len);
+        assert_eq!(snap.child(0, Key::Const(Name(100), 1)), None);
+
+        // Mutated lane trie sees both inherited and new entries, and flattens cleanly.
+        assert_eq!(t.child(0, Key::Const(Name(1), 0)).is_some(), true);
+        let c1 = t.child(0, Key::Const(Name(1), 0)).unwrap();
+        let leaf = t.child(c1, Key::Lit(0)).unwrap();
+        assert_eq!(t.vals(leaf), &[0, 999]);
+        let c100 = t.child(0, Key::Const(Name(100), 1)).unwrap();
+        let star = t.star(c100).unwrap();
+        assert_eq!(t.vals(star), &[1000]);
+        let c101 = t.child(0, Key::Const(Name(101), 2)).unwrap();
+        assert_eq!(t.vals(c101), &[1001]);
+
+        // Snapshot after an inherited node is already overridden, then edit that same node again
+        // (exercising `Rc::make_mut` on the shared `Rc<Node>` in `overrides`) and verify snapshot isolation.
+        let snap_after_edit = t.clone();
+        t.insert(&[Key::Const(Name(1), 0), Key::Lit(0)], 9999);
+        t.insert(&[Key::Const(Name(102), 3)], 1002);
+        assert_eq!(snap_after_edit.vals(leaf), &[0, 999]);
+        assert_eq!(snap_after_edit.child(0, Key::Const(Name(102), 3)), None);
+        assert_eq!(t.vals(leaf), &[0, 999, 9999]);
+        let c102 = t.child(0, Key::Const(Name(102), 3)).unwrap();
+        assert_eq!(t.vals(c102), &[1002]);
+        // Inherited pages remain unmodified after repeated post-snapshot overrides.
+        assert_eq!(t.nodes.groups[0][0][0].children.len(), 12);
+
+        // Serialized bytes of a frozen/edited trie match an unfrozen trie built with the same operations.
+        let mut plain = Trie::new();
+        for i in 0..12u32 {
+            plain.insert(&[Key::Const(Name(i + 1), 0), Key::Lit(i as u64)], i);
+        }
+        plain.insert(&[Key::Const(Name(1), 0), Key::Lit(0)], 999);
+        plain.insert(&[Key::Const(Name(100), 1), Key::Star], 1000);
+        plain.insert(&[Key::Const(Name(101), 2)], 1001);
+        plain.insert(&[Key::Const(Name(1), 0), Key::Lit(0)], 9999);
+        plain.insert(&[Key::Const(Name(102), 3)], 1002);
+        assert_eq!(bincode::serialize(&t).unwrap(), bincode::serialize(&plain).unwrap());
+
+        let mut flat_arr = FlatArrays::default();
+        let range = t.flatten(&mut flat_arr);
+        assert_eq!((range.1 - range.0) as usize, t.node_count());
+    }
+
     use super::*;
+
+    #[test]
+    fn added_simp_visibility_tracks_access_kinds_scopes_and_forks() {
+        use crate::info::{Info, SimpSet, SimpThm};
+        use crate::modules::Modules;
+        let mut m = Meta::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), Info::default());
+        let attr = m.n("attr");
+        let ns = m.n("Hidden");
+        let private = m.n("_private.Mod.0.lemma");
+        let public = m.n("lemma");
+        let graph = [vec![], vec![(0, true, false, false)]];
+        let modules = Modules::from_import_graph(&graph, &[true, true]);
+        let visible = modules.visible(1);
+        assert!(visible.contains(0) && !visible.private(0));
+        m.visible = Some(visible.clone());
+        m.modules = Some(modules);
+        let mut set = SimpSet::default();
+        let add = |set: &mut SimpSet, origin, scope| set.add_thm(None, SimpThm {
+            origin, inv: false, proof: origin, prio: 1000, post: true, perm: false, rfl: false,
+            scope, keys: vec![Key::Star], module: 0,
+        });
+        let sees = |m: &mut Meta, lemmas: &SimpSet, active: &[Name]| {
+            let tree = SimpMatchTree {
+                mapped: None, added: Some((attr, lemmas)), local: None, post: true, active,
+            };
+            tree.added_vis(m, 0) & VIS_CHILDREN != 0
+        };
+        add(&mut set, private, None);
+        assert!(!sees(&mut m, &set, &[]));
+        m.reset();
+        assert!(!sees(&mut m, &set, &[]));
+        let base = set.clone();
+        add(&mut set, public, Some(ns));
+        assert!(sees(&mut m, &set, &[ns]));
+        assert!(!sees(&mut m, &set, &[]));
+        assert!(sees(&mut m, &set, &[ns]));
+        assert!(!sees(&mut m, &base, &[ns]));
+        m.modules = Some(Modules::from_import_graph(&graph, &[false, true]));
+        assert!(sees(&mut m, &base, &[ns]));
+        m.visible.as_mut().unwrap().remove(0);
+        assert!(!sees(&mut m, &base, &[ns]));
+        m.visible = Some(visible);
+        assert!(sees(&mut m, &base, &[ns]));
+        m.visible = None;
+        assert!(sees(&mut m, &base, &[]));
+    }
+
+    #[test]
+    fn instance_visibility_tracks_views_and_restaged_trees() {
+        use crate::info::{Info, InstEntry};
+        let mut m = Meta::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), Info::default());
+        let class = m.n("C");
+        let path = std::env::temp_dir().join(format!("leap-inst-visibility-{}.bin", std::process::id()));
+        let mut trees = Vec::new();
+        for (i, label) in ["a", "b"].into_iter().enumerate() {
+            let name = m.n(label);
+            m.info.instances.push(InstEntry {
+                name, class, prio: 1000.into(), synth_order: Arc::new(Vec::new()), scope: None, module: i as u32,
+            });
+            let mut trie = InstTrie::new();
+            trie.insert(&[Key::Star], i as u32);
+            let added = trie.added.clone();
+            trie.restage(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            trees.push((added, trie.base.unwrap()));
+        }
+        let check = |m: &mut Meta, i: usize, expected: bool| {
+            let (added, mapped) = &trees[i];
+            assert_eq!(m.added_inst_vis(added, 0) & VIS_CHILDREN != 0, expected);
+            assert_eq!(m.flat_inst_vis(mapped.flat(), 0) & VIS_CHILDREN != 0, expected);
+        };
+        m.info.set_instance_view(&m.st.names, |module, _| module == 0);
+        check(&mut m, 0, true);
+        m.reset();
+        assert_ne!(m.trie_visibility.inst_base.states[0], 0);
+        assert_ne!(m.trie_visibility.inst_added.states[0], 0);
+        check(&mut m, 0, true);
+        check(&mut m, 1, false);
+        m.info.set_instance_view(&m.st.names, |module, _| module == 1);
+        check(&mut m, 1, true);
+        check(&mut m, 0, false);
+
+        let mut joint = InstTrie { base: Some(trees[0].1.clone()), ..InstTrie::new() };
+        joint.insert(&[Key::Star], 1);
+        let visible = |m: &mut Meta, trie: &InstTrie| {
+            let base = trie.base.as_ref().unwrap().flat();
+            m.inst_node_vis(trie, base, (Some(0), Some(0))) & VIS_CHILDREN != 0
+        };
+        // One side at a time provides the only visible path.
+        assert!(visible(&mut m, &joint));
+        m.info.set_instance_view(&m.st.names, |module, _| module == 0);
+        assert!(visible(&mut m, &joint));
+        // Replacing an imported leaf masks its visible value in this branch.
+        let mut masked = joint.clone();
+        masked.replace_leaf(&[Key::Star], vec![1]);
+        assert!(!visible(&mut m, &masked));
+        assert!(visible(&mut m, &joint));
+        masked.insert(&[Key::Const(class, 0)], 0);
+        assert!(visible(&mut m, &masked));
+    }
+
+    #[test]
+    fn mapped_simp_visibility_follows_the_image() {
+        use crate::info::{Info, SimpSet, SimpThm};
+        let mut m = Meta::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), Info::default());
+        let attr = m.n("attr");
+        let other = m.n("other");
+        let ns = m.n("Scoped");
+        let origin = m.n("lemma");
+        let path = std::env::temp_dir().join(format!("leap-simp-visibility-{}.bin", std::process::id()));
+        let image = |scope| {
+            let mut info = Info::default();
+            for (name, scope) in [(attr, scope), (other, None)] {
+                let mut lemmas = SimpSet::default();
+                lemmas.add_thm(None, SimpThm {
+                    origin, inv: false, proof: origin, prio: 1000, post: true, perm: false, rfl: false,
+                    scope, keys: vec![Key::Star], module: 0,
+                });
+                info.simp_data.insert(name, lemmas.into());
+            }
+            assert_eq!(info.restage_simp(&path).unwrap(), 2);
+            std::fs::remove_file(&path).unwrap();
+            info.simp_sets
+        };
+        let open = image(None);
+        let scoped = image(Some(ns));
+        let mut sees = |sets: &crate::shared::Shared<crate::info::SimpSets>, name, active: &[Name], post| {
+            let tree = SimpMatchTree {
+                mapped: sets.get(&name), added: None, local: None, post, active,
+            };
+            tree.mapped_vis(&mut m, 0) & VIS_CHILDREN != 0
+        };
+        assert!(sees(&open, attr, &[], true));
+        assert!(!sees(&open, attr, &[], false));
+        assert!(!sees(&scoped, attr, &[], true));
+        // The two attributes have identical keys and tree lengths but different scopes.
+        assert!(sees(&scoped, other, &[], true));
+        assert!(!sees(&scoped, attr, &[], true));
+        assert!(sees(&scoped, attr, &[ns], true));
+        assert!(!sees(&scoped, attr, &[], true));
+        assert!(sees(&open, attr, &[], true));
+    }
 
     #[test]
     fn child_storage_forks_preserve_order_and_sequence_encoding() {
@@ -2485,7 +2876,7 @@ mod tests {
         let trie: Trie = bincode::deserialize(&bincode::serialize(&trie).unwrap()).unwrap();
         let mut data = FlatArrays::default();
         trie.flatten(&mut data);
-        let flat = FlatTrie { nodes: &data.nodes, vals: &data.vals, kids: &data.kids, table: &data.table };
+        let flat = FlatTrie { image: next_trie_version(), nodes: &data.nodes, vals: &data.vals, kids: &data.kids, table: &data.table };
         let count = restored.len();
         for (i, (text, _)) in cases.iter().enumerate() {
             let key = Key::string(&mut restored, text);
@@ -2497,12 +2888,48 @@ mod tests {
     }
 
     #[test]
+    fn trie_snapshots_share_unedited_pages_and_encode_nodes_in_order() {
+        let mut original = Trie::new();
+        let count = (2 * GROUP_NODES + PAGE_LEN - 1) as u32;
+        let key = |n: u32| Key::Lit(u64::from(n));
+        for n in 0..count {
+            original.insert(&[key(n)], n);
+        }
+        let bytes = bincode::serialize(&original).unwrap();
+        assert_eq!(bytes, bincode::serialize(&original.nodes.iter().collect::<Vec<_>>()).unwrap());
+        let mut edited: Trie = bincode::deserialize(&bytes).unwrap();
+        assert_eq!(edited.node_count(), original.node_count());
+        let saved = edited.clone();
+        let middle = GROUP_NODES as u32;
+        for n in [0, PAGE_LEN as u32 - 1, middle - 1, count - 1, count] {
+            edited.insert(&[key(n)], count + n);
+        }
+        assert!(Shared::ptr_eq(&saved.nodes.groups[0][2], &edited.nodes.groups[0][2]));
+        for n in 0..count {
+            let index = saved.child(0, key(n)).unwrap();
+            assert_eq!(index, n + 1);
+            assert_eq!(saved.vals(index), &[n]);
+            assert_eq!(edited.child(0, key(n)), Some(index));
+            let changed = [0, PAGE_LEN as u32 - 1, middle - 1, count - 1].contains(&n);
+            if changed {
+                assert_eq!(edited.vals(index), &[n, count + n]);
+            } else {
+                assert_eq!(edited.vals(index), &[n]);
+            }
+        }
+        assert!(saved.child(0, key(count)).is_none());
+        assert_eq!(edited.vals(edited.child(0, key(count)).unwrap()), &[2 * count]);
+        edited.pop(&[key(count)], 2 * count);
+        assert!(edited.vals(edited.child(0, key(count)).unwrap()).is_empty());
+        assert_eq!(bincode::serialize(&saved).unwrap(), bytes);
+    }
+
+    #[test]
     fn instance_trie_forks_preserve_children_and_leaf_values() {
         let keys = |i| [Key::Const(Name(i), 0), Key::Star];
         let leaf = |trie: &Trie, i| trie.star(trie.child(0, keys(i)[0]).unwrap()).unwrap();
         let mut base = Trie::new();
         for i in 0..128 { base.insert(&keys(i), i); }
-        base.prepare_reads();
         let mut branch = base.clone();
         branch.insert(&keys(0), 1000);
         branch.insert(&keys(200), 200);
@@ -2513,7 +2940,6 @@ mod tests {
         let restored: Trie = bincode::deserialize(&bincode::serialize(&branch).unwrap()).unwrap();
         assert_eq!(restored.children(0).collect::<Vec<_>>(), branch.children(0).collect::<Vec<_>>());
         assert_eq!(restored.vals(leaf(&restored, 0)), &[0, 1000]);
-        branch.prepare_reads();
         branch.pop(&keys(0), 1000);
         assert_eq!(branch.vals(leaf(&branch, 0)), &[0]);
         assert_eq!(restored.vals(leaf(&restored, 0)), &[0, 1000]);
@@ -2528,7 +2954,7 @@ mod tests {
         base.insert(&[Key::Star, Key::Lit(7)], 99);
         let mut a1 = FlatArrays::default();
         let (s1, l1) = base.flatten(&mut a1);
-        let flat1 = FlatTrie { nodes: &a1.nodes[s1 as usize..(s1 + l1) as usize], vals: &a1.vals, kids: &a1.kids, table: &a1.table };
+        let flat1 = FlatTrie { image: next_trie_version(), nodes: &a1.nodes[s1 as usize..(s1 + l1) as usize], vals: &a1.vals, kids: &a1.kids, table: &a1.table };
 
         let mut added = Trie::new();
         // Overlap existing key (0), add new keys (40..60), overlap star path.
@@ -2540,7 +2966,7 @@ mod tests {
 
         let mut a2 = FlatArrays::default();
         let (s2, l2) = flatten_merged(Some(flat1), Some(&added), 100, &mut a2);
-        let merged = FlatTrie { nodes: &a2.nodes[s2 as usize..(s2 + l2) as usize], vals: &a2.vals, kids: &a2.kids, table: &a2.table };
+        let merged = FlatTrie { image: next_trie_version(), nodes: &a2.nodes[s2 as usize..(s2 + l2) as usize], vals: &a2.vals, kids: &a2.kids, table: &a2.table };
 
         // Overlap leaf has flat value then offset added value.
         let leaf0 = merged.star(merged.child(0, Key::Const(Name(0), 1)).unwrap()).unwrap();
@@ -2646,7 +3072,7 @@ mod tests {
         base.insert(&[Key::Const(Name(5), 1), Key::Const(Name(200), 0)], 500);
         let mut a1 = FlatArrays::default();
         let (s1, l1) = base.flatten(&mut a1);
-        let flat1 = FlatTrie { nodes: &a1.nodes[s1 as usize..(s1 + l1) as usize], vals: &a1.vals, kids: &a1.kids, table: &a1.table };
+        let flat1 = FlatTrie { image: next_trie_version(), nodes: &a1.nodes[s1 as usize..(s1 + l1) as usize], vals: &a1.vals, kids: &a1.kids, table: &a1.table };
 
         let mut added = Trie::new();
         added.insert(&[Key::Const(Name(0), 1), Key::Star], 0);
@@ -2712,6 +3138,19 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn large_literal_keys_sort_by_value_and_group_duplicates() {
+        let mut m = Meta::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default());
+        let mut parse = |s| parse_key(&mut m.st.names, &mut m.info.big_lits, s);
+        let large = parse("lit:340282366920938463463374607431768211456");
+        let small = parse("lit:18446744073709551616");
+        let text = parse("lit:\"0\"");
+        let mut keys = vec![large, small, large, text, Key::Lit(u64::MAX), small];
+        keys.sort_unstable_by(|&a, &b| m.dt_key_cmp(a, b));
+        keys.dedup();
+        assert_eq!(keys, [Key::Lit(u64::MAX), small, large, text]);
+    }
+
     #[test]
     fn fvar_key_uses_canonical_fvar_root_for_aliased_locals() {
         let st = crate::env::Store::empty();

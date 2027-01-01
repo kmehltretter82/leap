@@ -8,6 +8,7 @@ set -euo pipefail
 p=$1 rounds=$2 base=$3
 s=$HOME/code/leap-scratch
 tree=$(git rev-parse --show-toplevel)
+python3 -B "$tree/bench/comparison.py" check "$base/leap/target/measure/leap-elab" "$tree/leap/target/measure/leap-elab"
 declare -A checkout=([comppoly]=$s/projects/CompPoly [compstark]=$s/projects/CompStark [aeneas]=$s/aeneas-lib/backends/lean)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 dest=$s/memory-census/ab-$p-$(git -C "$tree" rev-parse --short=9 HEAD); mkdir -p "$dest"
@@ -56,8 +57,10 @@ rows = [json.loads(l) for l in open(f'{b}/status.jsonl')]
 built = sum(r['status'] == 'built' for r in rows); compat = sum(r.get('compatible') is True for r in rows)
 t = span.in_lanes(span.read(f'{b}/trace.jsonl'))
 sp, total, crit = span.summary(t)
+def billions(n):
+    return round(n / 1e9) if sp is not None else None
 print(json.dumps({'side': side, 'round': int(rnd), 'wall': int(wall) / 1000, 'peakGiB': round(json.loads(peak)['peakPss'] / 2**30, 2), 'modules': len(rows),
-                  'built': built, 'compatible': compat, 'spanG': round(sp / 1e9), 'totalG': round(total / 1e9), 'criticalG': round(crit / 1e9)}))
+                  'built': built, 'compatible': compat, 'spanG': billions(sp), 'totalG': billions(total), 'criticalG': billions(crit)}))
 PY
   complete "$side's round $r"
 }

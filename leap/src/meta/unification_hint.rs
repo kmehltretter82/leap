@@ -6,7 +6,7 @@ use crate::info::{UnificationHintAction, UnificationHintEntry, UnificationHintSc
 use crate::name::Name;
 use crate::shared::Shared;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// The caller's active hints at the point where its environment came into force.
 pub(crate) struct Overlay {
@@ -19,20 +19,20 @@ pub(crate) struct Overlay {
 pub(super) struct Index {
     generation: Option<u64>,
     trie: Trie,
-    names: Rc<Vec<Name>>,
+    names: Arc<Vec<Name>>,
     /// Each name's position in the order the import added its hint (`EntryRank`), the scope's own last.
-    ranks: Rc<Vec<u32>>,
+    ranks: Arc<Vec<u32>>,
     rank: crate::info::EntryRank,
     entries: im::Vector<UnificationHintEntry>,
     scope: UnificationHintScopes,
-    overlay: Option<Rc<Overlay>>,
+    overlay: Option<Arc<Overlay>>,
     big_lits: Shared<FxHashMap<num_bigint::BigUint, u32>>,
 }
 
 impl Index {
     fn new(
         generation: u64, entries: &im::Vector<UnificationHintEntry>, rank: &crate::info::EntryRank,
-        scope: &UnificationHintScopes, overlay: Option<Rc<Overlay>>, names_table: &mut crate::name::Names,
+        scope: &UnificationHintScopes, overlay: Option<Arc<Overlay>>, names_table: &mut crate::name::Names,
         big_lits: &mut Shared<FxHashMap<num_bigint::BigUint, u32>>,
     ) -> Self {
         let mut index = Self {
@@ -40,8 +40,8 @@ impl Index {
             ..Self::default()
         };
         let mut seen = FxHashSet::default();
-        let names = Rc::get_mut(&mut index.names).unwrap();
-        let ranks = Rc::get_mut(&mut index.ranks).unwrap();
+        let names = Arc::get_mut(&mut index.names).unwrap();
+        let ranks = Arc::get_mut(&mut index.ranks).unwrap();
         let mut insert = |name: Name, keys: &[Key], r: u32| {
             if seen.insert((name, keys.to_vec())) {
                 index.trie.insert(keys, names.len() as u32);
@@ -106,26 +106,35 @@ struct Hint {
 
 impl Meta {
     pub(crate) fn enter_hint_overlay(&mut self, view: &UnificationHintView) {
-        self.restore_hint_overlay(Some(Rc::new(Overlay {
+        self.restore_hint_overlay(Some(Arc::new(Overlay {
             view: view.clone(), persistent: self.info.unification_hints.entries.len(),
             scope: self.unification_hint_scope.clone(),
         })));
     }
 
-    pub(crate) fn restore_hint_overlay(&mut self, overlay: Option<Rc<Overlay>>) {
+    pub(crate) fn compute_overlay_hints_sig(overlay: Option<&Overlay>) -> u64 {
+        let Some(o) = overlay else { return 0; };
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        (&o.view.entries, &o.view.active).hash(&mut h);
+        h.finish().max(1)
+    }
+
+    pub(crate) fn restore_hint_overlay(&mut self, overlay: Option<Arc<Overlay>>) {
         let same = match (&self.hint_overlay, &overlay) {
             (None, None) => true,
-            (Some(old), Some(new)) => Rc::ptr_eq(old, new),
+            (Some(old), Some(new)) => Arc::ptr_eq(old, new),
             _ => false,
         };
         if !same {
             self.hint_overlay = overlay;
+            self.overlay_hints_sig = Self::compute_overlay_hints_sig(self.hint_overlay.as_deref());
             self.environment_generation += 1;
-            self.unification_hints_changed();
+            self.unification_hints_overlay_changed();
         }
     }
 
-    pub(crate) fn unification_hints_changed(&mut self) {
+    fn unification_hints_overlay_changed(&mut self) {
         self.view_epoch += 1;
         self.caches.whnf.clear();
         self.caches.matcher.clear();
@@ -135,8 +144,13 @@ impl Meta {
         self.whnf_memo.clear();
         self.config_stash = [const { None }; 8];
         self.dq.transient.clear();
-        self.xcache.clear_answers();
         self.synth.clear_answers();
+    }
+
+    pub(crate) fn unification_hints_changed(&mut self) {
+        self.unification_hints_overlay_changed();
+        // Lean 4.36 `Environment.synthCache` drops all persistent entries when `unificationHintsExt` bumps `trackedGen`.
+        self.xcache.clear_answers();
     }
 
     pub(super) fn try_unification_hints(&mut self, t: Expr, s: Expr) -> R<bool> {
@@ -147,7 +161,7 @@ impl Meta {
             let entries = &self.info.unification_hints.entries;
             let same_overlay = match (&self.hint_index.overlay, &self.hint_overlay) {
                 (None, None) => true,
-                (Some(old), Some(new)) => Rc::ptr_eq(old, new),
+                (Some(old), Some(new)) => Arc::ptr_eq(old, new),
                 _ => false,
             };
             if self.hint_index.entries.ptr_eq(entries)

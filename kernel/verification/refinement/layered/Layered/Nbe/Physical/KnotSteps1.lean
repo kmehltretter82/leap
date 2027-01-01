@@ -1,3 +1,4 @@
+import Layered.Nbe.Physical.WideKeyTwin
 import Layered.Nbe.Physical.KnotDefs
 import Layered.Nbe.Physical.KnotSrc
 import Layered.Nbe.Physical.Apply
@@ -501,6 +502,27 @@ theorem step.Engine_instantiate {W : World} {o : Option InputId} (x : In Engine.
   rw [member_eq% Engine.instantiate.index] at run
   exact post_of.Engine_instantiate (F := fun arg => (Engine.instantiate.member arg).evalWith cc (Engine.instantiate.member arg).entry) hS run
 
+theorem step.Engine_infer_wide {W : World} {o : Option InputId} (x : In Engine.infer_wide.index) :
+    MBodySpec (memberSpec W pureClosures o) (memberSpec W pureClosures o Engine.infer_wide.index x) (members Engine.infer_wide.index x) := by
+  intro cc hcc q w mid run
+  have hpre : ∀ i x q w mid, cc i x q = ok (w, mid) → ∃ u, q = u ++ mid :=
+    fun i x q w mid h => (hcc i x q w mid h).1
+  refine ⟨member_prefix hpre _ _ run, fun hleg => ?_⟩
+  have hS : InferWideSpec W (fun a1 a2 a3 a4 a5 => atCursor
+      (fun arg => (Engine.infer_wide.member arg).evalWith cc (Engine.infer_wide.member arg).entry) q
+      (show In Engine.infer_wide.index from (a1, a2, a3, a4, a5))) :=
+    Layered.Nbe.Physical.PureTrial.infer_wide_stepP
+      (fun q hq => of_post.Engine_infer_wide_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once
+        (fun x w mid h => (hcc Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index x q w mid h).2 hq))
+      (by
+        intro G Δ en out env σ e r cursor inv idle trial read allow wide legal key
+        obtain ⟨_, executed⟩ := of_bodyAt key
+        exact WidePoll.wide_key inv idle trial read allow wide legal executed)
+      q hleg
+  change Post.Engine_infer_wide W x w
+  rw [member_eq% Engine.infer_wide.index] at run
+  exact post_of.Engine_infer_wide (F := fun arg => (Engine.infer_wide.member arg).evalWith cc (Engine.infer_wide.member arg).entry) hS run
+
 theorem step.Engine_infer {W : World} {o : Option InputId} (x : In Engine.infer.index) :
     MBodySpec (memberSpec W pureClosures o) (memberSpec W pureClosures o Engine.infer.index x) (members Engine.infer.index x) := by
   intro cc hcc q w mid run
@@ -519,6 +541,7 @@ theorem step.Engine_infer {W : World} {o : Option InputId} (x : In Engine.infer.
       (fun q hq => of_post.Engine_infer_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once (fun x w mid h => (hcc Engine.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_infer_closure_1_Insts_CoreOpsFunctionFnOnceTupleMut6EngineResultVFail_call_once (fun x w mid h => (hcc Engine.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_infer_closure_2_Insts_CoreOpsFunctionFnOnceTupleMut6EngineResultVFail_call_once (fun x w mid h => (hcc Engine.infer.closure_2.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once.index x q w mid h).2 hq))
+      (fun q hq => of_post.Engine_infer_wide (fun x w mid h => (hcc Engine.infer_wide.index x q w mid h).2 hq))
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.view_packed_src (by assumption) (by assumption) (by assumption) hb)
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.import_level_src (by assumption) (by assumption) hb)
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.subst_level_src (by assumption) (by assumption) hb)

@@ -1,0 +1,4 @@
+# Lean patch releases built by this line, oldest to newest. The first row is `lean-toolchain`'s base version; the last
+# row is the default when no project `lean-toolchain` names a patch.
+# version	githash	openssl_version
+4.35.0	eb6cafb7290e8bd5f2937522d8d804f58f02bafc	0x30600000

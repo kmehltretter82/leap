@@ -38,7 +38,6 @@ private theorem for_context_run_generation {st out : nbe.Store} {c : synthetic.C
   cases b with
   | true =>
     rw [body_dite_pos rfl] at run
-    obtain ⟨_, _, run⟩ := body_bind_lift_ok run
     obtain ⟨_, _, _, run⟩ := body_bind_ok run
     obtain ⟨hv, -⟩ := body_lift_ok run
     obtain ⟨_, _, hv⟩ := bind_eq_ok hv
@@ -62,12 +61,12 @@ private theorem stage_store_run_generation {self : parse.Input} {st : nbe.Store}
   have g := for_context_run_generation fc
   obtain ⟨hv, -⟩ := body_lift_ok run
   obtain ⟨k, _, hv⟩ := bind_eq_ok hv
-  rcases hbv : self.base_verdicts with ⟨k1, hm⟩
-  rw [hbv] at hv
+  obtain ⟨⟨_, _⟩, _, hv⟩ := bind_eq_ok hv
   obtain ⟨b, _, hv⟩ := bind_eq_ok hv
   cases b with
   | true =>
     simp only [↓reduceIte] at hv
+    obtain ⟨⟨_, _⟩, _, hv⟩ := bind_eq_ok hv
     obtain ⟨iter, _, hv⟩ := bind_eq_ok hv
     obtain ⟨st1, hloop, hv⟩ := bind_eq_ok hv
     cases Result.ok_injective hv

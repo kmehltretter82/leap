@@ -83,7 +83,7 @@ impl Store {
     /// What is cached on persisted terms is cached for an environment: a cache kept across declarations must be
     /// keyed by, or cleared on, every change to the environment it depends on.
     pub fn persist(&mut self, e: Expr) -> Option<Expr> {
-        assert!(!self.ex.has_fvar(e) && !self.ex.has_any_mvar(e), "persisting a term of the declaration");
+        assert!(!self.is_open(e), "persisting a term of the declaration");
         if self.ex.is_lasting(e) {
             return Some(e);
         }
@@ -307,6 +307,106 @@ impl Store {
         }
     }
 
+    /// Lean's `Expr.hash` (`Expr.data.hash.toUInt64`), computed directly on the store for expressions without
+    /// free variables or metavariables (whose Lean hashes depend on runtime-assigned names).
+    pub(crate) fn closed_expr_lean_hash(&self, root: Expr) -> u64 {
+        use lean_rt::name::{mix_hash, string_hash};
+        assert!(
+            !self.ex.has_fvar(root) && !self.ex.has_any_mvar(root),
+            "closed_expr_lean_hash requires an expression without free or meta variables"
+        );
+        // `Expr.data` of each subterm: its hash, `approxDepth` (from bit 32), `hasLevelParam` (bit 43) and
+        // `looseBVarRange` (from bit 44). An application's hash mixes these whole words.
+        let mut cache: FxHashMap<Expr, u64> = FxHashMap::default();
+        let data = |e: Expr, hash: u64, depth: u64| {
+            u64::from(hash as u32) | (depth.min(255) << 32) | (u64::from(self.ex.has_lparam(e)) << 43) | (u64::from(self.ex.lbr(e)) << 44)
+        };
+        let mut stack: SmallVec<[(Expr, bool); 16]> = smallvec::smallvec![(root, false)];
+        while let Some((e, ready)) = stack.pop() {
+            if cache.contains_key(&e) {
+                continue;
+            }
+            let node = self.get(e);
+            if !ready {
+                match node {
+                    E::BVar(idx) => { cache.insert(e, data(e, mix_hash(7, u64::from(idx)), 0)); }
+                    E::FVar(_) | E::MVar(_) => unreachable!("free and meta variables ruled out above"),
+                    E::Sort(u) => { cache.insert(e, data(e, mix_hash(11, self.lv.lean_hash(&self.names, u)), 0)); }
+                    E::Const(n, ls) => {
+                        let nh = self.names.lean_hash(n);
+                        let lh = if ls == Levels(0) {
+                            7
+                        } else {
+                            self.lv.list_get(ls).iter().fold(7u64, |acc, &u| mix_hash(acc, self.lv.lean_hash(&self.names, u)))
+                        };
+                        cache.insert(e, data(e, mix_hash(5, mix_hash(nh, lh)), 0));
+                    }
+                    E::Nat(k) => { cache.insert(e, data(e, mix_hash(3, k), 0)); }
+                    E::BigNat(i) => {
+                        // `hash n` of a `Nat` is `UInt64.ofNat n`.
+                        let k = self.ex.bignats[i as usize].iter_u64_digits().next().unwrap_or(0);
+                        cache.insert(e, data(e, mix_hash(3, k), 0));
+                    }
+                    E::Str(i) => {
+                        let sh = string_hash(self.ex.strs[i as usize].as_bytes());
+                        cache.insert(e, data(e, mix_hash(3, sh), 0));
+                    }
+                    E::App(f, a) => {
+                        stack.push((e, true));
+                        if !cache.contains_key(&a) { stack.push((a, false)); }
+                        if !cache.contains_key(&f) { stack.push((f, false)); }
+                    }
+                    E::Lam(_, _, t, b) | E::Pi(_, _, t, b) => {
+                        stack.push((e, true));
+                        if !cache.contains_key(&b) { stack.push((b, false)); }
+                        if !cache.contains_key(&t) { stack.push((t, false)); }
+                    }
+                    E::Let(_, t, v, b, _) => {
+                        stack.push((e, true));
+                        if !cache.contains_key(&b) { stack.push((b, false)); }
+                        if !cache.contains_key(&v) { stack.push((v, false)); }
+                        if !cache.contains_key(&t) { stack.push((t, false)); }
+                    }
+                    E::MData(_, y) | E::Proj(_, _, y) => {
+                        stack.push((e, true));
+                        if !cache.contains_key(&y) { stack.push((y, false)); }
+                    }
+                }
+                continue;
+            }
+            let hash = |e: Expr| u64::from(cache[&e] as u32);
+            let depth = |e: Expr| (cache[&e] >> 32) & 255;
+            // The hash uses the depth before `mkData` clamps its stored approximation to 255.
+            let (h, d) = match node {
+                E::App(f, a) => (mix_hash(cache[&f], cache[&a]), depth(f).max(depth(a)) + 1),
+                E::Lam(_, _, t, b) | E::Pi(_, _, t, b) => {
+                    let d = depth(t).max(depth(b)) + 1;
+                    (mix_hash(d, mix_hash(hash(t), hash(b))), d)
+                }
+                E::Let(_, t, v, b, _) => {
+                    let d = depth(t).max(depth(v)).max(depth(b)) + 1;
+                    (mix_hash(d, mix_hash(hash(t), mix_hash(hash(v), hash(b)))), d)
+                }
+                E::MData(_, y) => {
+                    let d = depth(y) + 1;
+                    (mix_hash(d, hash(y)), d)
+                }
+                E::Proj(s, j, y) => {
+                    let sh = self.names.lean_hash(s);
+                    let idx = match j {
+                        ProjIndex::Small(k) => u64::from(k),
+                        ProjIndex::Big(i) => self.ex.bignats[i as usize].iter_u64_digits().next().unwrap_or(0),
+                    };
+                    let d = depth(y) + 1;
+                    (mix_hash(d, mix_hash(sh, mix_hash(idx, hash(y)))), d)
+                }
+                _ => unreachable!("expr leaf already hashed"),
+            };
+            cache.insert(e, data(e, h, d));
+        }
+        u64::from(cache[&root] as u32)
+    }
+
     /// Lean's `Expr.eqv`: compare the tree up to binder names and binder annotations.
     pub(crate) fn expr_eqv(&self, a: Expr, b: Expr) -> bool {
         self.expr_equal(a, b, false)
@@ -318,28 +418,84 @@ impl Store {
         if a == b {
             return true;
         }
+        thread_local! {
+            static SEEN: std::cell::RefCell<Option<FxHashSet<(Expr, Expr)>>> = const { std::cell::RefCell::new(None) };
+        }
+        struct SeenGuard(Option<FxHashSet<(Expr, Expr)>>);
+        impl SeenGuard {
+            #[inline]
+            fn insert(&mut self, pair: (Expr, Expr)) -> bool {
+                let set = self.0.get_or_insert_with(|| {
+                    SEEN.with(|cell| cell.borrow_mut().take()).unwrap_or_default()
+                });
+                set.insert(pair)
+            }
+        }
+        impl Drop for SeenGuard {
+            fn drop(&mut self) {
+                if let Some(mut s) = self.0.take()
+                    && s.capacity() <= 1024
+                {
+                    s.clear();
+                    SEEN.with(|cell| {
+                        let mut slot = cell.borrow_mut();
+                        if slot.is_none() {
+                            *slot = Some(s);
+                        }
+                    });
+                }
+            }
+        }
         let mut todo = SmallVec::<[(Expr, Expr); 8]>::new();
-        let mut seen = FxHashSet::default();
+        let mut seen = SeenGuard(None);
+        let mut steps: usize = 0;
         todo.push((a, b));
         while let Some((a, b)) = todo.pop() {
             if a == b {
                 continue;
             }
             crate::units::unit(crate::units::Path::Eqv);
-            if !seen.insert((a, b)) {
-                continue;
-            }
             match (self.get(a), self.get(b)) {
-                (E::App(f, x), E::App(g, y)) => todo.extend([(x, y), (f, g)]),
+                (E::App(f, x), E::App(g, y)) => {
+                    steps += 1;
+                    if steps >= 16 && !seen.insert((a, b)) {
+                        continue;
+                    }
+                    if x != y { todo.push((x, y)); }
+                    if f != g { todo.push((f, g)); }
+                }
                 (E::Lam(n, bi, t, x), E::Lam(m, bj, u, y))
                 | (E::Pi(n, bi, t, x), E::Pi(m, bj, u, y)) if !binders || n == m && bi == bj => {
-                    todo.extend([(x, y), (t, u)]);
+                    steps += 1;
+                    if steps >= 16 && !seen.insert((a, b)) {
+                        continue;
+                    }
+                    if x != y { todo.push((x, y)); }
+                    if t != u { todo.push((t, u)); }
                 }
                 (E::Let(n, t, v, x, nd), E::Let(m, u, w, y, ne)) if nd == ne && (!binders || n == m) => {
-                    todo.extend([(x, y), (v, w), (t, u)]);
+                    steps += 1;
+                    if steps >= 16 && !seen.insert((a, b)) {
+                        continue;
+                    }
+                    if x != y { todo.push((x, y)); }
+                    if v != w { todo.push((v, w)); }
+                    if t != u { todo.push((t, u)); }
                 }
-                (E::MData(k, x), E::MData(l, y)) if self.mdata_eqv(k, l) => todo.push((x, y)),
-                (E::Proj(n, i, x), E::Proj(m, j, y)) if n == m && self.ex.proj_index_eq(i, j) => todo.push((x, y)),
+                (E::MData(k, x), E::MData(l, y)) if self.mdata_eqv(k, l) => {
+                    steps += 1;
+                    if steps >= 16 && !seen.insert((a, b)) {
+                        continue;
+                    }
+                    if x != y { todo.push((x, y)); }
+                }
+                (E::Proj(n, i, x), E::Proj(m, j, y)) if n == m && self.ex.proj_index_eq(i, j) => {
+                    steps += 1;
+                    if steps >= 16 && !seen.insert((a, b)) {
+                        continue;
+                    }
+                    if x != y { todo.push((x, y)); }
+                }
                 (x, y) if self.same_leaf(x, y) => {}
                 _ => return false,
             }
@@ -358,7 +514,7 @@ impl Store {
     }
 
     pub fn is_app(&self, e: Expr) -> bool {
-        matches!(self.get(e), E::App(..))
+        self.ex.app_children(e).is_some()
     }
     /// The head of `e` and its number of arguments: a node read for terms made after the environment.
     pub fn app_head(&self, e: Expr) -> (Expr, u32) {
@@ -403,10 +559,7 @@ impl Store {
         (head, out)
     }
     pub fn const_name(&self, e: Expr) -> Option<Name> {
-        match self.get(e) {
-            E::Const(n, _) => Some(n),
-            _ => None,
-        }
+        self.ex.const_name(e)
     }
     /// The constant at the head of an application.
     pub fn head_const(&self, e: Expr) -> Option<Name> {
@@ -416,7 +569,8 @@ impl Store {
         self.const_name(e) == Some(n)
     }
     pub fn is_app_of(&self, e: Expr, n: Name, nargs: usize) -> bool {
-        self.head_const(e) == Some(n) && self.app_nargs(e) == nargs
+        let (head, count) = self.app_head(e);
+        count as usize == nargs && self.is_const_of(head, n)
     }
     pub fn app_arg(&self, e: Expr, i: usize) -> Expr {
         self.app_arg_rev(e, self.app_nargs(e) - 1 - i)
@@ -424,10 +578,10 @@ impl Store {
     /// Argument counted from the outermost application, with zero selecting its argument.
     pub fn app_arg_rev(&self, mut e: Expr, i: usize) -> Expr {
         for _ in 0..i {
-            let E::App(f, _) = self.get(e) else { unreachable!("argument outside application") };
+            let Some((f, _)) = self.ex.app_children(e) else { unreachable!("argument outside application") };
             e = f;
         }
-        let E::App(_, a) = self.get(e) else { unreachable!("argument outside application") };
+        let Some((_, a)) = self.ex.app_children(e) else { unreachable!("argument outside application") };
         a
     }
 
@@ -467,7 +621,7 @@ impl Store {
                 else { self.bvar(node.a - subst.len() as u32) };
         }
         let mut cache = self.pool.take();
-        let result = self.inst_children(e, node, 0, subst, &mut cache);
+        let result = self.map_loose_children(e, node, 0, |st, x, off| st.inst_go(x, off, subst, &mut cache));
         self.pool.give(cache);
         result
     }
@@ -496,140 +650,75 @@ impl Store {
         if let Some(r) = cache.get(e, off) {
             return r;
         }
-        let r = self.inst_children(e, node, off, subst, cache);
+        let r = self.map_loose_children(e, node, off, |st, x, depth| st.inst_go(x, depth, subst, cache));
         cache.put(e, off, r);
         r
     }
 
+    /// Substitution and shifting visit exactly the same fields under the
+    /// same binders. Work directly on the node so a reader resolves each
+    /// term once and preserves the binder, metadata and projection bits.
     #[inline(always)]
-    fn inst_children(&mut self, e: Expr, mut node: Node, off: u32, subst: &[Expr], cache: &mut TCache) -> Expr {
+    fn map_loose_children(
+        &mut self, e: Expr, mut node: Node, off: u32,
+        mut visit: impl FnMut(&mut Self, Expr, u32) -> Expr,
+    ) -> Expr {
         match node.tag & 0xff {
             T_APP => {
-                let f = self.inst_go(Expr(node.a), off, subst, cache);
-                let a = self.inst_go(Expr(node.b), off, subst, cache);
-                return self.ex.intern(&self.lv, Node { tag: T_APP, a: f.0, b: a.0, c: 0, d: 0 });
+                let f = visit(self, Expr(node.a), off);
+                let a = visit(self, Expr(node.b), off);
+                return self.app(f, a);
             }
             T_LAM | T_PI => {
-                node.b = self.inst_go(Expr(node.b), off, subst, cache).0;
-                node.c = self.inst_go(Expr(node.c), off + 1, subst, cache).0;
+                node.b = visit(self, Expr(node.b), off).0;
+                node.c = visit(self, Expr(node.c), off + 1).0;
             }
             T_LET => {
-                node.b = self.inst_go(Expr(node.b), off, subst, cache).0;
-                node.c = self.inst_go(Expr(node.c), off, subst, cache).0;
-                node.d = self.inst_go(Expr(node.d), off + 1, subst, cache).0;
+                node.b = visit(self, Expr(node.b), off).0;
+                node.c = visit(self, Expr(node.c), off).0;
+                node.d = visit(self, Expr(node.d), off + 1).0;
             }
-            T_PROJ => node.c = self.inst_go(Expr(node.c), off, subst, cache).0,
-            T_MDATA => node.b = self.inst_go(Expr(node.b), off, subst, cache).0,
+            T_PROJ => node.c = visit(self, Expr(node.c), off).0,
+            T_MDATA => node.b = visit(self, Expr(node.b), off).0,
             _ => return e,
         }
         self.ex.intern(&self.lv, node)
     }
+
     /// Add `k` to loose bound variables at index `>= s`.
     pub fn lift_loose(&mut self, e: Expr, s: u32, k: u32) -> Expr {
-        if k == 0 || self.ex.lbr(e) <= s {
-            return e;
-        }
-        let mut cache = self.pool.take();
-        let r = self.lift_go(e, s, k, &mut cache);
-        self.pool.give(cache);
-        r
+        self.shift_loose(e, s, k, |i, k| i + k)
     }
-    fn lift_go(&mut self, e: Expr, s: u32, k: u32, cache: &mut TCache) -> Expr {
-        if self.ex.lbr(e) <= s {
-            return e;
-        }
-        if let Some(r) = cache.get(e, s) {
-            return r;
-        }
-        let r = match self.get(e) {
-            E::BVar(i) => self.bvar(i + k),
-            E::App(f, a) => {
-                let f2 = self.lift_go(f, s, k, cache);
-                let a2 = self.lift_go(a, s, k, cache);
-                self.app(f2, a2)
-            }
-            E::Lam(x, bi, t, b) => {
-                let t2 = self.lift_go(t, s, k, cache);
-                let b2 = self.lift_go(b, s + 1, k, cache);
-                self.lam(x, bi, t2, b2)
-            }
-            E::Pi(x, bi, t, b) => {
-                let t2 = self.lift_go(t, s, k, cache);
-                let b2 = self.lift_go(b, s + 1, k, cache);
-                self.pi(x, bi, t2, b2)
-            }
-            E::Let(x, t, v, b, nd) => {
-                let t2 = self.lift_go(t, s, k, cache);
-                let v2 = self.lift_go(v, s, k, cache);
-                let b2 = self.lift_go(b, s + 1, k, cache);
-                self.mk(E::Let(x, t2, v2, b2, nd))
-            }
-            E::Proj(n, i, x) => {
-                let x2 = self.lift_go(x, s, k, cache);
-                self.mk(E::Proj(n, i, x2))
-            }
-            E::MData(kv, x) => {
-                let x2 = self.lift_go(x, s, k, cache);
-                self.mk(E::MData(kv, x2))
-            }
-            _ => e,
-        };
-        cache.put(e, s, r);
-        r
-    }
+
     /// Subtract `k` from loose bound variables at index `>= s` (which must be `>= s + k`).
     pub fn lower_loose(&mut self, e: Expr, s: u32, k: u32) -> Expr {
-        if k == 0 || self.ex.lbr(e) <= s {
-            return e;
-        }
+        self.shift_loose(e, s, k, |i, k| i - k)
+    }
+
+    #[inline]
+    fn shift_loose(&mut self, e: Expr, s: u32, k: u32, shift: impl Fn(u32, u32) -> u32 + Copy) -> Expr {
+        if k == 0 || self.ex.lbr(e) <= s { return e; }
         let mut cache = self.pool.take();
-        let r = self.lower_go(e, s, k, &mut cache);
+        let r = self.shift_open(e, s, &mut cache, move |i| shift(i, k));
         self.pool.give(cache);
         r
     }
-    fn lower_go(&mut self, e: Expr, s: u32, k: u32, cache: &mut TCache) -> Expr {
-        if self.ex.lbr(e) <= s {
-            return e;
-        }
-        if let Some(r) = cache.get(e, s) {
-            return r;
-        }
-        let r = match self.get(e) {
-            E::BVar(i) => self.bvar(i - k),
-            E::App(f, a) => {
-                let f2 = self.lower_go(f, s, k, cache);
-                let a2 = self.lower_go(a, s, k, cache);
-                self.app(f2, a2)
-            }
-            E::Lam(x, bi, t, b) => {
-                let t2 = self.lower_go(t, s, k, cache);
-                let b2 = self.lower_go(b, s + 1, k, cache);
-                self.lam(x, bi, t2, b2)
-            }
-            E::Pi(x, bi, t, b) => {
-                let t2 = self.lower_go(t, s, k, cache);
-                let b2 = self.lower_go(b, s + 1, k, cache);
-                self.pi(x, bi, t2, b2)
-            }
-            E::Let(x, t, v, b, nd) => {
-                let t2 = self.lower_go(t, s, k, cache);
-                let v2 = self.lower_go(v, s, k, cache);
-                let b2 = self.lower_go(b, s + 1, k, cache);
-                self.mk(E::Let(x, t2, v2, b2, nd))
-            }
-            E::Proj(n, i, x) => {
-                let x2 = self.lower_go(x, s, k, cache);
-                self.mk(E::Proj(n, i, x2))
-            }
-            E::MData(kv, x) => {
-                let x2 = self.lower_go(x, s, k, cache);
-                self.mk(E::MData(kv, x2))
-            }
-            _ => e,
+
+    #[inline(never)]
+    fn shift_open(&mut self, e: Expr, off: u32, cache: &mut TCache, shift: impl Fn(u32) -> u32 + Copy) -> Expr {
+        if let Some(r) = cache.get(e, off) { return r; }
+        let node = self.ex.node(e);
+        let r = if node.tag == T_BVAR {
+            self.bvar(shift(node.a))
+        } else {
+            self.map_loose_children(e, node, off, |st, x, depth| {
+                if st.ex.lbr(x) <= depth { x } else { st.shift_open(x, depth, cache, shift) }
+            })
         };
-        cache.put(e, s, r);
+        cache.put(e, off, r);
         r
     }
+
     /// Whether `e` has a loose bound variable with index below `d`. The variables `e`'s own binders bind are not loose.
     pub fn has_loose_bvar_below(&self, e: Expr, d: u32) -> bool {
         self.has_loose_bvar_in(e, 0, d)
@@ -1230,6 +1319,10 @@ impl Store {
     pub fn has_fvar(&self, e: Expr) -> bool {
         self.ex.flags(e) & F_FVAR != 0
     }
+    /// Whether `e` has free variables, metavariables or universe metavariables.
+    pub fn is_open(&self, e: Expr) -> bool {
+        self.has_fvar(e) || self.ex.has_any_mvar(e)
+    }
     /// Whether some constant satisfying `p` occurs.
     pub fn find_const(&self, e: Expr, p: &mut dyn FnMut(Name) -> bool) -> Option<Name> {
         let mut seen = rustc_hash::FxHashSet::default();
@@ -1299,6 +1392,33 @@ mod tests {
         let renamed = st.lam(Name::ANON, BI::Implicit, ty, body);
         assert!(st.expr_eqv(renamed, persisted));
         assert!(!st.expr_equal(renamed, persisted, true));
+    }
+
+    /// Deep shared DAGs compare in linear time via the deduplication cache, and repeated calls reuse the scratch set
+    /// without leaking entries from prior comparisons.
+    #[test]
+    fn expr_equal_handles_deep_dags_and_reuses_scratch() {
+        let mut st = store();
+        let p = st.prop();
+        let n1 = st.names.of("a");
+        let n2 = st.names.of("b");
+        let b0 = st.bvar(0);
+        let b1 = st.bvar(1);
+        let mut dag1 = st.lam(n1, BI::Default, p, b0);
+        let mut dag2 = st.lam(n2, BI::Default, p, b0);
+        for _ in 0..40 {
+            dag1 = st.app(dag1, dag1);
+            dag2 = st.app(dag2, dag2);
+        }
+        assert!(st.expr_eqv(dag1, dag2));
+        assert!(!st.expr_equal(dag1, dag2, true));
+        // Second call reuses the cleared scratch set and still detects a leaf difference at the bottom.
+        let mut dag3 = st.lam(n1, BI::Default, p, b1);
+        for _ in 0..40 {
+            dag3 = st.app(dag3, dag3);
+        }
+        assert!(!st.expr_eqv(dag1, dag3));
+        assert!(st.expr_eqv(dag1, dag2));
     }
 
     /// Metadata compares as stock's `expr_eq_fn` compares it: the entries pairwise in order, values included.
@@ -1473,6 +1593,28 @@ mod tests {
             let expected = st.app(binder, outside);
             assert_eq!(st.instantiate1(body, v), expected);
         }
+    }
+
+    #[test]
+    fn shifting_preserves_binders_and_revisits_shared_terms_at_each_depth() {
+        let mut st = store();
+        let (zero, one, two, three) = (st.bvar(0), st.bvar(1), st.bvar(2), st.bvar(3));
+        let name = crate::name::Name::ANON;
+        let pair = st.app(one, zero);
+        let proj = st.proj(name, 5, pair);
+        let let_ = st.mk(E::Let(name, pair, proj, pair, true));
+        let pi = st.pi(name, BI::Implicit, pair, let_);
+        let term = st.lam(name, BI::Default, pair, pi);
+        let outside = st.app(three, two);
+        let inside = st.app(three, zero);
+        let inside_proj = st.proj(name, 5, inside);
+        let inside_pi = st.pi(name, BI::Implicit, inside, let_);
+        let expected = st.lam(name, BI::Default, outside, inside_pi);
+        assert_eq!(st.lift_loose(term, 0, 2), expected);
+        assert_eq!(st.lower_loose(expected, 0, 2), term);
+        assert_eq!(st.lift_loose(proj, 1, 2), inside_proj);
+        assert_eq!(st.lower_loose(inside_proj, 1, 2), proj);
+        assert_eq!(st.lift_loose(term, 2, 1), term);
     }
 
     #[test]
@@ -1663,6 +1805,51 @@ mod tests {
         let free = st.fvar(7);
         let expected = st.lam(y, BI::Default, free, zero);
         assert_eq!(st.beta(dependent, &[free]), expected);
+    }
+
+    #[test]
+    fn expr_lean_hash_and_set_order_match_lean() {
+        use crate::expr::Expr;
+        use crate::lean_map::LeanMap;
+        let mut st = store();
+        let solver = st.names.of("Lean.Elab.Tactic.BVDecide.SolverMode");
+        let epr = st.names.of("Lean.Elab.Tactic.BVDecide.EprSymBreak");
+        let solver_e = st.cnst(solver, &[]);
+        let epr_e = st.cnst(epr, &[]);
+
+        // Inserting SolverMode then EprSymBreak into an ExprSet iterates EprSymBreak first, as Lean does (#771).
+        let mut set: LeanMap<Expr, ()> = LeanMap::default();
+        set.insert_if_new_by(solver_e, (), |&e| st.closed_expr_lean_hash(e), |&a, &b| st.expr_eqv(a, b));
+        set.insert_if_new_by(epr_e, (), |&e| st.closed_expr_lean_hash(e), |&a, &b| st.expr_eqv(a, b));
+        // Re-inserting an already present expression leaves the set unchanged.
+        set.insert_if_new_by(solver_e, (), |&e| st.closed_expr_lean_hash(e), |&a, &b| st.expr_eqv(a, b));
+        let order: Vec<Expr> = set.iter().map(|(&e, _)| e).collect();
+        assert_eq!(order, vec![epr_e, solver_e]);
+
+        // Alpha-equivalent binders (different names and binder infos) share the same Lean hash and deduplicate
+        // under Expr.eqv, keeping the first inserted expression (HashSet.insert = insertIfNew).
+        let (x, y, nat) = (st.names.of("x"), st.names.of("y"), st.names.of("Nat"));
+        let nat_e = st.cnst(nat, &[]);
+        let b0 = st.bvar(0);
+        let pi_a = st.pi(x, BI::Default, nat_e, b0);
+        let pi_b = st.pi(y, BI::Implicit, nat_e, b0);
+        assert!(st.expr_eqv(pi_a, pi_b));
+        assert_eq!(st.closed_expr_lean_hash(pi_a), st.closed_expr_lean_hash(pi_b));
+        let mut eqv_set: LeanMap<Expr, ()> = LeanMap::default();
+        eqv_set.insert_if_new_by(pi_a, (), |&e| st.closed_expr_lean_hash(e), |&a, &b| st.expr_eqv(a, b));
+        eqv_set.insert_if_new_by(pi_b, (), |&e| st.closed_expr_lean_hash(e), |&a, &b| st.expr_eqv(a, b));
+        let eqv_entries: Vec<Expr> = eqv_set.iter().map(|(&e, _)| e).collect();
+        assert_eq!(eqv_entries, vec![pi_a]);
+
+        // Growing past 12 entries triggers bucket expansion (16 -> 32) without dropping or duplicating entries.
+        let mut big: LeanMap<Expr, ()> = LeanMap::default();
+        for i in 0..20 {
+            let n = st.names.of(&format!("ConfigFieldType{i}"));
+            let e = st.cnst(n, &[]);
+            big.insert_if_new_by(e, (), |&x| st.closed_expr_lean_hash(x), |&a, &b| st.expr_eqv(a, b));
+            big.insert_if_new_by(e, (), |&x| st.closed_expr_lean_hash(x), |&a, &b| st.expr_eqv(a, b));
+        }
+        assert_eq!(big.iter().count(), 20);
     }
 
     #[test]

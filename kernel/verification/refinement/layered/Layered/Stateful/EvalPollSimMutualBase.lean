@@ -1,5 +1,9 @@
+import Layered.Nbe.Physical.WideKeyReplay
+import Layered.Nbe.Physical.ChainReplay
 import Layered.Stateful.EvalPollSimWF
 import LeapRefinement.Host.Twin.Bodies.L014_0
+import LeapRefinement.Host.Twin.Bodies.L015_0
+import LeapRefinement.Host.Twin.Bodies.L015_1
 import Lean
 
 /-!
@@ -10,7 +14,7 @@ Provides:
    `StaticTransferWF t₀ env₀`, `TEUCFrame.holds` on inputs, `AllReplies (LegalReply pureClosures own) q`,
    and `∀ used, q = used ++ rest → AllFalsePolls used`.
 2. `MBody` lockstep simulation combinators and the `solveMBodySim` / `derive_l014_step` metaprogram.
-3. Concrete `L014Spec` for `Body.mutual_spec` over all 150 members of `L014_0` (handling members
+3. Concrete `L014Spec` for `Body.mutual_spec` over all 151 members of `L014_0` (handling members
    `conv_lambdas` and `conv_pis` closure writebacks via their `back2`-preserving existential postcondition).
 -/
 
@@ -21,6 +25,27 @@ open Leap.Host Leap.Host.Occurrence Leap.Host.PureRun Leap.Host.Transfer
 open Leap.Statement Leap.EndStatement Leap.Refinement.Terms
 open Layered.Stateful.EvalPollSim Layered.Stateful.EvalPollSim.Ext
 open Layered.Stateful.EvalPollSim.Pure Layered.Stateful.EvalPollSim.WF
+
+namespace Layered.Stateful.EvalPollSim.Ext
+open Layered.Nbe.Physical Layered.Stateful.EvalPollSim.WF
+
+theorem congruent_chain_src {en : nbe.Engine} {x y : nbe.V} {own : Option InputId}
+    {q rest : Cursor pureSignature} {r : Bool × nbe.Engine}
+    (hwf : EvalTransferWF en) (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.nbe.Engine.congruent_chain en x y).eval
+      (Twin.Body.Kernel.nbe.Engine.congruent_chain en x y).entry q = Result.ok (r, rest)) :
+    nbe.Engine.congruent_chain en x y = Result.ok r :=
+by
+  refine ChainReplay.congruent_chain_src ?_ (by intros; exact absent_arguments_src (by assumption) (by assumption) (by assumption)) ?_ hwf hq h
+  · intro e x y own q rest b e' wf legal run
+    have src := same_head_src wf legal run
+    have ff := WF.nbe.Engine.same_head.teuc_wf _ _ _ e x y _ (teuc_of_evalTransferWF e wf) src
+    exact ⟨src, evalTransferWF_of_teuc (WF.EvalTransferWF.toStatic wf) ff.2⟩
+  · intro e x y b e' wf src
+    have ff := WF.nbe.Engine.absent_pair.teuc_wf _ _ _ e x y _ (teuc_of_evalTransferWF e wf) src
+    exact evalTransferWF_of_teuc (WF.EvalTransferWF.toStatic wf) ff.2
+
+end Layered.Stateful.EvalPollSim.Ext
 
 namespace Layered.Stateful.EvalPollSim.Mutual
 
@@ -248,6 +273,35 @@ theorem nbe.Engine.eval_const_head.ext_sim
   have hsrc := eval_const_head_src (evalTransferWF_of_teuc hst he) hleg run
   exact ⟨Pure.nbe.Engine.eval_const_head.tok_ok tok₀ en env1 head hp_node r hsrc,
     WF.nbe.Engine.eval_const_head.teuc_wf t₀ env₀ ctx₀ en env1 head hp_node r he hsrc⟩
+
+open Layered.Nbe.Physical.WideReplay in
+private theorem wideToken : Token where
+  scan tok en op s bits r out s' h := Pure.nbe.Engine.scan_step.tok_ok tok en op s bits (r, out, s') h
+  leading tok en i e node k world ctx next n h :=
+    Pure.nbe.Engine.wide_key_loop.tok_ok tok en i e node k world ctx (next, n) h
+  collect tok en env mask slice result h :=
+    Pure.nbe.Engine.collect_values_slice.tok_ok tok en env mask slice result h
+  suffix tok en env choice next h := Pure.nbe.Engine.wide_suffix.tok_ok tok en env (choice, next) h
+  start tok en answer next h := Pure.nbe.Engine.frame_start.tok_ok tok en (answer, next) h
+  frame tok en parent len subst mask offset val id next h :=
+    Pure.nbe.Engine.sparse_frame.tok_ok tok en parent len subst mask offset val (id, next) h
+
+theorem nbe.Engine.wide_key.ext_sim
+    (hst : StaticTransferWF t₀ env₀) (tok₀ : limits.CancelToken)
+    {en : nbe.Engine} {env1 : nbe.EnvId} {e : U32}
+    {r : core.result.Result nbe.EnvId nbe.Fail × nbe.Engine}
+    (he : TEUCFrame.holds t₀ env₀ ctx₀ en)
+    (hleg : AllReplies (LegalReply pureClosures own) q)
+    (clean : ∀ used, q = used ++ rest → AllFalsePolls used)
+    (run : (Twin.Body.Kernel.nbe.Engine.wide_key en env1 e).eval
+      (Twin.Body.Kernel.nbe.Engine.wide_key en env1 e).entry q = Result.ok (r, rest)) :
+    nbe.Engine.wide_key (HasWithToken.setTok tok₀ en) env1 e = Result.ok (HasWithToken.setTok tok₀ r) ∧
+      TEUCFrame.holds t₀ env₀ ctx₀ r := by
+  obtain ⟨res, out⟩ := r
+  have wf : TermStoreWF en.t.scope := he.1 ▸ hst.storeWF
+  have src := Layered.Nbe.Physical.WideReplay.wide_key wideToken tok₀ wf hleg clean run
+  exact ⟨src, WF.nbe.Engine.wide_key.teuc_wf t₀ env₀ ctx₀ (withToken tok₀ en) env1 e
+    (res, withToken tok₀ out) he src⟩
 
 theorem nbe.Engine.fast_key_env_inline.ext_sim
     (hst : StaticTransferWF t₀ env₀) (tok₀ : limits.CancelToken)
@@ -496,6 +550,20 @@ theorem nbe.Engine.same_head.ext_sim
   exact ⟨Pure.nbe.Engine.same_head.tok_ok tok₀ en x y r hsrc,
     WF.nbe.Engine.same_head.teuc_wf t₀ env₀ ctx₀ en x y r he hsrc⟩
 
+theorem nbe.Engine.congruent_chain.ext_sim
+    (hst : StaticTransferWF t₀ env₀) (tok₀ : limits.CancelToken)
+    {en : nbe.Engine} {x y : nbe.V} {r : Bool × nbe.Engine}
+    (he : TEUCFrame.holds t₀ env₀ ctx₀ en)
+    (hleg : AllReplies (LegalReply pureClosures own) q)
+    (_ : ∀ used, q = used ++ rest → AllFalsePolls used)
+    (run : (Twin.Body.Kernel.nbe.Engine.congruent_chain en x y).eval
+      (Twin.Body.Kernel.nbe.Engine.congruent_chain en x y).entry q = Result.ok (r, rest)) :
+    nbe.Engine.congruent_chain (HasWithToken.setTok tok₀ en) x y = Result.ok (HasWithToken.setTok tok₀ r) ∧
+      TEUCFrame.holds t₀ env₀ ctx₀ r := by
+  have hsrc := congruent_chain_src (evalTransferWF_of_teuc hst he) hleg run
+  exact ⟨Pure.nbe.Engine.congruent_chain.tok_ok tok₀ en x y r hsrc,
+    WF.nbe.Engine.congruent_chain.teuc_wf t₀ env₀ ctx₀ en x y r he hsrc⟩
+
 theorem nbe.Engine.string_parts.ext_sim
     (hst : StaticTransferWF t₀ env₀) (tok₀ : limits.CancelToken)
     {en : nbe.Engine} {r : core.result.Result (U32 × U32 × U32 × U32 × U32) nbe.Fail × nbe.Engine}
@@ -711,13 +779,13 @@ theorem nbe.View.is_eager_argument.ext_sim
 
 theorem nbe.View.delta_rank.ext_sim
     (hst : StaticTransferWF t₀ env₀) (_ : limits.CancelToken)
-    {vw : nbe.View} {v : nbe.V} {r : U8 × U32}
+    {vw : nbe.View} {ctx : synthetic.Context} {v : nbe.V} {r : U8 × U32}
     (hvw : TEUCFrame.holds t₀ env₀ ctx₀ vw)
     (hleg : AllReplies (LegalReply pureClosures own) q)
     (_ : ∀ used, q = used ++ rest → AllFalsePolls used)
-    (run : (Twin.Body.Kernel.nbe.View.delta_rank vw v).eval
-      (Twin.Body.Kernel.nbe.View.delta_rank vw v).entry q = Result.ok (r, rest)) :
-    nbe.View.delta_rank vw v = Result.ok r ∧ TEUCFrame.holds t₀ env₀ ctx₀ r :=
+    (run : (Twin.Body.Kernel.nbe.View.delta_rank vw ctx v).eval
+      (Twin.Body.Kernel.nbe.View.delta_rank vw ctx v).entry q = Result.ok (r, rest)) :
+    nbe.View.delta_rank vw ctx v = Result.ok r ∧ TEUCFrame.holds t₀ env₀ ctx₀ r :=
   ⟨nbe.View.delta_rank_src (by rw [hvw.2]; exact hst.declsFlat) hleg run, trivial, trivial⟩
 
 theorem nbe.View.quot_family.ext_sim

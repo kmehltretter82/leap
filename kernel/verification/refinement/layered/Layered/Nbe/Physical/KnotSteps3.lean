@@ -58,6 +58,23 @@ theorem step.Engine_infer_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResu
   rw [member_eq% Engine.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index] at run
   exact post_of.Engine_infer_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once (F := fun arg => (Engine.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.member arg).evalWith cc (Engine.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.member arg).entry) hS run
 
+theorem step.Engine_infer_wide_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once {W : World} {o : Option InputId} (x : In Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index) :
+    MBodySpec (memberSpec W pureClosures o) (memberSpec W pureClosures o Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index x) (members Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index x) := by
+  intro cc hcc q w mid run
+  have hpre : ∀ i x q w mid, cc i x q = ok (w, mid) → ∃ u, q = u ++ mid :=
+    fun i x q w mid h => (hcc i x q w mid h).1
+  refine ⟨member_prefix hpre _ _ run, fun hleg => ?_⟩
+  have hS : InferClosureSpec W (fun a1 a2 => atCursor
+      (fun arg => (Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.member arg).evalWith cc (Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.member arg).entry) q
+      (show In Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index from (a1, a2))) :=
+    Layered.Nbe.Physical.PureTrial.infer_wide_c_stepP
+      (fun q hq => of_post.Engine_infer_compound (fun x w mid h => (hcc Engine.infer_compound.index x q w mid h).2 hq))
+      q
+      hleg
+  change Post.Engine_infer_wide_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once W x w
+  rw [member_eq% Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index] at run
+  exact post_of.Engine_infer_wide_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once (F := fun arg => (Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.member arg).evalWith cc (Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.member arg).entry) hS run
+
 theorem step.Engine_projection_type_loop0_loop0 {W : World} {o : Option InputId} (x : In Engine.projection_type_loop0_loop0.index) :
     MBodySpec (memberSpec W pureClosures o) (memberSpec W pureClosures o Engine.projection_type_loop0_loop0.index x) (members Engine.projection_type_loop0_loop0.index x) := by
   intro cc hcc q w mid run

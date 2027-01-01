@@ -1,3 +1,4 @@
+import Layered.Nbe.Physical.WideKey
 import Layered.Stateful.RegionBounds
 import LeapRefinement.Fixpoint
 import Layered.Stateful.Phys
@@ -97,7 +98,7 @@ def LocalsIn (locals : alloc.vec.Vec (U32 × Option U32))
 /-- Extract the optional `error.Storage` attached to an `error_ast.Error error.Diagnostic`. -/
 def errorStorage (err : error_ast.Error error.Diagnostic) : Option error.Storage :=
   match err with
-  | .Invalid d | .Unsupported d => d.storage
+  | .Invalid d | .Unsupported d | .Internal d => d.storage
 
 /-- Every error whose `Diagnostic.storage` was attached carries well-formed, name-bounded terms. -/
 def ErrorPhysOK (err : error_ast.Error error.Diagnostic)
@@ -383,7 +384,7 @@ theorem view_packed_cell {t : term.Terms} {v : nbe.View} {e : U32} {p : scope_ba
     rw [hvt] at h
     unfold scope_backend.Storage.packed_ref at h
     simp only [lift, bind_ok] at h
-    have := arenaCell_of_index h
+    have := hwf.arenaCell_of_packed_uncached h
     rwa [cast_usize_val] at this
   | some q =>
     cases Result.ok_injective h
@@ -747,6 +748,7 @@ def physHandleTable : List (Name × List Nat) :=
    (``nbe.diagnostic.Engine.source_binder, [1]),
    (`Proof.Core.source_sort_level, [3]),
    (`Proof.Core.check_argument, [1, 3]),
+   (`Proof.Core.infer_wide, [2]),
    (`Proof.Core.infer_compound, [3]),
    (`Proof.Core.infer_compound_loop0, [9]),
    (`Proof.Core.infer_compound_loop1, [3, 9]),
@@ -1477,8 +1479,11 @@ derive_phys_frame Kernel.nbe.Engine.fresh
 derive_phys_frame Kernel.error.Diagnostic.new
 derive_phys_frame Kernel.error.Diagnostic.resource
 derive_phys_frame Kernel.limits.exceeded
+derive_phys_frame Kernel.limits.Budget.frames_exhausted
+derive_phys_frame Kernel.limits.Budget.exhaust_frames
 derive_phys_frame Kernel.limits.Budget.beat
 derive_phys_frame Kernel.nbe.Engine.fail_str
+derive_phys_frame Kernel.nbe.Engine.frame_start
 helper_phys_type Kernel.nbe.Engine.heartbeat
 theorem Kernel.nbe.Engine.heartbeat.phys_kept : Kernel.nbe.Engine.heartbeat.PhysFrame := by
   intro t en out run ht held
@@ -1539,6 +1544,11 @@ derive_phys_frame Kernel.nbe.Engine.levels_eq
 derive_phys_frame Kernel.nbe.Engine.same_head
 derive_phys_frame Kernel.nbe.Engine.neutral_apply
 derive_phys_frame Kernel.nbe.Engine.absent_arguments
+derive_phys_frame Kernel.nbe.Engine.absent_pair_loop
+derive_phys_frame Kernel.nbe.Engine.absent_pair
+derive_phys_frame Kernel.nbe.Engine.congruent_chain_loop0_loop0
+derive_phys_frame Kernel.nbe.Engine.congruent_chain_loop0
+derive_phys_frame Kernel.nbe.Engine.congruent_chain
 derive_phys_frame Kernel.nbe.Engine.pi_uses_binder
 derive_phys_frame Kernel.nbe.Engine.eval_const_head
 derive_phys_frame Kernel.nbe.Engine.native_count
@@ -1546,7 +1556,92 @@ derive_phys_frame Kernel.nbe.Engine.oversized_nat
 derive_phys_frame Kernel.error.ErrorDiagnostic.with_presentation
 derive_phys_frame Kernel.error.ErrorDiagnostic.structured
 derive_phys_frame Kernel.nbe.Engine.extend_inner_loop
-derive_phys_frame Kernel.nbe.Engine.exact_vars_loop0
+theorem Layered.Stateful.exactVarsLoopArenas {self : nbe.Engine} {t : term.Terms} {ev : env.Environment}
+    {c : synthetic.Context} {v : alloc.vec.Vec U32}
+    {v1 : alloc.vec.Vec (U32 × Option U32)} {v2 : alloc.vec.Vec (U32 × U32)}
+    {t1 t2 : table.Table nbe.V} {v3 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool}
+    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {n : nbe.Native} {wideInference : Bool} {wideRemaining : U32} {o1 : Option U32}
+    {i1 i2 i3 : U32} {b2 : limits.Budget} {a : nbe.reduction.Admission} {b3 : Bool} {i4 : U32}
+    {v4 : alloc.vec.Vec nbe.reduction.Evaluation}
+    {threshold : Usize}
+    {region : Option nbe.region.RegionFrame}
+    {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
+    {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
+    {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global} {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)}
+    {o2 : Option U32} {b4 : Bool}
+    {o3 : Option nbe.Failure} {e : U32} {speculative : Bool} :
+    ∀ todo store remaining out, nbe.Engine.exact_vars_loop0 self todo t ev c store v v1 v2 t1 t2 v3 i b k cf o b1
+      n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 e speculative remaining = .ok out →
+      (out.elim id id).vals = store.vals ∧ (out.elim id id).u = store.u ∧
+      (out.elim id id).locals = store.locals := by
+  partial_induct nbe.Engine.exact_vars_loop0
+  intro loop ih todo store remaining out h
+  obtain ⟨⟨entry, _⟩, _, h⟩ := bind_eq_ok h
+  cases entry with
+  | none =>
+    cases Result.ok_injective h
+    exact ⟨rfl, rfl, rfl⟩
+  | some p =>
+    obtain ⟨_, _⟩ := p
+    obtain ⟨hit, _, h⟩ := bind_eq_ok h
+    obtain ⟨route, hr, h⟩ := bind_eq_ok h
+    cases route with
+    | inl pair =>
+      obtain ⟨_, _⟩ := pair
+      exact ih _ _ _ _ h
+    | inr result =>
+      cases hit
+      case true => cases Result.ok_injective hr
+      obtain ⟨budget, _, hr⟩ := bind_eq_ok hr
+      obtain ⟨step, hs, hr⟩ := bind_eq_ok hr
+      cases step with
+      | inl _ =>
+        cases Result.ok_injective hr
+        cases Result.ok_injective h
+        exact ⟨rfl, rfl, rfl⟩
+      | inr next =>
+        cases next with
+        | inr _ => cases Result.ok_injective hr
+        | inl update =>
+          cases Result.ok_injective hr
+          cases budget with
+          | inr _ => cases Result.ok_injective hs
+          | inl work =>
+            obtain ⟨_, _⟩ := work
+            iterate 2 obtain ⟨_, _, hs⟩ := bind_eq_ok hs
+            obtain ⟨support, _, hs⟩ := bind_eq_ok hs
+            cases support with
+            | inr _ => cases Result.ok_injective hs
+            | inl vars =>
+              obtain ⟨width, _, hs⟩ := bind_eq_ok hs
+              cases width with
+              | inr _ => cases Result.ok_injective hs
+              | inl _ =>
+                iterate 3 obtain ⟨_, _, hs⟩ := bind_eq_ok hs
+                obtain ⟨⟨_, _⟩, _, hs⟩ := bind_eq_ok hs
+                cases Result.ok_injective hs
+                dsimp only at h
+                have preserved := ih _ _ _ _ h
+                exact preserved
+
+private theorem physOfLoopArenas {t : term.Terms} {s : nbe.Store} {out : Sum nbe.Store nbe.Store}
+    (arenas : (out.elim id id).vals = s.vals ∧ (out.elim id id).u = s.u ∧
+      (out.elim id id).locals = s.locals)
+    (phys : KeepsPhys.keeps t s) : KeepsPhys.keeps t out := by
+  have kept : StoreTermsIn (out.elim id id) t.scope := by
+    unfold StoreTermsIn
+    rw [arenas.1, arenas.2.2]
+    exact phys
+  cases out <;> exact kept
+
+helper_phys_type Kernel.nbe.Engine.exact_vars_loop0
+theorem Kernel.nbe.Engine.exact_vars_loop0.phys_kept :
+    Kernel.nbe.Engine.exact_vars_loop0.PhysFrame := by
+  unfold Kernel.nbe.Engine.exact_vars_loop0.PhysFrame
+  intros
+  name_phys_call call
+  exact physOfLoopArenas (exactVarsLoopArenas _ _ _ _ call) (by assumption)
+
 derive_phys_frame Kernel.nbe.Engine.closed_loop_loop
 derive_phys_frame Kernel.nbe.LookupErr.into_failure
 helper_phys_type Kernel.nbe.diagnostic.Engine.diagnostic'
@@ -1793,10 +1888,10 @@ derive_phys_frame Kernel.nbe.Engine.nat_from_whnf_loop1
 derive_phys_frame Kernel.nbe.Engine.finish_increment_pending_loop
 derive_phys_frame Kernel.nbe.region.Engine.exit_conv_region_loop
 derive_phys_frame Kernel.nbe.region.Engine.stamp_region_whnf_on_exit
-derive_phys_frame Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0
-helper_phys_type Kernel.nbe.region.Engine.reinstall_plan_loop1
-theorem Kernel.nbe.region.Engine.reinstall_plan_loop1.phys_kept :
-    Kernel.nbe.region.Engine.reinstall_plan_loop1.PhysFrame := by
+derive_phys_frame Kernel.nbe.region.Engine.reinstall_plan_loop0_loop1
+helper_phys_type Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0
+theorem Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0.phys_kept :
+    Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0.PhysFrame := by
   intro t vs iter e out call ht kept
   exact RegionBounds.stamps (P := fun en => KeepsPhys.keeps t (en : nbe.Engine))
     (fun e v w out h => nbe.region.Engine.set_whnf.phys_kept t e v w out h ht)
@@ -1858,6 +1953,153 @@ derive_phys_frame Kernel.nbe.Engine.prune
 derive_phys_frame Kernel.nbe.Engine.masked_key
 derive_phys_frame Kernel.nbe.Engine.sparse_key_loop1
 derive_phys_frame Kernel.nbe.Engine.sparse_key
+private theorem source_check_cancel (b : limits.Budget) :
+    limits.Budget.check_cancel b = .ok (.Ok (), b) := by
+  simp only [limits.Budget.check_cancel, limits.CancelToken.poll,
+    core.sync.atomic.AtomicBoolAlign1U8.load.eq_source,
+    core.sync.atomic.AtomicBoolAlign1U8.load.source, bind_ok, Aeneas.Std.uncurry_apply_pair,
+    Bool.false_eq_true, ↓reduceIte]
+
+helper_phys_type Kernel.nbe.wide.WideReads.step
+theorem Kernel.nbe.wide.WideReads.step.phys_kept : Kernel.nbe.wide.WideReads.step.PhysFrame := by
+  unfold Kernel.nbe.wide.WideReads.step.PhysFrame
+  intro t
+  intros
+  name_phys_call call
+  unfold Kernel.nbe.wide.WideReads.step at call
+  simp only [source_check_cancel, bind_ok, Aeneas.Std.uncurry_apply_pair] at call
+  walk_phys_external call
+
+helper_phys_type Kernel.nbe.wide.Words.insert_loop0_loop0
+theorem Kernel.nbe.wide.Words.insert_loop0_loop0.phys_kept : Kernel.nbe.wide.Words.insert_loop0_loop0.PhysFrame := by
+  unfold Kernel.nbe.wide.Words.insert_loop0_loop0.PhysFrame
+  intro t
+  intro_fixed_phys Kernel.nbe.wide.Words.insert_loop0_loop0
+  partial_induct Kernel.nbe.wide.Words.insert_loop0_loop0
+  intro loop ih
+  intros
+  name_phys_call call
+  simp only [source_check_cancel, bind_ok, Aeneas.Std.uncurry_apply_pair] at call
+  walk_phys_loop call loop ih
+
+helper_phys_type Kernel.nbe.wide.Words.insert_loop0
+theorem Kernel.nbe.wide.Words.insert_loop0.phys_kept : Kernel.nbe.wide.Words.insert_loop0.PhysFrame := by
+  unfold Kernel.nbe.wide.Words.insert_loop0.PhysFrame
+  intro t
+  intro_fixed_phys Kernel.nbe.wide.Words.insert_loop0
+  partial_induct Kernel.nbe.wide.Words.insert_loop0
+  intro loop ih
+  intros
+  name_phys_call call
+  simp only [source_check_cancel, bind_ok, Aeneas.Std.uncurry_apply_pair] at call
+  walk_phys_loop call loop ih
+
+derive_phys_frame Kernel.nbe.wide.Words.insert
+derive_phys_frame Kernel.nbe.wide.WideReads.insert
+derive_phys_frame Kernel.nbe.wide.WideReads.remember_frame
+derive_phys_frame Kernel.nbe.Engine.project_wide
+private theorem wide_failure (en : nbe.Engine) (err : error_ast.Error error.Diagnostic) :
+    nbe.Engine.fail (core.convert.IntoFrom nbe.Failure.Insts.CoreConvertFromErrorDiagnostic) en err =
+      .ok ((), { en with failure := some (.Error err) }) := by
+  unfold nbe.Engine.fail
+  change Aeneas.Std.bind (.ok (.Error err : nbe.Failure)) _ = _
+  rw [bind_ok]
+
+helper_phys_type Kernel.nbe.Engine.wide_step
+theorem Kernel.nbe.Engine.wide_step.phys_kept : Kernel.nbe.Engine.wide_step.PhysFrame := by
+  unfold Kernel.nbe.Engine.wide_step.PhysFrame
+  intro t
+  intros
+  name_phys_call call
+  unfold Kernel.nbe.Engine.wide_step at call
+  simp only [wide_failure, bind_ok, Aeneas.Std.uncurry_apply_pair] at call
+  walk_phys_external call
+
+helper_phys_type Kernel.nbe.Engine.scan_step
+theorem Kernel.nbe.Engine.scan_step.phys_kept : Kernel.nbe.Engine.scan_step.PhysFrame := by
+  unfold Kernel.nbe.Engine.scan_step.PhysFrame
+  intro t
+  intros
+  name_phys_call call
+  unfold Kernel.nbe.Engine.scan_step at call
+  simp only [wide_failure, bind_ok, Aeneas.Std.uncurry_apply_pair] at call
+  walk_phys_external call
+
+derive_phys_frame Kernel.nbe.Engine.scan_word_loop
+derive_phys_frame Kernel.nbe.Engine.scan_word
+derive_phys_frame Kernel.nbe.Engine.read_word
+derive_phys_frame Kernel.nbe.Engine.wide_suffix_loop0_loop0
+derive_phys_frame Kernel.nbe.Engine.wide_suffix_loop0
+derive_phys_frame Kernel.nbe.Engine.wide_suffix
+derive_phys_frame Kernel.nbe.Engine.wide_key_loop
+open Layered.Nbe.Physical.WideKey in
+private theorem wide_lookup_phys {t : term.Terms} {en : nbe.Engine} {out}
+    {env parent : nbe.EnvId} {len subst : U32} {mask : U64} {n : Usize}
+    {values : Slice nbe.V} {hash : U32} {found : Option nbe.EnvId}
+    (ht : TermsPhysOK t) (held : KeepsPhys.keeps t en)
+    (call : lookupBody en env parent len subst mask n values hash found = .ok out) :
+    KeepsPhys.keeps t out := by
+  unfold lookupBody at call
+  cases found
+  · simp only [prepareBody, registerSource, wide_failure, bind_ok, Aeneas.Std.uncurry_apply_pair] at call
+    walk_phys_external call
+  · unfold candidateBody at call
+    walk_phys_external call
+
+helper_phys_type Kernel.nbe.Engine.wide_key
+theorem Kernel.nbe.Engine.wide_key.phys_kept : Kernel.nbe.Engine.wide_key.PhysFrame := by
+  intro t en env e out call ht held
+  unfold nbe.Engine.wide_key at call
+  obtain ⟨⟨table, usage⟩, -, call⟩ := bind_eq_ok call
+  obtain ⟨⟨paid, first⟩, step, call⟩ := bind_eq_ok call
+  have one := (nbe.Engine.wide_step.phys_kept t _ _ step ht held).2
+  cases paid with
+  | Err => cases Result.ok_injective call; exact ⟨trivial, one⟩
+  | Ok b =>
+    cases b
+    · cases Result.ok_injective call; exact ⟨trivial, one⟩
+    obtain ⟨_, -, call⟩ := bind_eq_ok call
+    obtain ⟨node, -, call⟩ := bind_eq_ok call
+    obtain ⟨⟨same, k⟩, leading, call⟩ := bind_eq_ok call
+    have kept := (nbe.Engine.wide_key_loop.phys_kept t _ _ _ _ _ _ _ _ leading ht one).1
+    change (if k = 0#u32 then _ else _) = _ at call
+    by_cases hit : k = 0#u32
+    · rw [ite_eq_left_of_eq_true _ _ (eq_true hit)] at call
+      cases Result.ok_injective call; exact ⟨trivial, kept⟩
+    rw [ite_eq_right_of_eq_false _ _ (eq_false hit)] at call
+    obtain ⟨⟨word, second⟩, compute, call⟩ := bind_eq_ok call
+    have two := (nbe.Engine.read_word.phys_kept t _ _ _ compute ht kept).2
+    cases word with
+    | Err => cases Result.ok_injective call; exact ⟨trivial, two⟩
+    | Ok val =>
+      cases val
+      · cases Result.ok_injective call; exact ⟨trivial, two⟩
+      obtain ⟨_, -, call⟩ := bind_eq_ok call
+      obtain ⟨_, -, call⟩ := bind_eq_ok call
+      obtain ⟨mask, -, call⟩ := bind_eq_ok call
+      change (if mask = node.presence then _ else _) = _ at call
+      by_cases hit : mask = node.presence
+      · rw [ite_eq_left_of_eq_true _ _ (eq_true hit)] at call
+        cases Result.ok_injective call; exact ⟨trivial, two⟩
+      rw [ite_eq_right_of_eq_false _ _ (eq_false hit)] at call
+      obtain ⟨⟨_, _⟩, -, call⟩ := bind_eq_ok call
+      obtain ⟨⟨n, items⟩, -, call⟩ := bind_eq_ok call
+      cases n with
+      | Err => cases Result.ok_injective call; exact ⟨trivial, two⟩
+      | Ok cnt =>
+        obtain ⟨⟨choice, third⟩, walk, call⟩ := bind_eq_ok call
+        have three : KeepsPhys.keeps t third := (nbe.Engine.wide_suffix.phys_kept t _ _ _ walk ht two).2
+        cases choice
+        · cases Result.ok_injective call; exact ⟨trivial, three⟩
+        rename_i parent
+        obtain ⟨values, -, call⟩ := bind_eq_ok call
+        obtain ⟨hash, -, call⟩ := bind_eq_ok call
+        obtain ⟨_, -, call⟩ := bind_eq_ok call
+        obtain ⟨_, -, call⟩ := bind_eq_ok call
+        obtain ⟨found, -, call⟩ := bind_eq_ok call
+        exact wide_lookup_phys (env := env) (parent := parent) (len := node.len) (subst := node.subst)
+          (mask := mask) (n := cnt) (values := values) (hash := hash) (found := found) ht three call
+
 derive_phys_frame Kernel.nbe.Engine.fast_key_env_slow
 derive_phys_frame Kernel.nbe.Engine.fast_key_env_inline
 derive_phys_frame Kernel.native.Op.of

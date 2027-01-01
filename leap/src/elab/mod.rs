@@ -13,6 +13,8 @@ pub mod binders;
 pub mod builtin_term;
 mod coinductive;
 pub mod command;
+mod command_state;
+pub use command_state::CommandState;
 pub mod constructions;
 mod cases_on_same_ctor;
 mod computed_fields;
@@ -23,9 +25,9 @@ pub mod congr;
 pub mod congr_simp;
 pub mod conv;
 pub mod decl;
-mod branch_result;
-mod branch_scope;
-mod proof_worker;
+mod command_worker;
+mod environment_scopes;
+mod suspended;
 pub mod deriving;
 mod deprecated_syntax;
 mod deriving_stx;
@@ -38,7 +40,9 @@ pub mod ext_attr;
 pub mod goal;
 mod location;
 pub mod grind_attr;
+mod grind_ematch;
 pub mod hygiene;
+mod fun_induction;
 pub mod induction;
 mod ind_pred_below;
 pub mod initialize;
@@ -81,6 +85,7 @@ pub mod simp_grind;
 pub mod simp_lit;
 pub mod simp_stats;
 pub mod size_of;
+pub mod solve_by_elim;
 pub mod split;
 pub mod split_match;
 pub mod structinst;
@@ -100,7 +105,7 @@ use crate::name::Name;
 use crate::syntax::Syntax;
 use kinds::Kinds;
 use local_entries::LocalEntries;
-use module_list::{ListKind, ModuleList, ModuleMarks, TaskEntryMark};
+use module_list::{ListKind, ModuleCache, ModuleList, ModuleMarks, TaskEntryMark};
 use crate::record::RecordLayer;
 use rustc_hash::FxHashSet;
 
@@ -114,7 +119,7 @@ pub enum OpenDecl {
 #[derive(Clone, Debug, Default)]
 pub struct Scope {
     pub ns: Name,
-    pub opens: std::rc::Rc<Vec<OpenDecl>>,
+    pub opens: std::sync::Arc<Vec<OpenDecl>>,
     pub univs: Vec<Name>,
     /// Unique section-variable names from Lean's `include` and `omit` commands.
     pub includes: Vec<Name>,
@@ -135,7 +140,7 @@ pub struct Scope {
     pub simp_depth: usize,
     pub(crate) red_scope: LocalEntries<crate::info::RedScopeEvent>,
     /// The module's `local` native macros (`syntax_cmds::native_macro`), by declaration order.
-    pub local_macros: LocalEntries<(u64, std::rc::Rc<syntax_cmds::native_macro::NativeMacro>)>,
+    pub local_macros: LocalEntries<(u64, std::sync::Arc<syntax_cmds::native_macro::NativeMacro>)>,
     /// Default body exposure from an enclosing `@[expose] section`.
     pub expose: bool,
     /// An enclosing `meta section` (Lean's `Scope.isMeta`).
@@ -163,8 +168,56 @@ pub trait ParserFrontend<C: crate::core::Core> {
     fn apply(&mut self, e: &mut Elab<C>, effects: Vec<command::ParserEffect>) -> Result<Vec<(crate::parse::state::Entry, crate::parse::module::Kind)>, String>;
     /// Apply the parser registrations and scopes of the selected environment.
     fn select_layers(&mut self, e: &mut Elab<C>, visibility: &dyn Fn(RecordLayer) -> Option<bool>) -> Result<(), String>;
+    /// The position after the effects applied so far in the command.
+    fn mark(&self) -> usize;
+    /// The effects applied from position `mark` on that the selected environment contains.
+    fn since(&self, mark: usize) -> Vec<command::ParserEffect>;
+    /// Take back the effects applied from position `mark` on, whose environment is dropped.
+    fn restore(&mut self, e: &mut Elab<C>, mark: usize) -> Result<(), String>;
+    /// Run native sanitizer/parenthesizer/formatter using the live parser graph and token table.
+    /// Returns `None` when this frontend cannot serve pretty-printing directly.
+    #[allow(clippy::too_many_arguments)]
+    fn pretty_print_category(
+        &mut self,
+        _e: &mut Elab<C>,
+        _cat: Name,
+        _stx: &crate::parse::stx::Stx,
+        _mode: PrettyMode,
+        _opts: PrettyOpts,
+        _text: &str,
+        _allow_par: &mut dyn FnMut(Name) -> bool,
+        _allow_fmt: &mut dyn FnMut(Name) -> bool,
+    ) -> Option<Result<PrettyOut, String>> {
+        None
+    }
     /// Recover the concrete frontend after the command finishes.
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any>;
+}
+
+/// Options for native category pretty-printing (`ppCategory` / `parenthesizeCategory` / `formatCategory`).
+#[derive(Clone, Copy)]
+pub struct PrettyOpts {
+    pub sanitize_names: bool,
+    pub force_parens: bool,
+    /// `format.unicode`, used by name sanitization (`Lean/Hygiene.lean`, `Lean/Data/Format.lean`).
+    pub format_unicode: bool,
+    /// `pp.unicode`, used by the formatter (`Lean/PrettyPrinter/Formatter.lean`).
+    pub pp_unicode: bool,
+    pub indent: i64,
+}
+
+/// Which pretty-printer stages [`ParserFrontend::pretty_print_category`] runs.
+#[derive(Clone, Copy)]
+pub enum PrettyMode {
+    All,
+    Parenthesize,
+    Format,
+}
+
+/// Result of [`ParserFrontend::pretty_print_category`].
+pub enum PrettyOut {
+    Stx(crate::parse::stx::Stx),
+    Format(crate::pretty::format::Format),
 }
 
 /// The local attribute entries of a scope (Lean's local entries of scoped environment extensions).
@@ -199,6 +252,22 @@ pub(super) struct CompileGroup {
     errors: CompileErrors,
     reference: Syntax,
     realized_for: Option<Name>,
+    generator: Option<CompileGenerator<Name>>,
+}
+
+/// Parent at the fork of a queued compiler task. A proof reader transports
+/// the prefix through its term table, just like the names of the group.
+#[derive(Clone)]
+pub(super) struct CompileGenerator<N> {
+    prefix: N,
+    idx: usize,
+    parents: Vec<usize>,
+}
+
+impl<N> CompileGenerator<N> {
+    fn map<M>(self, f: impl FnOnce(N) -> M) -> CompileGenerator<M> {
+        CompileGenerator { prefix: f(self.prefix), idx: self.idx, parents: self.parents }
+    }
 }
 
 /// Compiler diagnostics for a declaration group. The variants match `Leap.CompileErrors`.
@@ -329,7 +398,7 @@ pub enum SynthKind {
 #[derive(Debug)]
 pub struct SavedTermContext {
     err_to_sorry: bool,
-    opens: std::rc::Rc<Vec<OpenDecl>>,
+    opens: std::sync::Arc<Vec<OpenDecl>>,
     scope_options: lean_meta::ScopeOptions,
     inherited_options: lean_meta::SavedOptions,
     reader: lean_meta::TermReader,
@@ -391,61 +460,62 @@ struct SavedCommandWork {
 #[derive(Clone)]
 pub(super) struct AuxRegistration {
     layer: RecordLayer,
+    overlay_depth: usize,
     restore: decl::AuxRestore,
     suspended: Option<decl::AuxRestore>,
 }
 
-/// The module's declarations marked `meta` (Lean's `markMeta`), with an insertion log so environment
-/// checkpoints (`save_env`/`restore_env`/`env_forward`/`replay_env`, `with_discarded_environment`) can
-/// roll back and replay marks in sync with `effects.entries`.
+/// The module's declarations marked `meta` (Lean's `markMeta`), with both layer tracking (so Lean
+/// `setEnv` restores drop marks from discarded layers) and an insertion log (so native checkpoints
+/// `save_env`/`restore_env`/`env_forward`/`replay_env` roll back and replay marks in sync with `effects.entries`).
 #[derive(Default, Clone)]
 pub struct MarkedMeta {
-    set: PersistentSet<Name>,
-    log: im::Vector<Name>,
+    committed: PersistentSet<Name>,
+    pending: LocalEntries<Name>,
 }
 
 impl MarkedMeta {
     pub fn insert(&mut self, n: Name) -> bool {
-        if self.set.insert(n).is_none() {
-            self.log.push_back(n);
-            true
-        } else {
-            false
+        self.insert_at(n, crate::record::MODULE_LAYER)
+    }
+
+    pub fn insert_at(&mut self, n: Name, layer: RecordLayer) -> bool {
+        if self.contains(&n) {
+            return false;
         }
+        self.pending.push(n, layer);
+        true
     }
 
     pub fn contains(&self, n: &Name) -> bool {
-        self.set.contains(n)
+        self.committed.contains(n) || self.pending.iter().any(|x| x == n)
     }
 
     pub fn len(&self) -> usize {
-        self.log.len()
-    }
-
-    pub fn clear(&mut self) {
-        self.set.clear();
-        self.log.clear();
+        self.pending.mark()
     }
 
     pub fn truncate(&mut self, len: usize) {
-        let keep = len.min(self.log.len());
-        let tail = self.log.split_off(keep);
-        for n in tail {
-            self.set.remove(&n);
-        }
+        self.pending.truncate(len);
     }
 
-    pub fn since(&self, len: usize) -> Vec<Name> {
-        if len >= self.log.len() {
-            return Vec::new();
-        }
-        self.log.clone().split_off(len).into_iter().collect()
+    pub fn since(&self, len: usize) -> LocalEntries<Name> {
+        self.pending.since(len)
     }
 
-    pub fn extend(&mut self, names: &[Name]) {
-        for &n in names {
-            self.insert(n);
+    pub fn extend(&mut self, entries: &LocalEntries<Name>) {
+        self.pending.append(entries);
+    }
+
+    pub fn select_layers(&mut self, visibility: &dyn Fn(RecordLayer) -> Option<bool>) {
+        self.pending.select_layers(visibility);
+    }
+
+    pub fn settle(&mut self) {
+        for &n in self.pending.iter() {
+            self.committed.insert(n);
         }
+        self.pending = LocalEntries::default();
     }
 }
 
@@ -484,6 +554,8 @@ pub struct Elab<C: Core> {
     /// The message logs of the command's snapshot tasks (`Core.logSnapshotTask`), used only when the
     /// Lean meta runtime is unloaded (otherwise native tasks append directly to `messages.snapshot_tasks`).
     task_logs: Vec<TaskLog>,
+    /// The task messages of the command that were rendered when its elaboration ended ([`lean_meta::PendingCommandLint`]).
+    rendered_early: Vec<std::rc::Rc<log::Message>>,
     /// Whether any native snapshot task in the current command logged an unreported error or `sorry`.
     task_had_err_or_sorry: bool,
     /// Nesting depth of active `in_task_log_of` scopes.
@@ -500,6 +572,14 @@ pub struct Elab<C: Core> {
     pub(in crate::elab) live_add_decl: Option<LiveAddDecl>,
     /// The `elab_command`s running, which report the task logs started inside them.
     commands_running: usize,
+    /// Available only while the driver elaborates a top-level theorem.
+    pub(crate) proof_readers: Option<std::rc::Rc<lean_meta::Lane>>,
+    pub(crate) scheduled_proof: Option<lean_meta::proof_worker::Pending>,
+    /// Monotonic counter numbering top-level asynchronous theorem proof bodies in source order so each proof gets a
+    /// schedule-independent Lean run-ID slice.
+    pub(in crate::elab) proof_run_epochs: u32,
+    /// Native expressions created by the current inline proof, when sampling its cost.
+    pub(crate) proof_nodes: Option<usize>,
     /// Whether the file command leaves its task logs for the frontend to report after its linters, which may run
     /// before its snapshot tasks are done (`runLintersAsync` without `Elab.async`).
     pub(crate) defer_task_logs: bool,
@@ -509,30 +589,19 @@ pub struct Elab<C: Core> {
     /// runs its body on traces of its own).
     trace_floor: usize,
     module_messages: log::ModuleMessages,
-    /// Where each declaration the module added was added (`addDecl`'s reference), for the kernel's later refusal.
-    decl_refs: rustc_hash::FxHashMap<Name, Syntax>,
     /// Where `addDecl` added each declaration in the current command, for its kernel check (Lean's `addDecl` task
     /// under `Elab.async`).
     decl_kernel: rustc_hash::FxHashMap<Name, DeclKernelPos>,
     decl_kernel_seq: u64,
-    /// The declarations added while elaboration errors were suppressed (after a parse error), whose kernel refusal
-    /// Lean's `addDecl` logs into the suppressed log.
-    suppressed_decls: rustc_hash::FxHashSet<Name>,
     pub k: Kinds,
-    pub scope: Scope,
+    pub command: CommandState,
     /// Command-line options used to import the environment.
-    pub project_options: Vec<(String, String)>,
+    pub project_options: crate::shared::Shared<Vec<(String, String)>>,
     /// The position where the top-level command being elaborated begins (`Command.Context.cmdPos`, `doElab`'s
     /// `beginPos`): its first token's, the whitespace before it being the previous command's trailing whitespace.
     pub command_pos: u32,
-    /// The number of top-level commands of the file entered so far (the end of input counts as one).
-    pub top_level_commands: usize,
     /// Whether the top-level command is the end of input.
     pub end_of_input: bool,
-    /// The namespaces this file's `namespace` and `section` commands registered.
-    pub file_namespaces: PersistentSet<Name>,
-    /// The namespaces the current command registered that importers do not know yet.
-    pub new_namespaces: Vec<Name>,
     /// The elaboration data records the current command made, for importers (`TermElab.lean meta`'s kinds).
     pub new_entries: command::Entries,
     /// Whether commands come from a file being built (`new_file`), rather than a corpus preamble's replay, whose
@@ -547,23 +616,16 @@ pub struct Elab<C: Core> {
     /// The index of the command's declaration name generator (`auxDeclNGen` outside declarations, prefix
     /// `_private.M.0`), which carries over from command to command.
     pub command_aux_name_idx: usize,
-    /// The enclosing scopes, outermost first.
-    pub scopes: Vec<command::OuterScope>,
     /// Monotonic identifier for newly created enclosing scopes (`OuterScope::id`).
     pub next_scope_id: u64,
-    /// Changes whenever `scopes` does (a scope pushed or popped, Lean's scopes taken up).
-    pub scope_generation: u64,
-    /// The scopes open in the parser view: `scopes`' depth, except while Lean code elaborates commands on scopes of
-    /// its own (`liftCommandElabM`'s), which the file's parser does not see.
-    pub parser_scopes: usize,
+    /// The scopes open in the environment, which can be others than the command's (`command.scopes`).
+    pub environment_scopes: environment_scopes::EnvironmentScopes,
+    /// The scope that the change of scopes being made closes (`OuterScope::opening`).
+    closed_opening: Option<u64>,
     /// The effects of the commands since `take_effects`.
     pub effects: command::CommandEffects,
     /// Records committed by earlier commands of this module, in publication order.
     pub(crate) module_records: Vec<crate::record::Record>,
-    /// The realizations a restore of the environment took back and no request realized again since: the restored
-    /// environment lacks them, so the next request realizes them again (Lean's realization context hands back their
-    /// constants and the environment takes them anew).
-    pub(in crate::elab) dropped_realized: PersistentSet<Name>,
     /// The current macro scope supplied to quotations, set by command, term, do element and tactic entry.
     pub command_scope: u64,
     /// The macro scope a deriving handler's quotations take: a `withFreshMacroScope`'s, the command's outside one.
@@ -571,8 +633,8 @@ pub struct Elab<C: Core> {
     /// The parser state the current command was parsed in, for syntax commands and quotations.
     pub parser_view: Option<syntax_cmds::elab_host::ParserView>,
     /// The source of the file being elaborated (Lean's `FileMap` text), which positions in commands refer to.
-    pub file_text: std::rc::Rc<str>,
-    pub file_lines: Vec<u32>,
+    pub file_text: std::sync::Arc<str>,
+    pub file_lines: crate::shared::Shared<Vec<u32>>,
     /// The deriving clause class a deriving handler runs for: the reference of the commands it makes.
     pub(crate) deriving_ref: Syntax,
     /// The declaration ranges of the definitions the running syntax command makes.
@@ -587,8 +649,6 @@ pub struct Elab<C: Core> {
     pub(super) decl_doc_lctx: Option<(crate::meta::Ctx, u64)>,
     /// Lean's `letRecsToLift`: the `let rec` blocks registered, in registration order.
     pub let_recs_to_lift: Vec<Vec<let_rec::LetRecToLift>>,
-    /// Lean's `defHeightOverrideExt`: the heights `getMaxHeight` takes for the structural `_f` helpers, abbreviations.
-    pub height_overrides: rustc_hash::FxHashMap<Name, u32>,
     /// The height of the declaration being elaborated once its definition is made, before the command adds it.
     pub target_height: Option<(Name, u32)>,
     pub pending: Pending,
@@ -637,9 +697,16 @@ pub struct Elab<C: Core> {
     /// The constants Lean has not enabled realizations for (`enableRealizationsForConst`) when it applies an
     /// attribute this elaborator runs as a command of its own after the one that makes it, by the declaration the
     /// attribute applies to: an inductive command's constants while its `sizeOf_spec` theorems get `grind =`.
-    pub realizations_off: rustc_hash::FxHashMap<Name, std::rc::Rc<Vec<Name>>>,
+    pub realizations_off: rustc_hash::FxHashMap<Name, std::sync::Arc<Vec<Name>>>,
     /// Owners without a realization context in any active declaration-attribute frame.
-    realization_barriers: Vec<std::rc::Rc<Vec<Name>>>,
+    realization_barriers: Vec<std::sync::Arc<Vec<Name>>>,
+    /// Monotonic counter incremented on every `Meta::enter` (except read-only grind cache fills),
+    /// invalidating cached native `@[grind]` normalizer / symbol-priority state when Lean code runs.
+    pub(super) grind_meta_epoch: u64,
+    pub(super) grind_norm_gen: u64,
+    pub(super) grind_prio_gen: u64,
+    pub(super) grind_norm_cache: Option<grind_ematch::GrindNormCache>,
+    pub(super) grind_prio_cache: Option<grind_ematch::GrindPrioCache>,
     /// Whether the synthesis step runs tactic blocks.
     run_tactics: bool,
     pub trace_simp: bool,
@@ -676,6 +743,8 @@ pub struct Elab<C: Core> {
     pub auto_bound_forbidden: Vec<Name>,
     /// The auxiliary declarations the current declaration's elaboration added, in order.
     pub aux_decls: ModuleList<decl::AuxDecl>,
+    /// What tasks that ended made, for the environments that have it.
+    pub(crate) task_made: app::TaskMade,
     /// Entries drained by `commit_command_aux` while a Lean command runs, so `restore_env` / `env_forward` can undo
     /// or replay commits that happened inside a speculative checkpoint.
     pub(super) command_aux_commits: Vec<CommandAuxCommit>,
@@ -688,62 +757,47 @@ pub struct Elab<C: Core> {
     /// The quotation context of the command's last declaration as it ended (`withInitQuotContext`'s), in which its
     /// compilation and `afterCompilation` attributes run.
     decl_quotation: Option<hygiene::HandlerQuotation>,
-    /// The scopes the declaring command's quotations took when its syntax was made, which the declaration's quotation
-    /// context takes on entry (`with_declaration_syntax`).
-    quotation_scopes: usize,
+    /// How many `simp` arguments have been given an identifier (`simp_arg_id`).
+    simp_arg_ids: u64,
     /// Declarations whose class reducibility is checked after compilation-time attributes.
     class_def_checks: Vec<(Name, Syntax)>,
-    /// The options each of the module's declarations was made under, native and Lean's: its realizations run under
-    /// them, as Lean's realization context keeps the options `enableRealizationsForConst` saw.
-    declaration_options: PersistentMap<Name, (crate::meta::Opts, lean_meta::ScopeOptions)>,
     /// The declarations given an inline attribute (the kind as `InlineAttributeKind` numbers them), set before the
     /// command's definitions are compiled: by an attribute application (`true`) or Lean's `setInlineAttribute`.
     pub inline_marks: Vec<(Name, u8, bool)>,
-    /// The declarations the command gave `@[extern]` (Lean's `isExtern`).
-    pub extern_decls: PersistentSet<Name>,
     /// The declarations Lean's elaboration gives an implementation (`setImplementedBy`), set before the command's
     /// definitions are compiled.
     pub implemented_by: Vec<(Name, Name)>,
-    /// The module's declarations marked `meta` (Lean's `markMeta`).
-    pub marked_meta: MarkedMeta,
     /// The `extraModUses` entries `recordExtraModUseFromDecl` makes, by module, declaration, `isMeta` and the exporting
     /// view: they depend on the module's imports only.
     /// `isBuiltinSimproc`'s answers: Lean's builtin simproc declarations, fixed once its initializers ran.
     pub builtin_simprocs: rustc_hash::FxHashMap<Name, bool>,
     pub extra_mod_uses_of: rustc_hash::FxHashMap<(Name, Name, bool, bool), std::rc::Rc<[(Name, bool, bool)]>>,
-    /// The handler declarations `expandEval` records for a tactic kind the native elaborator takes, by module, kind,
-    /// the active namespaces' hash and whether a tactic (`lean_tactic_handler`).
-    pub lean_handlers: rustc_hash::FxHashMap<(Name, Name, u64, bool), Option<(Name, bool)>>,
+    /// The handler declarations `expandEval` records for a tactic kind and whether any applicable handler
+    /// is non-core, by module, kind, the active namespaces' hash and the exporting view (`lean_tactic_handler`).
+    pub(in crate::elab) lean_handlers: rustc_hash::FxHashMap<(Name, Name, u64, bool), lean_meta::TacticHandler>,
     /// Set by `eval_native_tactic` when the native elaborator has no handler of the tactic's kind.
     pub native_tactic_unhandled: bool,
-    /// The macros of a kind that apply, by module, kind and the active namespaces' hash (`macro_candidates`).
-    pub macro_candidates_of: rustc_hash::FxHashMap<(Name, Name, u64), std::rc::Rc<[(u32, bool, Name)]>>,
+    /// The macros of a kind that apply, by module, kind, the active namespaces' hash and the exporting view
+    /// (`macro_candidates`).
+    pub macro_candidates_of: rustc_hash::FxHashMap<(Name, Name, u64, bool), std::rc::Rc<[(u32, bool, Name)]>>,
+    /// Whether a dependency or the module declares an applicable macro of a kind, by module, kind, active
+    /// namespaces' hash, and exporting view (`has_dependency_macro_of`).
+    pub(in crate::elab) dep_macro_of: rustc_hash::FxHashMap<(Name, Name, u64, bool), bool>,
+    /// Last `lend::meta_epoch()` and `MetaHost::handler_state_version` at which `lean_handlers` and
+    /// `macro_candidates_of` were synchronized.
+    pub(in crate::elab) handler_meta_epoch: u64,
+    pub(in crate::elab) handler_state_version: u64,
     /// The entries their matcher, sparse-case and reducibility registrations replaced, restored at `reset`.
     aux_restore: Vec<AuxRegistration>,
     /// The matchers and sparse `casesOn`s the module made before the current declaration (Lean's module-local
     /// `matcherExt` and `sparseCasesOnCacheExt`), from the corpus line.
-    pub module_matchers: ModuleList<matcher::ModuleMatcher>,
+    pub module_matchers: ModuleCache<matcher::ModuleMatcher>,
     module_marks: ModuleMarks,
-    /// The equation theorems registered for their definitions by `getEqnsFor?` in the module's environment, each
-    /// with its definition (Lean's `eqnsExt` `mapInv`, not exported).
-    pub(in crate::elab) eqn_thm_owner: im::HashMap<Name, Name>,
-    /// The module's global and scoped (with their namespace) native macros, by declaration order.
-    pub(in crate::elab) module_macros: LocalEntries<(u64, Option<Name>, std::rc::Rc<syntax_cmds::native_macro::NativeMacro>)>,
-    /// The declaration order of the module's native macros.
-    pub(in crate::elab) macro_seq: u64,
     /// The auxiliary lemmas the module made before the current declaration (Lean's module-local `auxLemmasExt`),
     /// from the corpus line, then the current declaration's.
-    pub module_aux_lemmas: ModuleList<AuxLemma>,
-    /// The structural and well-founded recursive definitions the file made (Lean's `Structural.eqnInfoExt` and
-    /// `WF.eqnInfoExt`), under each function of their clique.
-    pub(in crate::elab) rec_eqn_infos: rustc_hash::FxHashMap<Name, std::rc::Rc<predef::fun_ind::RecEqnInfo>>,
+    pub module_aux_lemmas: ModuleCache<AuxLemma>,
     /// The fresh names Lean's `mkAppM` would have drawn in the engine's application builder (`app_builder.rs`).
     pub(in crate::elab) app_builder_fresh: u64,
-    /// The fixpoint information of the functions defined by `partial_fixpoint` and its lattice variants
-    /// (`PartialFixpoint.eqnInfoExt`).
-    pub(in crate::elab) pf_eqn_infos: rustc_hash::FxHashMap<Name, std::rc::Rc<predef::partial_fixpoint::EqnInfo>>,
-    /// The argument correspondences of native functional principles.
-    pub(in crate::elab) fun_ind_infos: rustc_hash::FxHashMap<Name, predef::fun_ind::FunIndInfo>,
     /// The declaration being elaborated, which auxiliary declarations are named after (Lean's `declName?`).
     pub decl_name: Name,
     /// The declaration auxiliary declarations are named after (Lean's `declName?` and the name generator's prefix,
@@ -760,35 +814,23 @@ pub struct Elab<C: Core> {
     /// The constants added on a branch of their own (realizations, an asynchronous theorem and its
     /// auxiliaries), whose name prefixes do not become namespaces: the branch's namespace registrations are not kept.
     pub(in crate::elab) branch_decls: rustc_hash::FxHashSet<Name>,
-    /// The module's realizations made on an asynchronous proof's branch only: a later declaration's branch lacks them,
-    /// and its `realizeConst` realizes them again.
-    pub(in crate::elab) async_realized: PersistentSet<Name>,
-    /// Each realization an asynchronous proof made, in order, and how many of them the frontend linters of the commands
-    /// before took (`lint_realized`).
-    async_log: Vec<Name>,
-    async_linted: usize,
+    /// Realizations of the current command's proof branches waiting for their linter.
+    pub(super) unlinted_realizations: rustc_hash::FxHashSet<Name>,
     /// While a command's frontend linters run: the realizations its asynchronous proofs made. A linter runs Lean code
     /// in a tactic's `ContextInfo`, the proof's environment, which holds them: Lean's `realizeConst` finds them there.
     pub(in crate::elab) linter_realized: rustc_hash::FxHashSet<Name>,
-    /// Realizations an asynchronous proof made that stay on its branch (not reserved names): the module's
-    /// environment does not contain them, so map-declaration extensions export no entry of theirs.
-    pub(in crate::elab) branch_only_realized: PersistentSet<Name>,
-    /// The module's private realizations the public view finds through `allRealizations` only: `addDecl` leaves
-    /// them out of the public `asyncConstsMap` collection.
-    pub(in crate::elab) private_realizations: PersistentSet<Name>,
-    /// The constants `addAndCompileUnsafe` added (`_unsafe_rec` cliques and `unsafe` definitions), which have no
-    /// realization context.
-    pub(in crate::elab) unsafe_cliques: rustc_hash::FxHashSet<Name>,
-    equation_views: predef::EquationViews,
     /// The realizations on the current declaration's branch.
     pub(in crate::elab) branch_realized: rustc_hash::FxHashSet<Name>,
+    /// Where Lean code's environments got a constant of `branch_realized` that an earlier declaration's proof had
+    /// realized: the constants epochs of its replays, one for each branch that asked. An environment that sees none of
+    /// them does not have it yet.
+    pub(in crate::elab) reused_at: rustc_hash::FxHashMap<Name, smallvec::SmallVec<[usize; 1]>>,
     /// Inside `realize_const` for an imported constant (`importRealizationCtx?.env`): module-local caches start empty
     /// at the floor and non-imported constants realized earlier in this module are not yet on this realization branch.
     pub(in crate::elab) in_imported_realization: bool,
     pub(in crate::elab) realization_local_consts: rustc_hash::FxHashSet<Name>,
     pub(in crate::elab) realization_matcher_skip: (usize, usize),
     pub(in crate::elab) realization_aux_lemma_skip: (usize, usize),
-    pub(in crate::elab) realization_snap: rustc_hash::FxHashMap<Name, (usize, usize)>,
     /// The command's constants Lean code declared again after going back from the environment of their earlier
     /// constant (`supersede_hidden`).
     pub(in crate::elab) superseded: rustc_hash::FxHashSet<Name>,
@@ -800,8 +842,6 @@ pub struct Elab<C: Core> {
     pub(crate) refused_consts: Vec<Name>,
     /// Realization marks changed since the declaration began, for restoring failed branches.
     pub(in crate::elab) realized_undo: Vec<RealizationUndo>,
-    /// What each realization key made: `realizeConst`'s memoized result.
-    pub(in crate::elab) realized_by: PersistentMap<Name, Realization>,
     /// The owners of the realizations running (`realizeConst`'s action), native and Lean code's, innermost last. A
     /// realization runs in the environment its owner's context holds ([`Elab::can_realize_for`]); its `extraModUses`
     /// and `indirectModUseExt` entries stay there, as `realizeConst` replays it into its caller without them
@@ -813,37 +853,15 @@ pub struct Elab<C: Core> {
     /// Where the module's published constants stood when the proof of each theorem being elaborated on a branch of its
     /// own (`elabAsync`) began.
     pub(in crate::elab) proof_branch_starts: rustc_hash::FxHashMap<Name, usize>,
-    /// The constants each theorem elaborated on a branch of its own added there, in the order the module has them,
-    /// itself among them: the theorem's nested constants in Lean's `Environment.asyncConstsMap`.
-    pub proof_branches: PersistentMap<Name, std::rc::Rc<[Name]>>,
-    /// The constants of `realized_by`: the module's, whichever Lean environment branch realized them, as Lean
-    /// memoizes a realization for every branch.
-    pub(in crate::elab) realized_consts: PersistentSet<Name>,
-    /// The module's constants with a realization context (`enableRealizationsForConst`), from where Lean's elaborators
-    /// and Lean code give them one, each with its place in the order they got one: only these, and imported constants,
-    /// have constants realized for them.
-    pub(in crate::elab) realizations_enabled: PersistentMap<Name, usize>,
-    pub(in crate::elab) realization_env_len: PersistentMap<Name, usize>,
     pub(in crate::elab) realizing_env_len: Vec<usize>,
-    /// The module's entries of the realizations its environment does not hold: made on a branch Lean code left, they
-    /// stay memoized and return to the module when a request replays them into its environment.
-    pub(in crate::elab) held_realizations: rustc_hash::FxHashMap<Name, HeldRealization>,
-    /// The constant each realized constant was realized for (`realizeConst`'s `forConst`), and the realized constants
-    /// of each: a realization lives in the context of its constant, and leaves with it.
-    pub(in crate::elab) realized_for: rustc_hash::FxHashMap<Name, Vec<(Option<usize>, RealizationOwner)>>,
-    pub(in crate::elab) realization_owners_generation: u64,
-    pub(in crate::elab) realizations_of: rustc_hash::FxHashMap<Name, Vec<Name>>,
     /// The constants of the realizations asked for since a Lean caller asked, made now or found made: Lean's
     /// `realizeConst` replays a memoized realization into the caller's environment.
     pub(in crate::elab) replayed: Vec<Name>,
     /// Elaboration is on an asynchronous proof or realization branch; escaped realizations use global lookup.
     pub async_branch: bool,
-    /// An asynchronous theorem proof exports reserved realizations through their original constant info.
-    pub async_proof: bool,
-    /// The `extraModUses` entries only asynchronous proofs recorded, with the declarations whose proofs did: the
-    /// extension's local state of the main branch, and of every other proof branch, does not have them, though the
-    /// module exports them (`asyncMode := .sync`).
-    pub(in crate::elab) proof_mod_uses: rustc_hash::FxHashMap<(Name, bool, bool), smallvec::SmallVec<[Name; 1]>>,
+    /// The theorem owning this proof branch. A nested callback can change
+    /// `decl_name` without changing which local extension state it reads.
+    pub async_proof: Option<Name>,
     /// The command's heartbeat budget's start while an asynchronous proof runs on a budget of its own, which the command
     /// does not count, as the proof's task counts its heartbeats on its own thread (`wrapAsyncAsSnapshot`).
     pub(crate) command_heartbeats: Option<u64>,
@@ -881,8 +899,6 @@ pub struct Elab<C: Core> {
     /// Set by `elab_patterns` when a pattern's type mismatch can be repaired by matching on an index of its
     /// discriminant's type (Lean's `PatternElabException`): the pattern's position and the path to the index.
     pub(in crate::elab) pattern_refinement: Option<(usize, Vec<usize>)>,
-    /// The instances of the run with `@[method_specs]`.
-    pub(in crate::elab) method_specs: rustc_hash::FxHashMap<Name, method_specs::MethodSpecsAttr>,
 }
 
 
@@ -1046,32 +1062,31 @@ impl<C: Core> Elab<C> {
             messages: Default::default(),
             defer_task_logs: false,
             task_logs: Vec::new(),
+            rendered_early: Vec::new(),
             task_had_err_or_sorry: false,
             task_log_depth: 0,
             core_msg_base: 0,
             sorry_marker_decls: Default::default(),
             live_add_decl: None,
             commands_running: 0,
+            proof_readers: None,
+            scheduled_proof: None,
+            proof_run_epochs: 0,
+            proof_nodes: None,
             pending_diagnostics: Default::default(),
             traces: Default::default(),
             trace_floor: 0,
             module_messages: Default::default(),
-            decl_refs: Default::default(),
+            command: CommandState::default(),
             decl_kernel: Default::default(),
             decl_kernel_seq: 0,
-            suppressed_decls: Default::default(),
             k,
-            scope: Scope::default(),
-            project_options: Vec::new(),
+            project_options: Default::default(),
             command_pos: 0,
-            top_level_commands: 0,
             end_of_input: false,
-            scopes: Vec::new(),
             next_scope_id: 1,
-            scope_generation: 0,
-            parser_scopes: 0,
-            file_namespaces: PersistentSet::default(),
-            new_namespaces: Vec::new(),
+            environment_scopes: Default::default(),
+            closed_opening: None,
             new_entries: Default::default(),
             in_file: false,
             decl_short: Name::ANON,
@@ -1080,19 +1095,17 @@ impl<C: Core> Elab<C> {
             command_aux_name_idx: 1,
             effects: command::CommandEffects::default(),
             module_records: Vec::new(),
-            dropped_realized: Default::default(),
             command_scope: hygiene::FRONTEND_SCOPE,
             deriving_quot_scope: None,
             parser_view: None,
             file_text: "".into(),
-            file_lines: vec![0],
+            file_lines: vec![0].into(),
             deriving_ref: Syntax::missing(),
             syntax_ranges: Default::default(),
             parser_frontend: None,
             section_fvars: Vec::new(),
             decl_doc_lctx: None,
             let_recs_to_lift: Vec::new(),
-            height_overrides: rustc_hash::FxHashMap::default(),
             target_height: None,
             pending: Pending::new(),
             level_errors: Default::default(),
@@ -1131,75 +1144,54 @@ impl<C: Core> Elab<C> {
             auto_bound: None,
             auto_bound_forbidden: Vec::new(),
             aux_decls: ModuleList::new(&module_marks, ListKind::Declarations),
+            task_made: Default::default(),
             command_aux_commits: Vec::new(),
             compile_queue: Vec::new(),
             after_compile: Vec::new(),
             after_compile_ranges: Default::default(),
             decl_quotation: None,
-            quotation_scopes: 0,
+            simp_arg_ids: 0,
             class_def_checks: Vec::new(),
-            declaration_options: Default::default(),
             inline_marks: Vec::new(),
-            extern_decls: Default::default(),
             implemented_by: Vec::new(),
-            marked_meta: Default::default(),
             builtin_simprocs: Default::default(),
             extra_mod_uses_of: Default::default(),
             lean_handlers: Default::default(),
             native_tactic_unhandled: false,
             macro_candidates_of: Default::default(),
+            dep_macro_of: Default::default(),
+            handler_meta_epoch: 0,
+            handler_state_version: 0,
             aux_restore: Vec::new(),
-            module_matchers: ModuleList::new(&module_marks, ListKind::Matchers),
-            eqn_thm_owner: Default::default(),
-            module_macros: LocalEntries::default(),
-            macro_seq: 0,
-            module_aux_lemmas: ModuleList::new(&module_marks, ListKind::Lemmas),
+            module_matchers: ModuleCache::new(&module_marks, ListKind::Matchers),
+            module_aux_lemmas: ModuleCache::new(&module_marks, ListKind::Lemmas),
             module_marks,
-            rec_eqn_infos: Default::default(),
-            pf_eqn_infos: Default::default(),
             app_builder_fresh: 0,
-            fun_ind_infos: Default::default(),
             decl_name: Name::ANON,
             aux_name_base: Name::ANON,
             aux_name_idx: 1,
             aux_name_parents: Vec::new(),
             decl_attrs: false,
             branch_decls: Default::default(),
-            async_realized: Default::default(),
-            async_log: Vec::new(),
-            async_linted: 0,
+            unlinted_realizations: Default::default(),
             linter_realized: Default::default(),
-            equation_views: Default::default(),
-            branch_only_realized: Default::default(),
-            private_realizations: Default::default(),
-            unsafe_cliques: Default::default(),
             branch_realized: Default::default(),
+            reused_at: Default::default(),
             in_imported_realization: false,
             realization_local_consts: Default::default(),
             realization_matcher_skip: (0, 0),
             realization_aux_lemma_skip: (0, 0),
-            realization_snap: rustc_hash::FxHashMap::default(),
             superseded: Default::default(),
             abandoned_theorem: None,
             refused_consts: Vec::new(),
             realized_undo: Vec::new(),
-            realized_by: Default::default(),
             realizing: Vec::new(),
             read_selected: false,
             proof_branch_starts: Default::default(),
-            proof_branches: Default::default(),
-            realized_consts: Default::default(),
-            realizations_enabled: Default::default(),
-            realization_env_len: Default::default(),
             realizing_env_len: Default::default(),
-            held_realizations: Default::default(),
-            realized_for: Default::default(),
-            realization_owners_generation: 0,
-            realizations_of: Default::default(),
             replayed: Vec::new(),
             async_branch: false,
-            async_proof: false,
-            proof_mod_uses: Default::default(),
+            async_proof: None,
             command_heartbeats: None,
             arith_atom_zeta: None,
             in_example: false,
@@ -1214,7 +1206,6 @@ impl<C: Core> Elab<C> {
             suppress_elab_errors: false,
             incremental_by: None,
             tac_incremental: false,
-            method_specs: Default::default(),
             pattern_refinement: None,
             simp_unify_failed: Default::default(),
             simp_red: 0,
@@ -1225,6 +1216,11 @@ impl<C: Core> Elab<C> {
             simp_local_blocks: Default::default(),
             realizations_off: Default::default(),
             realization_barriers: Vec::new(),
+            grind_meta_epoch: 0,
+            grind_norm_gen: 0,
+            grind_prio_gen: 0,
+            grind_norm_cache: None,
+            grind_prio_cache: None,
         }
     }
 
@@ -1246,63 +1242,210 @@ impl<C: Core> Elab<C> {
         }
     }
 
+    /// Clamp the recorded overlay depth of staged auxiliary registrations that outlived an exited overlay.
+    pub(super) fn lower_aux_overlay_depth(&mut self, new_depth: usize) {
+        for r in &mut self.aux_restore {
+            if r.overlay_depth > new_depth {
+                r.overlay_depth = new_depth;
+            }
+        }
+    }
+
     /// Select the registrations in force from the engine journal and from uncommitted auxiliaries.
     fn select_native_layers(&mut self, visibility: &dyn Fn(RecordLayer) -> Option<bool>) {
+        self.command.mod_uses.select_layers(visibility);
+        self.command.file_namespaces.select_layers(visibility);
+        self.command.extern_decls.select_layers(visibility);
+        self.command.marked_meta.select_layers(visibility);
         if self.aux_restore.is_empty() {
             self.m.select_record_layers(visibility);
             return;
         }
-        let journal_changes = self.m.would_select_record_layers(visibility);
-        let start = if journal_changes {
-            // Replaying the engine journal restores a base snapshot that may precede (missing) or follow (containing)
-            // any uncommitted auxiliary registration in `aux_restore`, so all of `aux_restore` must be unwound before
-            // `select_record_layers` and its visible registrations re-applied after.
-            0
-        } else if let Some(start) = self.aux_restore.iter().position(|r| {
+        let depth = self.m.overlay_depth();
+        let earliest_journal = self.m.earliest_changed_record_layer_depth(visibility);
+        let replay_start = earliest_journal.unwrap_or(depth);
+        // `overlay_depth` is monotonically non-decreasing (`lower_aux_overlay_depth` clamps on exit).
+        let split = self.aux_restore.partition_point(|r| r.overlay_depth < replay_start);
+        debug_assert!(self.aux_restore[split..].iter().all(|r| r.overlay_depth >= replay_start));
+        let outer_from = self.aux_restore[..split].iter().position(|r| {
             visibility(r.layer).is_some_and(|seen| seen == r.suspended.is_some())
-        }) {
-            start
+        });
+        let inner_from = if earliest_journal.is_some() || outer_from.is_some() {
+            // Replaying the engine journal restores a base snapshot at `replay_start` that may precede (missing)
+            // or follow (containing) uncommitted auxiliaries at `>= replay_start`; unwinding `split..` before
+            // patching `outer_from..split` also keeps LIFO order when both ranges touch the same name.
+            split
         } else {
-            return;
+            self.aux_restore[split..].iter().position(|r| {
+                visibility(r.layer).is_some_and(|seen| seen == r.suspended.is_some())
+            }).map_or(self.aux_restore.len(), |i| split + i)
         };
+        if outer_from.is_none() && earliest_journal.is_none() && inner_from == self.aux_restore.len() {
+            return;
+        }
         let mut journal = std::mem::take(&mut self.aux_restore);
-        let suffix = &mut journal[start..];
-        let was_visible: Vec<_> = suffix.iter().map(|r| r.suspended.is_none()).collect();
+        let was_visible: Vec<_> = journal.iter().map(|r| r.suspended.is_none()).collect();
         let mut changed_reds = Vec::new();
-        for (entry, &was_visible) in suffix.iter().zip(&was_visible) {
-            if visibility(entry.layer).is_some_and(|seen| seen != was_visible)
+        for (entry, &was_vis) in journal.iter().zip(&was_visible) {
+            if visibility(entry.layer).is_some_and(|seen| seen != was_vis)
                 && let decl::AuxRestore::Red(n, _) = entry.restore
             {
                 changed_reds.push(n);
             }
         }
         let red_before = self.m.info().red.version();
-        for (entry, &was_visible) in suffix.iter_mut().zip(&was_visible).rev() {
-            if was_visible {
+
+        // 1. Unwind registrations at `>= replay_start` in reverse order first so live `info` reflects the state
+        //    before them while patching `< replay_start` and before replaying journals from `replay_start`.
+        for (entry, &was_vis) in journal[inner_from..].iter_mut().zip(&was_visible[inner_from..]).rev() {
+            if !was_vis {
+                continue;
+            }
+            let mut actual = entry.restore.clone();
+            let shadowed = if entry.overlay_depth < depth
+                && let decl::AuxRestore::Red(n, _) = actual
+            {
+                self.m.exchange_outer_aux_if_shadowed(
+                    entry.overlay_depth,
+                    n,
+                    &mut |red| Self::exchange_aux_red(red, &mut actual),
+                )
+            } else {
+                false
+            };
+            if !shadowed {
+                Self::exchange_aux_info(self.m.info_mut(), &mut actual);
+            }
+            entry.suspended = Some(actual);
+        }
+
+        // 2. Directly patch any changed registrations strictly below `replay_start` into saved snapshots and
+        //    journal bases up to `replay_start`, without replaying unjournaled depths below `replay_start`.
+        let mut patched_at_replay_start: Vec<(u8, Name)> = Vec::new();
+        if let Some(from) = outer_from {
+            for (entry, &was_vis) in journal[from..split].iter_mut().zip(&was_visible[from..split]).rev() {
+                if !was_vis {
+                    continue;
+                }
                 let mut actual = entry.restore.clone();
-                self.exchange_aux_raw(&mut actual);
+                let red_name = match actual {
+                    decl::AuxRestore::Red(n, _) => Some(n),
+                    _ => None,
+                };
+                let shadowed = red_name.is_some_and(|n| {
+                    self.m.exchange_outer_aux_if_shadowed(
+                        entry.overlay_depth,
+                        n,
+                        &mut |red| Self::exchange_aux_red(red, &mut actual),
+                    )
+                });
+                if !shadowed {
+                    Self::exchange_aux_info(self.m.info_mut(), &mut actual);
+                }
                 entry.suspended = Some(actual);
+                let restore = &entry.restore;
+                if self.m.patch_outer_aux(
+                    entry.overlay_depth,
+                    replay_start,
+                    shadowed,
+                    red_name,
+                    &mut |info| Self::set_aux_info(info, restore),
+                    &mut |red| Self::set_aux_red(red, restore),
+                ) && earliest_journal.is_some()
+                {
+                    let key = Self::aux_key(restore);
+                    if !patched_at_replay_start.contains(&key) {
+                        patched_at_replay_start.push(key);
+                    }
+                }
+            }
+            for (entry, &was_vis) in journal[from..split].iter_mut().zip(&was_visible[from..split]) {
+                if !visibility(entry.layer).unwrap_or(was_vis) {
+                    continue;
+                }
+                let mut actual = entry.suspended.take().expect("a registration to select");
+                let value = actual.clone();
+                let red_name = match actual {
+                    decl::AuxRestore::Red(n, _) => Some(n),
+                    _ => None,
+                };
+                let shadowed = red_name.is_some_and(|n| {
+                    self.m.exchange_outer_aux_if_shadowed(
+                        entry.overlay_depth,
+                        n,
+                        &mut |red| Self::exchange_aux_red(red, &mut actual),
+                    )
+                });
+                if !shadowed {
+                    Self::exchange_aux_info(self.m.info_mut(), &mut actual);
+                }
+                entry.restore = actual;
+                if self.m.patch_outer_aux(
+                    entry.overlay_depth,
+                    replay_start,
+                    shadowed,
+                    red_name,
+                    &mut |info| Self::set_aux_info(info, &value),
+                    &mut |red| Self::set_aux_red(red, &value),
+                ) && earliest_journal.is_some()
+                {
+                    let key = Self::aux_key(&value);
+                    if !patched_at_replay_start.contains(&key) {
+                        patched_at_replay_start.push(key);
+                    }
+                }
             }
         }
-        let red_after_select = if journal_changes && self.m.select_record_layers(visibility) {
-            let red_after_select = self.m.info().red.version();
-            // A journal base taken while an auxiliary was registered can contain that registration, including one
-            // already suspended before this selection; undo every entry in `suffix` so only the newly selected ones
-            // remain after replay.
-            for entry in suffix.iter().rev() {
-                self.undo_aux_raw(entry.restore.clone());
+
+        // 3. Replay journals from `replay_start` (if any) and re-apply visible registrations at `>= replay_start`.
+        let mut replayed_outer = false;
+        let mut undid_aux = false;
+        let red_after_select = if earliest_journal.is_some() {
+            let (replayed, outer) = self.m.select_record_layers_at(visibility, &mut |info, at_depth| {
+                if !undid_aux {
+                    for entry in journal[inner_from..].iter().rev() {
+                        if !patched_at_replay_start.contains(&Self::aux_key(&entry.restore)) {
+                            Self::undo_aux_info(info, entry.restore.clone());
+                        }
+                    }
+                    undid_aux = true;
+                }
+                for (entry, &was_vis) in journal[inner_from..].iter_mut().zip(&was_visible[inner_from..]) {
+                    if entry.overlay_depth == at_depth && visibility(entry.layer).unwrap_or(was_vis) {
+                        let mut actual = entry.suspended.take().expect("a registration to select");
+                        Self::exchange_aux_info(info, &mut actual);
+                        entry.restore = actual;
+                    }
+                }
+                replayed_outer = true;
+            });
+            if replayed {
+                let red_after_select = self.m.info().red.version();
+                if !outer {
+                    // A journal base taken while an auxiliary was registered can contain that registration,
+                    // including one already suspended before this selection; undo every entry at `>= replay_start`
+                    // whose key wasn't already patched into `replay_start` by step 2.
+                    for entry in journal[inner_from..].iter().rev() {
+                        if !patched_at_replay_start.contains(&Self::aux_key(&entry.restore)) {
+                            self.undo_aux_raw(entry.restore.clone());
+                        }
+                    }
+                }
+                red_after_select
+            } else {
+                red_before
             }
-            red_after_select
         } else {
             red_before
         };
-        for (entry, was_visible) in suffix.iter_mut().zip(was_visible) {
-            if visibility(entry.layer).unwrap_or(was_visible) {
+        for (entry, &was_vis) in journal[inner_from..].iter_mut().zip(&was_visible[inner_from..]) {
+            if (!replayed_outer || entry.overlay_depth >= depth) && visibility(entry.layer).unwrap_or(was_vis) {
                 let mut actual = entry.suspended.take().expect("a registration to select");
-                self.exchange_aux_raw(&mut actual);
+                Self::exchange_aux_info(self.m.info_mut(), &mut actual);
                 entry.restore = actual;
             }
         }
+
         self.m.reconcile_aux_reducibility(red_after_select, &changed_reds);
         self.aux_restore = journal;
     }
@@ -1325,9 +1468,16 @@ impl<C: Core> Elab<C> {
         self.aux_restore.extract_if(from.., |r| r.suspended.is_none()).collect()
     }
 
+    fn aux_key(r: &decl::AuxRestore) -> (u8, Name) {
+        match r {
+            decl::AuxRestore::Matcher(n, _) => (0, *n),
+            decl::AuxRestore::Sparse(n, _) => (1, *n),
+            decl::AuxRestore::Red(n, _) => (2, *n),
+        }
+    }
+
     /// Swap an auxiliary declaration's cached registration with its saved value, without updating `xcache`.
-    fn exchange_aux_raw(&mut self, r: &mut decl::AuxRestore) {
-        let info = self.m.info_mut();
+    fn exchange_aux_info(info: &mut crate::info::Info, r: &mut decl::AuxRestore) {
         match r {
             decl::AuxRestore::Matcher(n, value) => {
                 *value = match value.take() {
@@ -1350,6 +1500,43 @@ impl<C: Core> Elab<C> {
         }
     }
 
+    fn exchange_aux_red(red: &mut crate::info::Reducibility, r: &mut decl::AuxRestore) {
+        if let decl::AuxRestore::Red(n, value) = r {
+            *value = match value.take() {
+                Some(value) => red.insert(*n, value),
+                None => red.remove(n),
+            };
+        }
+    }
+
+    fn set_aux_info(info: &mut crate::info::Info, r: &decl::AuxRestore) {
+        match r {
+            decl::AuxRestore::Matcher(n, Some(v)) => { info.matchers.insert(*n, v.clone()); }
+            decl::AuxRestore::Matcher(n, None) => { info.matchers.remove(n); }
+            decl::AuxRestore::Sparse(n, Some(v)) => { info.sparse_cases_on.insert(*n, v.clone()); }
+            decl::AuxRestore::Sparse(n, None) => { info.sparse_cases_on.remove(n); }
+            decl::AuxRestore::Red(n, Some(v)) => { info.red.insert(*n, *v); }
+            decl::AuxRestore::Red(n, None) => { info.red.remove(n); }
+        }
+    }
+
+    fn set_aux_red(red: &mut crate::info::Reducibility, r: &decl::AuxRestore) {
+        if let decl::AuxRestore::Red(n, val) = r {
+            match val {
+                Some(v) => { red.insert(*n, *v); }
+                None => { red.remove(n); }
+            }
+        }
+    }
+
+    fn undo_aux_info(info: &mut crate::info::Info, mut r: decl::AuxRestore) {
+        Self::exchange_aux_info(info, &mut r);
+    }
+
+    fn exchange_aux_raw(&mut self, r: &mut decl::AuxRestore) {
+        Self::exchange_aux_info(self.m.info_mut(), r);
+    }
+
     /// Swap an auxiliary declaration's cached registration with its saved value.
     fn exchange_aux(&mut self, r: &mut decl::AuxRestore) {
         if let decl::AuxRestore::Red(n, _) = *r {
@@ -1366,7 +1553,7 @@ impl<C: Core> Elab<C> {
     fn undo_aux(&mut self, mut r: decl::AuxRestore) { self.exchange_aux(&mut r); }
 
     pub fn reset(&mut self) {
-        let large_scratch = self.in_file && self.m.st_ref().ex.local_len() >= 1 << 20;
+        let large_scratch = self.in_file && (self.m.st_ref().ex.local_len() >= 1 << 18 || self.m.has_large_scratch());
         // The info trees recorded so far outlive the declaration's terms as Lean's.
         self.freeze_info_trees();
         let forwarded = lean_meta::in_forwarded_command::<C>();
@@ -1381,10 +1568,11 @@ impl<C: Core> Elab<C> {
         } else {
             self.m.reset();
             self.reset_generation += 1;
+            self.task_made.clear();
         }
         // A file's declaration elaborates with its scope's options.
         if self.in_file {
-            for (k, v) in self.scope.options.iter() {
+            for (k, v) in self.command.scope.options.iter() {
                 self.m.opts_mut().set(k, v);
             }
         }
@@ -1392,6 +1580,7 @@ impl<C: Core> Elab<C> {
         self.branch_decls.clear();
         self.proof_branch_starts.clear();
         self.branch_realized.clear();
+        self.reused_at.clear();
         self.realized_undo.clear();
         self.replayed.clear();
         self.pending.clear();
@@ -1505,7 +1694,7 @@ impl<C: Core> Elab<C> {
         if self.m.occurs_mvar(id, v) {
             return false;
         }
-        self.m.set_assignment(id, v);
+        self.m.assign(id, v);
         true
     }
 
@@ -1707,12 +1896,12 @@ impl<C: Core> Elab<C> {
                 match r {
                     Ok(b) => Ok(b),
                     Err(ex) if ex.is_postpone() => {
-                        self.restore_elab(&s);
+                        self.restore_elab_info(&s);
                         Ok(false)
                     }
                     Err(e) if e.is_internal() || e.is_auto_bound() || e.is_abort() || e.is_abort_term() || e.is_abort_tactic() => Err(e),
                     Err(e) if postpone_on_error && !e.is_runtime() => {
-                        self.restore_elab(&s);
+                        self.restore_elab_info(&s);
                         Ok(false)
                     }
                     // An error resuming for good is logged; the term counts as done.
@@ -1858,11 +2047,7 @@ impl<C: Core> Elab<C> {
 
     /// Default instance priorities, highest first.
     fn default_prios(&self) -> Vec<u32> {
-        let mut prios: Vec<u32> = self.m.info().default_instances.values().flatten().map(|&(_, p, _)| p).collect();
-        prios.sort_unstable();
-        prios.dedup();
-        prios.reverse();
-        prios
+        self.m.info().default_instance_prios()
     }
 
     pub(super) fn synthesize_using_default_pub(&mut self) -> R<bool> {
@@ -2212,7 +2397,15 @@ impl<C: Core> Elab<C> {
             }
             // `elabTermAux`'s `expandMacroImpl?`, before implicit lambdas and elaborators: the expansion elaborated in turn.
             if let Some(x) = me.term_macro_expansion(stx)? {
-                let el = info_tree::Elaborator::Anonymous;
+                let el = if me.info.enabled {
+                    let kind = me.syntax_kind(stx);
+                    match *me.macro_candidates(kind) {
+                        [(_, _, decl)] => info_tree::Elaborator::Decl(decl),
+                        _ => info_tree::Elaborator::Anonymous,
+                    }
+                } else {
+                    info_tree::Elaborator::Anonymous
+                };
                 if me.in_pattern {
                     return me.elab_term(&x, expected, catch_postpone, implicit_lambda);
                 }
@@ -2228,14 +2421,23 @@ impl<C: Core> Elab<C> {
         })
     }
 
+    /// Lean's `Syntax.getKind` on `stx`, reusing pre-interned names for `ident` and `missing`.
+    /// Atoms intern their text on each call, so avoid calling this in hot loops over atoms.
+    pub(in crate::elab) fn syntax_kind(&mut self, stx: &Syntax) -> Name {
+        match &*stx.0 {
+            crate::syntax::Node::Node(k, _) => *k,
+            crate::syntax::Node::Ident(..) => self.k.ident,
+            crate::syntax::Node::Missing => self.k.missing,
+            crate::syntax::Node::Atom(value) => self.m.st().names.str(Name::ANON, value),
+        }
+    }
+
     /// The expansion of the term `stx` by the latest macro of its kind that applies when the module or a dependency
     /// declares one for it (Lean's own macros of a kind are the native elaborator's fallback); `None` for `by`
     /// blocks and the kinds the native elaborator takes as written (parentheses and type ascriptions).
     fn term_macro_expansion(&mut self, stx: &Syntax) -> R<Option<Syntax>> {
-        let kind = stx.kind();
-        if !matches!(&*stx.0, crate::syntax::Node::Node(..))
-            || kind == self.k.by_tactic || kind == self.k.by_tactic_
-        {
+        let kind = self.syntax_kind(stx);
+        if kind == self.k.by_tactic || kind == self.k.by_tactic_ {
             return Ok(None);
         }
         if kind == self.k.paren || kind == self.k.type_ascription {
@@ -2244,6 +2446,9 @@ impl<C: Core> Elab<C> {
         }
         if let Some(result) = self.lean_meta_expand_dependency_macro(stx) {
             return result;
+        }
+        if !matches!(&*stx.0, crate::syntax::Node::Node(..)) {
+            return Ok(None);
         }
 
         // A builtin macro that rewrites a binder or a show term must surround elaboration
@@ -2293,15 +2498,61 @@ impl<C: Core> Elab<C> {
         // `elabUsingElabFnsAux`: a postponed term is the info node's result, its hole.
         // `Syntax.getKind`: an identifier's is `ident`.
         let kind = if stx.is_ident() { self.m.st().names.of("ident") } else { stx.kind() };
-        let r = self.with_term_info_context(info_tree::Elaborator::TermKind(kind), stx, expected, |me| {
-            match (me.elab_dispatch(stx, expected), &s) {
-                (Err(ex), Some(s)) if ex.is_postpone() && me.may_postpone => {
-                    me.restore_elab(s);
-                    me.postpone_elab(stx, expected)
-                }
-                (r, _) => me.recover_elab_fn(r, expected),
+        // `elabFn.value stx expectedType?` under the handlers of `elabUsingElabFnsAux`'s inner `try`.
+        let run = |me: &mut Self, r: R<Expr>| match (r, &s) {
+            (Err(ex), Some(s)) if ex.is_postpone() && me.may_postpone => {
+                me.restore_elab(s);
+                me.postpone_elab(stx, expected)
             }
-        });
+            (r, _) => me.recover_elab_fn(r, expected),
+        };
+        let mut elaborator = info_tree::Elaborator::TermKind(kind);
+        let mut r = Err(Ex::unsupported_syntax());
+        // Lean expands parentheses and an ascription that is a `·` function before it tries an elaborator.
+        let is_macro = kind == self.k.paren || kind == self.k.type_ascription && self.has_cdot(&stx.arg(1), self.hygiene_info_of(&stx.arg(0)));
+        if !is_macro {
+            // The kind's added elaborators first: each has its info node, a partial one when it declines.
+            let elabs = match self.added_term_elabs(stx) {
+                Ok(elabs) => elabs,
+                Err(ex) => {
+                    self.depth -= 1;
+                    return self.recover_elab_fn(Err(ex), expected);
+                }
+            };
+            for (f, decl) in elabs.iter().flat_map(|e| e.added.iter().copied()) {
+                r = self.with_added_term_info_context(info_tree::Elaborator::Decl(decl), stx, expected, |me| {
+                    let result = me.lean_meta_term_with(stx, expected, f);
+                    run(me, result)
+                });
+                if !r.as_ref().is_err_and(Ex::is_unsupported_syntax) {
+                    break;
+                }
+            }
+            if let Some(builtin) = elabs.and_then(|e| e.builtin) {
+                elaborator = info_tree::Elaborator::Decl(builtin);
+            }
+        }
+        // The builtin (the native one) after.
+        if r.as_ref().is_err_and(Ex::is_unsupported_syntax) {
+            if self.info.enabled {
+                if kind == self.k.match_ && !self.is_syntax_match(stx) {
+                    // `match` has two builtin elaborators. The first, for quotations, leaves this one to the second.
+                    if !self.in_pattern {
+                        let first = info_tree::Elaborator::Decl(self.m.n("Lean.Elab.Term.Quotation.elabMatchSyntax"));
+                        let info = self.mk_partial_term_info(first, stx, expected, None);
+                        self.push_info_leaf(info);
+                    }
+                    elaborator = info_tree::Elaborator::Decl(self.m.n("Lean.Elab.Term.elabMatch"));
+                } else if is_macro {
+                    let expand = if kind == self.k.paren { "Lean.Elab.Term.expandParen" } else { "Lean.Elab.Term.expandTypeAscription" };
+                    elaborator = info_tree::Elaborator::Decl(self.m.n(expand));
+                }
+            }
+            r = self.with_term_info_context(elaborator, stx, expected, |me| {
+                let result = me.elab_dispatch(stx, expected);
+                run(me, result)
+            });
+        }
         let r = match r {
             Err(ex) if ex.is_unsupported_syntax() => self.elab_term_without_builtin(stx, expected, s.as_ref(), catch_postpone, implicit_lambda),
             r => r,
@@ -2337,8 +2588,8 @@ impl<C: Core> Elab<C> {
     fn save_term_context(&self) -> SavedTermContext {
         SavedTermContext {
             err_to_sorry: self.err_to_sorry,
-            opens: self.scope.opens.clone(),
-            scope_options: self.scope.options.clone(),
+            opens: self.command.scope.opens.clone(),
+            scope_options: self.command.scope.options.clone(),
             inherited_options: lean_meta::SavedOptions::capture(),
             reader: self.term_reader.clone(),
             options: *self.m.opts(),
@@ -2352,8 +2603,8 @@ impl<C: Core> Elab<C> {
         let outer = self.m.lctx();
         let lctx = self.m.mdecl(id).lctx;
         self.m.set_lctx(lctx);
-        let opens = std::mem::replace(&mut self.scope.opens, context.opens.clone());
-        let scope_options = std::mem::replace(&mut self.scope.options, context.scope_options.clone());
+        let opens = std::mem::replace(&mut self.command.scope.opens, context.opens.clone());
+        let scope_options = std::mem::replace(&mut self.command.scope.options, context.scope_options.clone());
         let options = std::mem::replace(self.m.opts_mut(), context.options);
         let levels = std::mem::replace(&mut self.level_names, context.level_names.clone());
         let decl = std::mem::replace(&mut self.decl_name, context.decl_name);
@@ -2365,8 +2616,8 @@ impl<C: Core> Elab<C> {
         self.decl_name = decl;
         self.level_names = levels;
         *self.m.opts_mut() = options;
-        self.scope.options = scope_options;
-        self.scope.opens = opens;
+        self.command.scope.options = scope_options;
+        self.command.scope.opens = opens;
         self.m.set_lctx(outer);
         r
     }
@@ -2529,10 +2780,10 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `throwTypeMismatchError header? expectedType eType e` (no header when `header` is empty).
+    /// The types go in as they are: the message has the sort of a metavariable's own type, not of its value's.
     pub(crate) fn throw_type_mismatch<T>(&mut self, header: &str, expected: Expr, et: Expr, e: Expr) -> R<T> {
-        let (ex, et, e) = (self.m.instantiate_mvars(expected), self.m.instantiate_mvars(et), self.m.instantiate_mvars(e));
         let header = if header.is_empty() { Name::ANON } else { self.m.st().names.str(Name::ANON, header) };
-        let msg = crate::meta::Msg::Throw { lean: crate::meta::LeanThrow::TypeMismatch(header), args: vec![ex, et, e] };
+        let msg = crate::meta::Msg::Throw { lean: crate::meta::LeanThrow::TypeMismatch(header), args: vec![expected, et, e] };
         Err(Ex::error(self.structured_message("Type mismatch".into(), msg)))
     }
 
@@ -2548,7 +2799,7 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `mkCoe`: the coercion, else postponed while it cannot be decided; when there is none or it fails (any
     /// exception but a runtime one), `throwTypeMismatchError`.
-    fn mk_coe(&mut self, expected: Expr, e: Expr, f: Option<Expr>, header: &str) -> R<Expr> {
+    pub(super) fn mk_coe(&mut self, expected: Expr, e: Expr, f: Option<Expr>, header: &str) -> R<Expr> {
         match self.coerce_with_info(e, expected) {
             Ok(Some(c)) => Ok(c),
             Err(ex) if ex.is_stuck() => {
@@ -2668,7 +2919,7 @@ impl<C: Core> Elab<C> {
                 let pi = self.m.mk_forall(&[a], body);
                 self.m.set_lctx(saved_lctx);
                 let Some(inst) = self.m.synth_instance(pi?)? else { return Ok(None) };
-                let coe_m = self.n("Lean.Internal.coeM");
+                let coe_m = self.m.k().coe_m;
                 let f = self.m.st().cnst(coe_m, &[u, v]);
                 let r = self.m.st().apps(f, &[m, alpha, beta, inst, monad, e]);
                 Ok(Some(self.expand_coe(r)?))
@@ -3208,6 +3459,7 @@ pub(in crate::elab) struct RealizationUndo {
     name: Name,
     branch: bool,
     asynchronous: bool,
+    added_projection: bool,
     proof_only: bool,
     export: Option<crate::modules::Exported>,
 }
@@ -3216,8 +3468,8 @@ pub(in crate::elab) struct RealizationUndo {
 /// unit that a request replays into the caller's environment.
 #[derive(Clone)]
 pub(in crate::elab) struct Realization {
-    pub(in crate::elab) consts: std::rc::Rc<[Name]>,
-    records: std::rc::Rc<[RealizationRecord]>,
+    pub(in crate::elab) consts: std::sync::Arc<[Name]>,
+    records: std::sync::Arc<[RealizationRecord]>,
 }
 
 #[derive(Clone)]
@@ -3238,13 +3490,17 @@ pub(in crate::elab) struct RealizationStart {
     replayed: usize,
 }
 
-/// A realization's entries in the module's lists of constants, auxiliary declarations, auxiliary lemmas and matchers.
+/// A memoized realization whose branch left the environment. Its declaration and compiler work return together on the
+/// first kept replay. The kernel keeps its check until the module ends (`BuildKernel::keep_module`).
 #[derive(Clone, Default)]
 pub(in crate::elab) struct HeldRealization {
     consts: Vec<crate::env::Const>,
     aux_decls: Vec<decl::AuxDecl>,
     aux_lemmas: Vec<AuxLemma>,
     matchers: Vec<matcher::ModuleMatcher>,
+    compile: Vec<CompileGroup>,
+    inlines: Vec<(Name, u8, bool)>,
+    implementations: Vec<(Name, Name)>,
 }
 
 /// The entries of `list` named `n`, taken out of it.
@@ -3264,9 +3520,9 @@ impl<C: Core> Elab<C> {
 
     /// The realization keyed on `key` made what the module's lists gained since `start`, with the constants of the
     /// memoized realizations its nested requests found: memoized for every later request, whichever branch makes it.
-    pub(in crate::elab) fn memoize_realization(&mut self, key: Name, start: RealizationStart) {
+    pub(in crate::elab) fn memoize_realization(&mut self, key: Name, start: RealizationStart, snapshot: Option<lean_rt::obj::Obj>) {
         let mut seen = rustc_hash::FxHashSet::default();
-        let consts: std::rc::Rc<[Name]> = self.replayed.get(start.replayed..).unwrap_or_default().iter().copied()
+        let consts: std::sync::Arc<[Name]> = self.replayed.get(start.replayed..).unwrap_or_default().iter().copied()
             .chain(self.effects.consts.get(start.consts..).unwrap_or_default().iter().map(|c| c.name))
             .chain(self.aux_decls.get(start.aux_decls..).unwrap_or_default().iter().map(|d| d.name))
             .filter(|&n| seen.insert(n)).collect();
@@ -3275,8 +3531,8 @@ impl<C: Core> Elab<C> {
             .map(RealizationRecord::Installed)
             .chain(self.new_entries.visible_since(start.pending).cloned().map(RealizationRecord::Pending))
             .collect();
-        self.realized_consts.extend(consts.iter().copied());
-        self.realized_by.insert(key, Realization { consts, records });
+        self.command.realized_consts.extend(consts.iter().copied());
+        self.command.realized_by.insert(key, Realization { consts, records }, snapshot);
     }
 
     /// The realizations among the module's constants that the environment Lean code goes on with left (`held`): their
@@ -3290,25 +3546,41 @@ impl<C: Core> Elab<C> {
 
     /// Realization `n`, made on a branch the module's environment left, leaves the module's lists and stays held.
     fn hold_realization(&mut self, n: Name) {
+        if self.branch_realized.remove(&n) {
+            self.unlinted_realizations.remove(&n);
+            self.realized_undo.push(RealizationUndo {
+                name: n,
+                branch: true,
+                asynchronous: self.command.async_realized.contains(&n),
+                added_projection: false,
+                proof_only: false,
+                export: None,
+            });
+        }
         let held = HeldRealization {
             consts: take_named(&mut self.effects.consts, n, |c| c.name),
             aux_decls: self.aux_decls.extract_from(0, |d| d.name == n).collect(),
             aux_lemmas: self.module_aux_lemmas.extract_from(0, |l| l.name == n).collect(),
             matchers: self.module_matchers.extract_from(0, |m| m.name == n).collect(),
+            compile: self.compile_queue.extract_if(.., |g| g.names.contains(&n)).collect(),
+            inlines: self.inline_marks.extract_if(.., |m| m.0 == n).collect(),
+            implementations: self.implemented_by.extract_if(.., |m| m.0 == n).collect(),
         };
         if !held.aux_decls.is_empty() {
             self.m.retract_pending_decide(&[n]);
         }
-        self.unregister_name_prefixes(n);
-        if !(held.consts.is_empty() && held.aux_decls.is_empty() && held.aux_lemmas.is_empty() && held.matchers.is_empty()) {
-            self.held_realizations.insert(n, held);
+        if !(held.consts.is_empty() && held.aux_decls.is_empty() && held.aux_lemmas.is_empty() && held.matchers.is_empty()
+            && held.compile.is_empty() && held.inlines.is_empty() && held.implementations.is_empty())
+            || !self.command.held_realizations.contains_key(&n)
+        {
+            self.command.held_realizations.insert(n, held);
         }
     }
 
     /// A request found the memoized realization keyed on `key`: its constants are replayed into the Lean caller's
     /// environment, and an enclosing realization's.
     pub(in crate::elab) fn note_replay(&mut self, key: Name) {
-        if let Some(r) = self.realized_by.get(&key) {
+        if let Some(r) = self.command.realized_by.get(&key) {
             self.replayed.extend(r.consts.iter().copied());
         }
     }
@@ -3318,20 +3590,20 @@ impl<C: Core> Elab<C> {
         if n == owner { return; }
         let owner = RealizationOwner { name: owner, installation: self.m.engine().branch_installation(owner) };
         let installation = self.m.env().index_of(n).filter(|_| !self.m.branch_hides(n));
-        let owners = self.realized_for.entry(n).or_default();
+        let owners = self.command.realized_for.entry(n).or_default();
         if let Some((_, previous)) = owners.iter_mut().find(|entry| entry.0 == installation) {
             if previous.name != owner.name || *previous == owner { return; }
             *previous = owner;
         } else {
             owners.push((installation, owner));
-            let owned = self.realizations_of.entry(owner.name).or_default();
+            let owned = self.command.realizations_of.entry(owner.name).or_default();
             if !owned.contains(&n) { owned.push(n); }
         }
-        self.realization_owners_generation += 1;
+        self.command.realization_owners_generation += 1;
     }
 
     fn realization_owner(&self, n: Name, installation: Option<usize>) -> Option<RealizationOwner> {
-        let owners = self.realized_for.get(&n)?;
+        let owners = self.command.realized_for.get(&n)?;
         owners.iter().find(|&&(at, _)| at == installation)
             .or_else(|| owners.iter().find(|&&(at, _)| at.is_none())).map(|&(_, owner)| owner)
     }
@@ -3341,7 +3613,7 @@ impl<C: Core> Elab<C> {
         let mut out: Vec<Name> = Vec::new();
         let mut todo: Vec<Name> = gone.to_vec();
         while let Some(o) = todo.pop() {
-            for &r in self.realizations_of.get(&o).map(|v| v.as_slice()).unwrap_or_default() {
+            for &r in self.command.realizations_of.get(&o).map(|v| v.as_slice()).unwrap_or_default() {
                 if !gone.contains(&r) && !out.contains(&r) {
                     out.push(r);
                     todo.push(r);
@@ -3354,34 +3626,34 @@ impl<C: Core> Elab<C> {
     /// Realized constants `left` are no realizations of the module any more: a request realizes them again.
     pub(in crate::elab) fn forget_realizations(&mut self, left: &[Name]) {
         for n in left {
-            self.realized_consts.remove(n);
+            self.command.realized_consts.remove(n);
             self.branch_realized.remove(n);
-            self.async_realized.remove(n);
-            self.held_realizations.remove(n);
-            self.realized_by.remove(n);
-            if let Some(owners) = self.realized_for.remove(n) {
-                self.realization_owners_generation += 1;
+            self.command.async_realized.remove(n);
+            self.command.held_realizations.remove(n);
+            self.command.realized_by.remove(n);
+            if let Some(owners) = self.command.realized_for.remove(n) {
+                self.command.realization_owners_generation += 1;
                 for (_, owner) in owners {
-                    if let Some(v) = self.realizations_of.get_mut(&owner.name) {
+                    if let Some(v) = self.command.realizations_of.get_mut(&owner.name) {
                         v.retain(|x| x != n);
                     }
                 }
             }
         }
-        self.realized_by.retain(|_, r| !r.consts.iter().any(|m| left.contains(m)));
+        self.command.realized_by.forget_containing(left);
     }
 
     /// The constants of the memoized realization that made `n`: the one keyed on `n`, or one that made it nested. None
     /// once a restore of the native environment took `n` back (`dropped_realized`): the next request realizes it again.
-    pub(in crate::elab) fn realization_of(&self, n: Name) -> Option<std::rc::Rc<[Name]>> {
-        if !self.realized_consts.contains(&n) || self.dropped_realized.contains(&n) || self.m.find(n).is_none() { return None; }
-        if let Some(r) = self.realized_by.get(&n) && r.consts.contains(&n) { return Some(r.consts.clone()); }
-        self.realized_by.values().find(|r| r.consts.contains(&n)).map(|r| r.consts.clone())
+    pub(in crate::elab) fn realization_of(&self, n: Name) -> Option<std::sync::Arc<[Name]>> {
+        if !self.command.realized_consts.contains(&n) || self.command.dropped_realized.contains(&n) || self.m.find(n).is_none() { return None; }
+        if let Some(r) = self.command.realized_by.get(&n) && r.consts.contains(&n) { return Some(r.consts.clone()); }
+        self.command.realized_by.values().find(|r| r.consts.contains(&n)).map(|r| r.consts.clone())
     }
 
     /// Replay the records of the memo keyed on `n` in the caller's layer, including entries awaiting publication.
     pub(in crate::elab) fn replay_realization_records(&mut self, n: Name) {
-        let Some(realization) = self.realized_by.get(&n) else { return };
+        let Some(realization) = self.command.realized_by.get(&n) else { return };
         for entry in realization.records.clone().iter() {
             let (RealizationRecord::Installed(r) | RealizationRecord::Pending(r)) = entry;
             if self.effects.entries.contains(r) || self.new_entries.contains(r) {
@@ -3394,7 +3666,7 @@ impl<C: Core> Elab<C> {
     /// Copy the records of the memo keyed on `n` into the current layer, for an environment that sees none of the
     /// layers holding them (`Environment.replayConsts` onto an environment the realization's branch is not on).
     pub(in crate::elab) fn copy_realization_records(&mut self, n: Name) {
-        let Some(realization) = self.realized_by.get(&n) else { return };
+        let Some(realization) = self.command.realized_by.get(&n) else { return };
         for entry in realization.records.clone().iter() {
             self.install_realization_record(entry);
         }
@@ -3412,7 +3684,7 @@ impl<C: Core> Elab<C> {
 
     /// Restore a held realization's records in the native request's environment layer.
     pub(in crate::elab) fn restore_held_realization(&mut self, n: Name) {
-        let held = self.held_realizations.contains_key(&n);
+        let held = self.command.held_realizations.contains_key(&n);
         self.restore_realization(n);
         if held {
             self.replay_realization_records(n);
@@ -3422,30 +3694,42 @@ impl<C: Core> Elab<C> {
     /// Realized constant `n` is on the caller's branch, and its held entries are the module's again until a command
     /// exports them or leaves the environment again.
     pub(in crate::elab) fn restore_realization(&mut self, n: Name) {
-        // One an earlier declaration's asynchronous proof made is this branch's now.
-        if self.async_realized.contains(&n) && !self.branch_realized.contains(&n) {
+        let was_async = self.command.async_realized.contains(&n);
+        let is_held = self.command.held_realizations.contains_key(&n);
+        if let Some(held) = self.command.held_realizations.get(&n).cloned() {
+            // Nested realization contexts can see different branches of
+            // the same command. Only the first insertion queues its work.
+            let restore_const = !held.consts.is_empty() && !self.effects.consts.iter().any(|c| c.name == n);
+            let restore_aux = !held.aux_decls.is_empty() && !self.aux_decls.iter().any(|d| d.name == n);
+            if restore_const || restore_aux {
+                self.compile_queue.extend(held.compile);
+                self.inline_marks.extend(held.inlines);
+                self.implemented_by.extend(held.implementations);
+            }
+            if restore_const {
+                // An earlier discarded command cannot put the realization on the main branch. If the first kept
+                // request is in a proof, a reserved name reaches the public view through `allRealizations`.
+                if self.async_proof.is_some()
+                    && !was_async
+                    && let Some(c) = held.consts.first()
+                    && let Some(owner) = self.realization_owner(n, self.m.env().index_of(n))
+                    && self.reserved_name(n).is_some()
+                {
+                    let export = self.realized_export(owner.name, c, false);
+                    if self.m.adopt_const(c, export) {
+                        self.note_realized(n);
+                    }
+                }
+                self.effects.consts.extend(held.consts);
+            }
+            if restore_aux { self.aux_decls.extend(held.aux_decls); }
+            if !self.module_aux_lemmas.iter().any(|l| l.name == n) { self.module_aux_lemmas.extend(held.aux_lemmas); }
+            if !self.module_matchers.iter().any(|m| m.name == n) { self.module_matchers.extend(held.matchers); }
+        }
+        // One an earlier declaration's asynchronous proof made, or a rolled-back Lean frame held, is this branch's now.
+        if (was_async || is_held) && !self.branch_realized.contains(&n) {
             self.note_realized(n);
         }
-        let Some(held) = self.held_realizations.get(&n).cloned() else { return };
-        if !self.effects.consts.iter().any(|c| c.name == n) {
-            // An earlier discarded command cannot put the realization on the main branch. If the first kept
-            // request is in a proof, a reserved name reaches the public view through `allRealizations`.
-            if self.async_proof
-                && !self.async_realized.contains(&n)
-                && let Some(c) = held.consts.first()
-                && let Some(owner) = self.realization_owner(n, self.m.env().index_of(n))
-                && self.reserved_name(n).is_some()
-            {
-                let export = self.realized_export(owner.name, c, false);
-                if self.m.adopt_const(c, export) {
-                    self.note_realized(n);
-                }
-            }
-            self.effects.consts.extend(held.consts);
-        }
-        if !self.aux_decls.iter().any(|d| d.name == n) { self.aux_decls.extend(held.aux_decls); }
-        if !self.module_aux_lemmas.iter().any(|l| l.name == n) { self.module_aux_lemmas.extend(held.aux_lemmas); }
-        if !self.module_matchers.iter().any(|m| m.name == n) { self.module_matchers.extend(held.matchers); }
     }
 }
 
@@ -3463,7 +3747,7 @@ impl<C: Core> Elab<C> {
     /// `f` with the simp sets' scope here: the namespaces whose scoped entries are active and the module being
     /// elaborated.
     pub(crate) fn with_simp_scope<T>(&self, f: impl FnOnce(&crate::info::SimpScope) -> T) -> T {
-        let active = |ns: Name| self.scope.active.contains(&ns);
+        let active = |ns: Name| self.command.scope.active.contains(&ns);
         f(&crate::info::SimpScope { active: &active, current: self.m.current_module() })
     }
 }
@@ -3474,3 +3758,221 @@ impl<C: Core> Elab<C> {
 pub(crate) fn return_freed_memory() { crate::kernel::worker::collect_pages(); }
 
 pub(crate) fn allocator_after_fork() { crate::kernel::worker::allocator_after_fork(); }
+
+#[cfg(test)]
+mod aux_layer_tests {
+    use super::*;
+    use crate::env::{Const, Env, Kind, Store};
+    use crate::info::{ClassInfo, Info, MatcherInfo, Red};
+    use crate::meta::Meta;
+    use crate::record::{MODULE_LAYER, Record};
+    use std::rc::Rc;
+
+    fn test_elab() -> Elab<Meta> {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
+        let module = m.n("Module");
+        let mut modules = crate::modules::Modules::empty();
+        modules.add_module(module, &[], true);
+        m.modules = Some(modules);
+        m.enter_module(module);
+        let class = m.n("Class");
+        let prop = m.st.prop();
+        let ty = m.st.cnst(class, &[]);
+        m.add_const(Const { name: class, lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false }, crate::modules::Exported::AsIs);
+        m.info.classes.insert(class, ClassInfo::default());
+        for inst in ["inst0", "instMod"] {
+            let n = m.n(inst);
+            m.add_const(Const { name: n, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false }, crate::modules::Exported::AsIs);
+        }
+        Elab::new(m)
+    }
+
+    fn inst_record(e: &mut Elab<Meta>, name: &str, prio: u32) -> Record {
+        let class = e.m.n("Class");
+        let n = e.m.n(name);
+        Record::Instance {
+            name: n,
+            class: Some(class),
+            priority: prio.into(),
+            scope: None,
+            synth_order: vec![],
+            keys: vec!["const:Class:0".into()],
+        }
+    }
+
+    fn synth_class(e: &mut Elab<Meta>) -> Option<Name> {
+        let class = e.m.n("Class");
+        let ty = e.m.st.cnst(class, &[]);
+        let t = e.m.synth_instance(ty).unwrap()?;
+        e.m.st.const_name(t)
+    }
+
+    fn dummy_matcher(tag: u32) -> MatcherInfo {
+        MatcherInfo {
+            num_params: tag,
+            num_discrs: 1,
+            alt_num_params: vec![1, 0],
+            alt_infos: vec![],
+            uelim_pos: None,
+            discr_hnames: vec![None],
+            overlaps: vec![],
+        }
+    }
+
+    fn push_matcher(e: &mut Elab<Meta>, layer: RecordLayer, name: Name, mi: MatcherInfo) {
+        let prev = e.m.info_mut().matchers.insert(name, mi);
+        let depth = e.m.overlay_depth();
+        e.aux_restore.push(AuxRegistration {
+            layer,
+            overlay_depth: depth,
+            restore: decl::AuxRestore::Matcher(name, prev),
+            suspended: None,
+        });
+    }
+
+    fn push_red(e: &mut Elab<Meta>, layer: RecordLayer, name: Name, status: Red) {
+        let prev = e.m.info_mut().red.insert(name, status);
+        let depth = e.m.overlay_depth();
+        e.aux_restore.push(AuxRegistration {
+            layer,
+            overlay_depth: depth,
+            restore: decl::AuxRestore::Red(name, prev),
+            suspended: None,
+        });
+    }
+
+    /// An auxiliary matcher registered inside overlay A that outlives A has its `overlay_depth` lowered on
+    /// exit, so a depth-0 journal replay inside a later overlay B keeps it in B's refreshed snapshot.
+    #[test]
+    fn aux_outliving_overlay_survives_later_outer_replay() {
+        let mut e = test_elab();
+        let empty_r: Rc<[Record]> = Rc::from([]);
+        let empty_d: Rc<[(bool, Name)]> = Rc::from([]);
+        let empty_e: Rc<[(Name, Name, bool)]> = Rc::from([]);
+        let empty_red: Rc<[(Name, Red)]> = Rc::from([]);
+
+        // Depth 0: layer 1 records an instance (creates depth-0 EntryJournal).
+        let r0 = inst_record(&mut e, "inst0", 100);
+        let outer = e.m.enter_record_layer(1);
+        e.m.add_held_entry(&r0);
+        e.m.leave_record_layer(outer);
+
+        // Overlay A registers a matcher in layer 2 and exits preserving it (as `overlay::leave` does).
+        let m_a = e.m.n("mA.match_1");
+        let saved_a = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, None, &empty_red);
+        let aux_from = e.aux_restore.len();
+        push_matcher(&mut e, 2, m_a, dummy_matcher(1));
+        let made = e.aux_registrations(aux_from);
+        Core::exit_entries(&mut e.m, saved_a);
+        e.restore_aux_registrations(made);
+        e.lower_aux_overlay_depth(e.m.overlay_depth());
+        assert_eq!(e.aux_restore[0].overlay_depth, 0);
+        assert!(e.m.info().matchers.contains_key(&m_a));
+
+        // Overlay B opens; toggling depth-0 layer 1 replays from depth 0 inside B.
+        let saved_b = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, None, &empty_red);
+        e.select_native_layers(&|l| (l == 1).then_some(false));
+        assert!(e.m.info().matchers.contains_key(&m_a));
+        assert_eq!(synth_class(&mut e), None);
+        // Exiting B must still have `m_a` in `info.matchers`.
+        Core::exit_entries(&mut e.m, saved_b);
+        assert!(e.m.info().matchers.contains_key(&m_a));
+        assert_eq!(synth_class(&mut e), None);
+    }
+
+    /// Hiding/restoring a registration-only outer layer (no `EntryJournal`) from inside an overlay patches
+    /// the saved snapshot directly without replaying the overlay, preserving unjournaled `MODULE_LAYER` takes
+    /// made inside the overlay and not clobbering an overlay's own `Red` override.
+    #[test]
+    fn reg_only_outer_aux_preserves_unjournaled_module_takes_and_shadowed_red() {
+        let mut e = test_elab();
+        let empty_r: Rc<[Record]> = Rc::from([]);
+        let empty_d: Rc<[(bool, Name)]> = Rc::from([]);
+        let empty_e: Rc<[(Name, Name, bool)]> = Rc::from([]);
+        let m_reg = e.m.n("mReg.match_1");
+        let shadowed_fn = e.m.n("shadowedFn");
+        let unshadowed_fn = e.m.n("unshadowedFn");
+
+        // Depth 0: layer 1 has ONLY aux registrations (no EntryJournal).
+        push_matcher(&mut e, 1, m_reg, dummy_matcher(2));
+        push_red(&mut e, 1, shadowed_fn, Red::Irreducible);
+        push_red(&mut e, 1, unshadowed_fn, Red::Reducible);
+        assert!(e.m.entry_journals.is_empty());
+
+        // Enter Full overlay 1 overriding `shadowed_fn -> Semireducible`, plus an unjournaled MODULE_LAYER take.
+        let ov_red: Rc<[(Name, Red)]> = Rc::from([(shadowed_fn, Red::Semireducible)]);
+        let mod_inst = inst_record(&mut e, "instMod", 100);
+        let dummy_other: Rc<[Record]> = Rc::from([]);
+        let saved1 = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &dummy_other, None, None, None, &ov_red);
+        // Promote SimpOnly via an unjournaled `MODULE_LAYER` instance take.
+        let outer_mod = e.m.enter_record_layer(MODULE_LAYER);
+        e.m.add_held_entry(&mod_inst);
+        e.m.leave_record_layer(outer_mod);
+        assert!(e.m.entry_journals.is_empty(), "MODULE_LAYER take with no journals stays unjournaled");
+        let inst_mod_name = e.m.n("instMod");
+        assert_eq!(synth_class(&mut e), Some(inst_mod_name));
+
+        // Hide layer 1 from inside overlay 1.
+        e.select_native_layers(&|l| (l == 1).then_some(false));
+        assert!(!e.m.info().matchers.contains_key(&m_reg));
+        assert_eq!(e.m.info().red.get(&shadowed_fn).copied(), Some(Red::Semireducible), "overlay Red stays active");
+        assert_eq!(e.m.info().red.get(&unshadowed_fn).copied(), None);
+        assert_eq!(synth_class(&mut e), Some(inst_mod_name), "unjournaled MODULE_LAYER take survives");
+
+        // Exiting overlay 1 keeps layer 1 hidden at depth 0 (including `shadowed_fn`!).
+        Core::exit_entries(&mut e.m, saved1);
+        assert!(!e.m.info().matchers.contains_key(&m_reg));
+        assert_eq!(e.m.info().red.get(&shadowed_fn).copied(), None);
+        assert_eq!(e.m.info().red.get(&unshadowed_fn).copied(), None);
+
+        // Re-enter an overlay overriding `shadowed_fn` and restore layer 1 inside it.
+        let saved2 = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &dummy_other, None, None, None, &ov_red);
+        e.select_native_layers(&|l| (l == 1).then_some(true));
+        assert!(e.m.info().matchers.contains_key(&m_reg));
+        assert_eq!(e.m.info().red.get(&shadowed_fn).copied(), Some(Red::Semireducible));
+        assert_eq!(e.m.info().red.get(&unshadowed_fn).copied(), Some(Red::Reducible));
+        Core::exit_entries(&mut e.m, saved2);
+        assert!(e.m.info().matchers.contains_key(&m_reg));
+        assert_eq!(e.m.info().red.get(&shadowed_fn).copied(), Some(Red::Irreducible));
+        assert_eq!(e.m.info().red.get(&unshadowed_fn).copied(), Some(Red::Reducible));
+    }
+
+    /// Two auxiliary entries for the same matcher spanning `replay_start` (depth 0 and depth 1) stay in exact
+    /// LIFO order when depth 0 is hidden alongside a depth-1 journal replay.
+    #[test]
+    fn duplicate_aux_name_across_replay_boundary_keeps_lifo_restore() {
+        let mut e = test_elab();
+        let empty_r: Rc<[Record]> = Rc::from([]);
+        let empty_d: Rc<[(bool, Name)]> = Rc::from([]);
+        let empty_e: Rc<[(Name, Name, bool)]> = Rc::from([]);
+        let empty_red: Rc<[(Name, Red)]> = Rc::from([]);
+        let m_dup = e.m.n("dup.match_1");
+
+        // Depth 0: layer 1 registers `m_dup` with num_params = 1 (no depth-0 journal).
+        push_matcher(&mut e, 1, m_dup, dummy_matcher(1));
+
+        // Depth 1: layer 2 adds an instance (creating a depth-1 journal) and overrides `m_dup` with num_params = 2.
+        let saved1 = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, None, &empty_red);
+        let r0 = inst_record(&mut e, "inst0", 100);
+        let o2 = e.m.enter_record_layer(2);
+        e.m.add_held_entry(&r0);
+        e.m.leave_record_layer(o2);
+        push_matcher(&mut e, 3, m_dup, dummy_matcher(2));
+        assert_eq!(e.m.info().matchers.get(&m_dup).unwrap().num_params, 2);
+
+        // Hide layer 1 (depth 0) and layer 2 (depth 1 journal) while keeping layer 3 (depth 1 aux) visible.
+        e.select_native_layers(&|l| match l {
+            1 => Some(false),
+            2 => Some(false),
+            _ => None,
+        });
+        assert_eq!(e.m.info().matchers.get(&m_dup).unwrap().num_params, 2);
+
+        // Now hide layer 3 too: since layer 1 is hidden, `m_dup` must disappear (not revert to layer 1's value).
+        e.select_native_layers(&|l| (l == 3).then_some(false));
+        assert!(!e.m.info().matchers.contains_key(&m_dup));
+
+        Core::exit_entries(&mut e.m, saved1);
+        assert!(!e.m.info().matchers.contains_key(&m_dup));
+    }
+}

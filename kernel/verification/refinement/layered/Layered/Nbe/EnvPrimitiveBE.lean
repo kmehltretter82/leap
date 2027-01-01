@@ -717,27 +717,24 @@ theorem dense_word_clear_mask {fs : U32} (hge : DENSE_FRAME_MASK.val ≤ fs.val)
   rw [UScalar.val_and, hnot, Nat.and_two_pow_sub_one_eq_mod]
   omega
 
-theorem frame_id_spec {n : Usize} {r : U32} (h : nbe.frame_id n = ok r) :
+theorem frame_id_spec {n : Usize} {r : U32} (h : nbe.frame_id n = ok (some r)) :
     r.val = n.val ∧ r.val < 2 ^ 30 := by
   unfold nbe.frame_id at h
-  obtain ⟨o, ho, h⟩ := bind_eq_ok h
-  cases o with
-  | Err _ => simp at h
-  | Ok i =>
-    dsimp only at h
-    rw [env_link_limit_val, bind_ok] at h
-    simp only [massert] at h
-    split at h
-    · rename_i hlt
-      simp only [bind_ok] at h
-      cases Result.ok_injective h
-      have hr : r.val = n.val := by
-        unfold core.convert.num.ptr_try_from_impls.TryFromU32Usize.try_from core.num.tryFromUScalar at ho
-        split at ho
-        · cases Result.ok_injective ho; scalar_tac
-        · cases Result.ok_injective ho
-      exact ⟨hr, hlt⟩
-    · simp at h
+  rw [env_link_limit_val, bind_ok] at h
+  simp only [lift, bind_ok] at h
+  split at h
+  · rename_i hlt
+    change n.val < (UScalar.cast .Usize 1073741824#u32).val at hlt
+    rw [cast_u32_usize_val] at hlt
+    change n.val < 2 ^ 30 at hlt
+    cases Option.some.inj (Result.ok_injective h)
+    have eq : (UScalar.cast .U32 n).val = n.val := by
+      change (n.bv.setWidth 32).toNat = n.bv.toNat
+      rw [BitVec.toNat_setWidth]
+      change n.bv.toNat < 2 ^ 30 at hlt
+      exact Nat.mod_eq_of_lt (by omega)
+    exact ⟨eq, eq.symm ▸ hlt⟩
+  · cases Result.ok_injective h
 
 private theorem range_next_u32_ge {iter : core.ops.range.Range U32}
     (hge : iter.«end».val ≤ iter.start.val) :
@@ -778,11 +775,11 @@ private abbrev copyChain (e : nbe.Engine) (scratch : Bool)
     (iter : core.ops.range.Range U32) (s : nbe.Store) (cur : nbe.EnvId) :=
   nbe.Engine.extend_inner_loop iter e.t e.env e.context s e.params e.locals
     e.local_binders e.local_infer e.local_eval e.local_values e.scope e.unsafe_
-    e.known e.config e.string_expansion_supported e.eager e.native e.wanted e.d e.depth
+    e.known e.config e.string_expansion_supported e.eager e.native e.wide_inference e.wide_remaining e.wanted e.d e.depth
     e.depth_limit e.budget e.admission e.in_whnf e.first_trial_env e.trial_evals
-    e.region_at e.region e.dropped_whnf_fps e.region_subst_keys e.closures e.probe
+    e.region_at e.region e.dropped_whnf_fps e.region_subst_keys e.closures e.spine_search e.retry e.probe
     e.aborted e.failure scratch parent value hash slot slot p len base bn run id
-    start cur (toStr "environment length overflow") limit
+    start cur (toStr "environment length overflow") limit (toStr "dense frame fits")
 
 /-- `extend_inner_loop` walks `k` steps along a `cons`-chain from `cur` to `baseId`,
 appending the `k` encountered `n.value` handles to `s.frame_values`.
@@ -1918,7 +1915,8 @@ private noncomputable def buildDense (self : nbe.Engine) (ei : ExtIndex)
   if i6 < i8
   then
     let i9 := alloc.vec.Vec.len self.s.frame_values
-    let start ← nbe.frame_id i9
+    let start? ← nbe.frame_id i9
+    let start ← core.option.Option.expect start? (toStr "dense frame fits")
     let i10 ← lift (UScalar.cast .Usize p.len)
     let i11 ← lift (Usize.wrapping_add i10 1#usize)
     let v ←
@@ -2106,7 +2104,13 @@ private theorem extend_dense_branch {e e' : nbe.Engine}
           simp only [UScalar.max, UScalarTy.numBits, bits] <;> omega
       omega
     simp only [Aeneas.Std.bind_assoc] at h
-    obtain ⟨start, hstart, h⟩ := bind_eq_ok h
+    obtain ⟨start?, hstart, h⟩ := bind_eq_ok h
+    obtain ⟨start, hexpect, h⟩ := bind_eq_ok h
+    have hs : start? = some start := by
+      cases start? with
+      | none => simp [core.option.Option.expect] at hexpect
+      | some x => exact congrArg some (Result.ok_injective hexpect)
+    rw [hs] at hstart
     obtain ⟨hstartVal, _⟩ := frame_id_spec hstart
     have hstartLen : start.val = e.s.frame_values.val.length := by
       simpa [alloc.vec.Vec.len] using hstartVal
@@ -2495,7 +2499,9 @@ theorem heartbeat_spec {e e' : nbe.Engine} {r : core.result.Result Unit nbe.Fail
 
 theorem charge_probe_spec {e e' : nbe.Engine} {r : core.result.Result Unit nbe.Fail}
     (h : nbe.Engine.charge_probe e = ok (r, e')) :
-    e' = { e with budget := e'.budget, probe := e'.probe, aborted := e'.aborted, failure := e'.failure } := by
+    e' = { e with
+      budget := e'.budget, spine_search := e'.spine_search,
+      probe := e'.probe, aborted := e'.aborted, failure := e'.failure } := by
   unfold nbe.Engine.charge_probe at h
   obtain ⟨⟨r1, e1⟩, hhb, h⟩ := bind_eq_ok h
   have he1 := (heartbeat_spec hhb).1
@@ -2512,21 +2518,25 @@ theorem charge_probe_spec {e e' : nbe.Engine} {r : core.result.Result Unit nbe.F
     | some left =>
       simp [hp] at h
       split at h
-      · obtain ⟨_, _, h⟩ := bind_eq_ok h
-        obtain ⟨⟨_, e2⟩, hfail, h⟩ := bind_eq_ok h
-        obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        have hf := engine_fail_spec _ hfail
-        rw [hf, he1]
+      · obtain ⟨⟨_, expired⟩, _, h⟩ := bind_eq_ok h
+        cases expired
+        all_goals
+          obtain ⟨_, _, h⟩ := bind_eq_ok h
+          obtain ⟨⟨_, e2⟩, hfail, h⟩ := bind_eq_ok h
+          obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+          rw [engine_fail_spec _ hfail, he1]
       · simp only [lift, bind_ok] at h
         obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
         rw [he1]
 
 /-- `charge_probe_spec` over the twin's pure core: its heartbeat (a poll site) enters through
-`heartbeat_specP`, and the engine moves only in budget, probe, aborted and failure. -/
+`heartbeat_specP`, and only the budget, spine search, probe, abort flag and failure can change. -/
 theorem charge_probe_specP {q : Cursor pureSignature}
     {e e' : nbe.Engine} {r : core.result.Result Unit nbe.Fail}
     (h : bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.charge_probe e) q = ok (r, e')) :
-    e' = { e with budget := e'.budget, probe := e'.probe, aborted := e'.aborted, failure := e'.failure } := by
+    e' = { e with
+      budget := e'.budget, spine_search := e'.spine_search,
+      probe := e'.probe, aborted := e'.aborted, failure := e'.failure } := by
   obtain ⟨rest, h⟩ := of_bodyAt h
   unfold Leap.Host.Twin.Body.Kernel.nbe.Engine.charge_probe at h
   obtain ⟨⟨r1, e1⟩, q1, hhbT, h⟩ := body_bind_ok h
@@ -2545,11 +2555,13 @@ theorem charge_probe_specP {q : Cursor pureSignature}
     | some left =>
       simp [hp] at h
       split at h
-      · obtain ⟨_, _, h⟩ := bind_eq_ok h
-        obtain ⟨⟨_, e2⟩, hfail, h⟩ := bind_eq_ok h
-        obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        have hf := engine_fail_spec _ hfail
-        rw [hf, he1]
+      · obtain ⟨⟨_, expired⟩, _, h⟩ := bind_eq_ok h
+        cases expired
+        all_goals
+          obtain ⟨_, _, h⟩ := bind_eq_ok h
+          obtain ⟨⟨_, e2⟩, hfail, h⟩ := bind_eq_ok h
+          obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+          rw [engine_fail_spec _ hfail, he1]
       · simp only [lift, bind_ok] at h
         obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
         rw [he1]

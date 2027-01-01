@@ -1,3 +1,4 @@
+import Layered.Stateful.PollTrace
 import Layered.Nbe.Physical.Knot
 import Layered.Stateful.EngineFrame
 import Layered.Stateful.KeyDispatch
@@ -6,17 +7,17 @@ import LeapRefinement.Host.Twin.Bodies.L006_0
 import LeapRefinement.Host.Twin.Bodies.L007_0
 import LeapRefinement.Host.Twin.Bodies.L012_0
 import LeapRefinement.Host.Twin.Bodies.L016_0
-import LeapRefinement.Host.Twin.Bodies.L022_0
 import LeapRefinement.Host.Twin.Bodies.L023_0
 import LeapRefinement.Host.Twin.Bodies.L024_0
 import LeapRefinement.Host.Twin.Bodies.L025_0
-import LeapRefinement.Host.Twin.Bodies.L027_0
+import LeapRefinement.Host.Twin.Bodies.L026_0
+import LeapRefinement.Host.Twin.Bodies.L028_0
 
 /-!
 # Shared Evaluator False-Poll Simulation, Cancellation, Physical Frame, and Name Preservation Interface (`EvalPollSim`)
 
 Specification and helper module (placed strictly below `Layered.Stateful.Inductive`) for the
-shared `Body.mutual_spec` run induction over the 150-member evaluator mutual group
+shared `Body.mutual_spec` run induction over the 151-member evaluator mutual group
 (`Leap.Host.Twin.Body.Kernel.nbe.*`, `L014_0`), the `check.Checker` wrappers above it, and the
 four polling `check.Checker.telescope` instantiations.
 
@@ -29,13 +30,13 @@ four polling `check.Checker.telescope` instantiations.
    (`EngineEqModToken` / `CheckerEqModToken` / `InEqModToken` / `OutEqModToken`), preserving
    `EvalTransferWF`, `TermsPrefix`, `env`, `context`, and `RecordedModeOK`. No entry restriction on
    `probe`/`aborted`/`wanted`/`native`.
-3. **Token comparison across the 150-member group (`InEqModToken` / `OutEqModToken`):**
+3. **Token comparison across the 151-member group (`InEqModToken` / `OutEqModToken`):**
    - `limits.CancelToken` sits only at `budget.cancel` within `nbe.Engine` / `check.Checker`, and
      inside the two `def` closure aliases `conv_pis.closure` and `conv_lambdas.closure`. Explicit `EqModToken` instances on both closure aliases cover all
-     150 member inputs (`InEqModToken`).
-   - For 148 of the 150 member outputs, `OutEqModToken` is structural `EqModToken.rel` synthesized
+     151 member inputs (`InEqModToken`).
+   - For 149 of the 151 member outputs, `OutEqModToken` is structural `EqModToken.rel` synthesized
      at each concrete member type, matching `Result`, `Option`, and all 20 `Sum` outputs tagwise
-     (including `probe_spines_loop`'s `.inl` engine and `.inr` flattened `limits.Budget`, and the
+     (including the engine on each exit from `probe_spines_loop`, and the
      6 range-loop identity writebacks).
    - For the two conversion closure writebacks (`conv_lambdas` and `conv_pis`), `OutEqModToken`
      compares the verdicts `Result Bool Fail` by equality and applies each side's third writeback
@@ -81,46 +82,6 @@ open Layered.Sim Layered.Terms Layered.Check Layered.Nbe.Physical
 namespace Layered.Stateful.EvalPollSim
 
 /-! ### 1. Whole-cursor poll predicates and prefix cutting (`Body.eval_truncate`) -/
-
-/-- A single pure-host reply is not a `true` cancellation poll. -/
-def NoTruePoll (r : ReplyAt pureSignature) : Prop :=
-  ∀ tok b tok' tk, r = ⟨.cancelPoll, tok, (b, tok'), tk⟩ → b = false
-
-/-- Every cancellation poll in the consumed cursor `used` answered `false`. -/
-abbrev AllFalsePolls (used : Cursor pureSignature) : Prop :=
-  AllReplies NoTruePoll used
-
-/-- Some cancellation poll in the consumed cursor `used` answered `true`. -/
-def HasTruePoll (used : Cursor pureSignature) : Prop :=
-  ∃ tok tok' tk, ⟨.cancelPoll, tok, (true, tok'), tk⟩ ∈ used
-
-theorem allFalsePolls_append {u₁ u₂ : Cursor pureSignature} :
-    AllFalsePolls (u₁ ++ u₂) ↔ AllFalsePolls u₁ ∧ AllFalsePolls u₂ := by
-  constructor
-  · intro h
-    exact ⟨fun r hr => h r (List.mem_append_left u₂ hr),
-           fun r hr => h r (List.mem_append_right u₁ hr)⟩
-  · rintro ⟨h₁, h₂⟩ r hr
-    rcases List.mem_append.mp hr with hr | hr
-    · exact h₁ r hr
-    · exact h₂ r hr
-
-theorem allFalsePolls_iff_not_hasTruePoll (used : Cursor pureSignature) :
-    AllFalsePolls used ↔ ¬ HasTruePoll used := by
-  constructor
-  · rintro hall ⟨tok, tok', tk, hmem⟩
-    have := hall _ hmem tok true tok' tk rfl
-    cases this
-  · intro hnot r hr tok b tok' tk hreq
-    cases b with
-    | false => rfl
-    | true => exact absurd ⟨tok, tok', tk, hreq ▸ hr⟩ hnot
-
-theorem allFalsePolls_or_hasTruePoll (used : Cursor pureSignature) :
-    AllFalsePolls used ∨ HasTruePoll used := by
-  by_cases h : HasTruePoll used
-  · exact .inr h
-  · exact .inl ((allFalsePolls_iff_not_hasTruePoll used).mpr h)
 
 /-- Cut a run `body.eval body.entry q = .ok (out, rest)` to its exact consumed prefix `used`
 (`Body.eval_truncate`, `Host/SessionPoolBody.lean:286`), preserving `LegalReply`. -/
@@ -252,8 +213,7 @@ instance {α : Type} [EqModToken α] : EqModToken (Option α) where
   trans := fun {x y z} h₁ h₂ => by
     cases x <;> cases y <;> cases z <;> first | exact EqModToken.trans h₁ h₂ | exact False.elim h₁ | exact False.elim h₂ | trivial
 
-/-- Tagwise `Sum` lifting, covering all 20 `Sum`-returning members of `L014_0` (including
-`probe_spines_loop`'s `.inl (decided, e)` and `.inr` tuple carrying a bare `limits.Budget`). -/
+/-- Tagwise lifting compares the returned engine on either exit from a spine probe. -/
 instance {α β : Type} [EqModToken α] [EqModToken β] : EqModToken (_root_.Sum α β) where
   rel
     | .inl a, .inl b => EqModToken.rel a b
@@ -290,7 +250,7 @@ private abbrev EvaluatorIn := Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.sc
 private abbrev EvaluatorOut := Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.Out
 
 /-- Structural token equality on each concrete evaluator input type. -/
-def InEqModToken (i : Fin 150) :
+def InEqModToken (i : Fin 151) :
     EvaluatorIn i →
     EvaluatorIn i → Prop :=
   @EqModToken.rel _ ((key_carrier% EqModToken
@@ -298,7 +258,7 @@ def InEqModToken (i : Fin 150) :
 
 /-- Structural token equality on evaluator outputs, with the `back2` relations
 for the two conversion closure writebacks. -/
-def OutEqModToken (i : Fin 150) :
+def OutEqModToken (i : Fin 151) :
     EvaluatorOut i →
     EvaluatorOut i → Prop :=
   if h : i = Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut.index then
@@ -310,7 +270,7 @@ def OutEqModToken (i : Fin 150) :
       EvaluatorOut) i)
 
 /-! Definitional sanity checks verifying that concrete-index synthesis picks the intended
-non-`Eq` relations on `Sum` outputs, flattened `Budget`, and both conversion closures. -/
+non-`Eq` relations on `Sum` outputs and both conversion closures. -/
 
 theorem inEqModToken_conv_lambdas_call_mut
     (c₁ c₂ : nbe.Engine.conv_lambdas.closure) (u₁ u₂ : Unit) :
@@ -343,33 +303,14 @@ theorem outEqModToken_probe_spines_loop_inl (b₁ b₂ : Bool) (e₁ e₂ : nbe.
     OutEqModToken Engine.probe_spines_loop.index (.inl (b₁, e₁)) (.inl (b₂, e₂)) =
       (b₁ = b₂ ∧ EngineEqModToken e₁ e₂) := rfl
 
-theorem outEqModToken_probe_spines_loop_inr_budget
-    {r₁ r₂ : core.result.Result Bool nbe.Fail} {t₁ t₂ : term.Terms}
-    {pk₁ pk₂ : Slice scope_backend.PackedNode} {ex₁ ex₂ : Slice (Array U32 2#usize)}
-    {dm₁ dm₂ : Slice env.DeclMeta} {ev₁ ev₂ : env.Environment}
-    {cx₁ cx₂ : synthetic.Context} {st₁ st₂ : nbe.Store}
-    {ps₁ ps₂ : alloc.vec.Vec U32} {lc₁ lc₂ : alloc.vec.Vec (U32 × Option U32)}
-    {lb₁ lb₂ : alloc.vec.Vec (U32 × U32)} {li₁ li₂ le₁ le₂ : table.Table nbe.V}
-    {lv₁ lv₂ : alloc.vec.Vec (Option nbe.V)} {sc₁ sc₂ : U32} {us₁ us₂ : Bool}
-    {kn₁ kn₂ : nbe.Known} {cf₁ cf₂ : limits.Config} {se₁ se₂ : Option Bool} {eg₁ eg₂ : Bool}
-    {nv₁ nv₂ : nbe.Native} {wn₁ wn₂ : Option U32} {d₁ d₂ dp₁ dp₂ dl₁ dl₂ : U32}
-    {bg₁ bg₂ : limits.Budget} {ad₁ ad₂ : nbe.reduction.Admission} {iw₁ iw₂ : Bool}
-    {ft₁ ft₂ : U32} {te₁ te₂ : alloc.vec.Vec nbe.reduction.Evaluation}
-    {at₁ at₂ : Usize} {rg₁ rg₂ : Option nbe.region.RegionFrame}
-    {fp₁ fp₂ : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {sk₁ sk₂ : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {bc₁ bc₂ : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V
-      rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {ab₁ ab₂ : Bool} {fl₁ fl₂ : Option nbe.Failure}
+theorem outEqModToken_probe_spines_loop_inr
+    {r₁ r₂ : core.result.Result Bool nbe.Fail} {en₁ en₂ : nbe.Engine}
     {it₁ it₂ : core.ops.range.Range Usize}
     {bk₁ bk₂ : core.ops.range.Range Usize → core.ops.range.Range Usize}
     (h : OutEqModToken Engine.probe_spines_loop.index
-      (.inr (r₁, t₁, pk₁, ex₁, dm₁, ev₁, cx₁, st₁, ps₁, lc₁, lb₁, li₁, le₁, lv₁, sc₁, us₁,
-             kn₁, cf₁, se₁, eg₁, nv₁, wn₁, d₁, dp₁, dl₁, bg₁, ad₁, iw₁, ft₁, te₁, at₁, rg₁, fp₁, sk₁, bc₁, ab₁, fl₁, it₁, bk₁))
-      (.inr (r₂, t₂, pk₂, ex₂, dm₂, ev₂, cx₂, st₂, ps₂, lc₂, lb₂, li₂, le₂, lv₂, sc₂, us₂,
-             kn₂, cf₂, se₂, eg₂, nv₂, wn₂, d₂, dp₂, dl₂, bg₂, ad₂, iw₂, ft₂, te₂, at₂, rg₂, fp₂, sk₂, bc₂, ab₂, fl₂, it₂, bk₂))) :
-    BudgetEqModToken bg₁ bg₂ :=
-  h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+      (.inr (r₁, en₁, it₁, bk₁)) (.inr (r₂, en₂, it₂, bk₂))) :
+    EngineEqModToken en₁ en₂ :=
+  h.2.1
 
 /-- Chained recorded-mode invariant for M3 / non-`OnDemand` checker invocations:
 established by `Checker.{with_safety, new, continuing}` (`nbe.rs:1941-1952`) and preserved
@@ -799,11 +740,11 @@ def CheckerCheckedLocalFalsePollSimSpec : Prop :=
 
 The four polling `Checker.telescope` bodies in the Twin inventory are:
 1. `telescope01check_ctorclosure` (`L027_0`, `inductive.rs:1547`, `inductive.check_ctor.closure`);
-2. `telescope.i317632985.LeapRefinement.Host.Twin.Bodies.L025_0` (`inductive.rs:672`,
+2. `telescope.i317632985.LeapRefinement.Host.Twin.Bodies.L026_0` (`inductive.rs:672`,
    `inductive.ctor_fields.closure_1`);
-3. `telescope.i2108726125.LeapRefinement.Host.Twin.Bodies.L025_0` (`inductive.rs:1373`,
+3. `telescope.i2108726125.LeapRefinement.Host.Twin.Bodies.L026_0` (`inductive.rs:1373`,
    `inductive.check_ctor_param_domains.closure`);
-4. `telescope.i345717661.LeapRefinement.Host.Twin.Bodies.L025_0` (`inductive.rs:1801`,
+4. `telescope.i345717661.LeapRefinement.Host.Twin.Bodies.L026_0` (`inductive.rs:1801`,
    `inductive.minor_premise.closure`). -/
 
 /-- Polling telescope 1 (`inductive.rs:1547`, `check_ctor`): false-poll simulation. -/
@@ -829,8 +770,8 @@ def CheckerTelescopeCtorFieldsFalsePollSimSpec : Prop :=
     {res : core.result.Result (alloc.vec.Vec U32 × U32) (error_ast.Error error.Diagnostic)},
     EvalTransferWF ck.en → CheckerEqModToken ck ck₀ →
     AllReplies (LegalReply pureClosures own) used →
-    (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i317632985.LeapRefinement.Host.Twin.Bodies.L025_0 ck e cl).eval
-      (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i317632985.LeapRefinement.Host.Twin.Bodies.L025_0 ck e cl).entry used =
+    (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i317632985.LeapRefinement.Host.Twin.Bodies.L026_0 ck e cl).eval
+      (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i317632985.LeapRefinement.Host.Twin.Bodies.L026_0 ck e cl).entry used =
       .ok ((res, ck'), []) →
     AllFalsePolls used →
     CheckerFalsePollPost ck ck' res
@@ -845,8 +786,8 @@ def CheckerTelescopeParamDomainsFalsePollSimSpec : Prop :=
     {res : core.result.Result (alloc.vec.Vec U32 × U32) (error_ast.Error error.Diagnostic)},
     EvalTransferWF ck.en → CheckerEqModToken ck ck₀ →
     AllReplies (LegalReply pureClosures own) used →
-    (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i2108726125.LeapRefinement.Host.Twin.Bodies.L025_0 ck e cl).eval
-      (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i2108726125.LeapRefinement.Host.Twin.Bodies.L025_0 ck e cl).entry used =
+    (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i2108726125.LeapRefinement.Host.Twin.Bodies.L026_0 ck e cl).eval
+      (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i2108726125.LeapRefinement.Host.Twin.Bodies.L026_0 ck e cl).entry used =
       .ok ((res, ck'), []) →
     AllFalsePolls used →
     CheckerFalsePollPost ck ck' res
@@ -861,8 +802,8 @@ def CheckerTelescopeMinorPremiseFalsePollSimSpec : Prop :=
     {res : core.result.Result (alloc.vec.Vec U32 × U32) (error_ast.Error error.Diagnostic)},
     EvalTransferWF ck.en → CheckerEqModToken ck ck₀ →
     AllReplies (LegalReply pureClosures own) used →
-    (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i345717661.LeapRefinement.Host.Twin.Bodies.L025_0 ck e opened).eval
-      (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i345717661.LeapRefinement.Host.Twin.Bodies.L025_0 ck e opened).entry used =
+    (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i345717661.LeapRefinement.Host.Twin.Bodies.L026_0 ck e opened).eval
+      (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i345717661.LeapRefinement.Host.Twin.Bodies.L026_0 ck e opened).entry used =
       .ok ((res, ck'), []) →
     AllFalsePolls used →
     CheckerFalsePollPost ck ck' res
@@ -1030,8 +971,8 @@ def CheckerTelescopeCtorFieldsPhysRunSpec : Prop :=
     {res : core.result.Result (alloc.vec.Vec U32 × U32) (error_ast.Error error.Diagnostic)},
     EvalTransferWF ck.en → EngineTermsPhysOK ck.en → e.val < termLen ck.en.t.scope →
     AllReplies (LegalReply pureClosures own) used →
-    (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i317632985.LeapRefinement.Host.Twin.Bodies.L025_0 ck e cl).eval
-      (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i317632985.LeapRefinement.Host.Twin.Bodies.L025_0 ck e cl).entry used =
+    (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i317632985.LeapRefinement.Host.Twin.Bodies.L026_0 ck e cl).eval
+      (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i317632985.LeapRefinement.Host.Twin.Bodies.L026_0 ck e cl).entry used =
       .ok ((res, ck'), []) →
     CheckerPhysRunPost rows ck ck' res ∧
       (∀ values rest, res = .Ok (values, rest) →
@@ -1046,8 +987,8 @@ def CheckerTelescopeParamDomainsPhysRunSpec : Prop :=
     e.val < termLen ck.en.t.scope →
     (∀ p ∈ cl.2.1.val, p.val < termLen ck.en.t.scope) →
     AllReplies (LegalReply pureClosures own) used →
-    (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i2108726125.LeapRefinement.Host.Twin.Bodies.L025_0 ck e cl).eval
-      (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i2108726125.LeapRefinement.Host.Twin.Bodies.L025_0 ck e cl).entry used =
+    (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i2108726125.LeapRefinement.Host.Twin.Bodies.L026_0 ck e cl).eval
+      (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i2108726125.LeapRefinement.Host.Twin.Bodies.L026_0 ck e cl).entry used =
       .ok ((res, ck'), []) →
     CheckerPhysRunPost rows ck ck' res ∧
       (∀ values rest, res = .Ok (values, rest) →
@@ -1062,8 +1003,8 @@ def CheckerTelescopeMinorPremisePhysRunSpec : Prop :=
     e.val < termLen ck.en.t.scope →
     (∀ x ∈ opened.val, x.val < termLen ck.en.t.scope) →
     AllReplies (LegalReply pureClosures own) used →
-    (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i345717661.LeapRefinement.Host.Twin.Bodies.L025_0 ck e opened).eval
-      (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i345717661.LeapRefinement.Host.Twin.Bodies.L025_0 ck e opened).entry used =
+    (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i345717661.LeapRefinement.Host.Twin.Bodies.L026_0 ck e opened).eval
+      (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i345717661.LeapRefinement.Host.Twin.Bodies.L026_0 ck e opened).entry used =
       .ok ((res, ck'), []) →
     CheckerPhysRunPost rows ck ck' res ∧
       (∀ values rest, res = .Ok (values, rest) →
@@ -1299,8 +1240,8 @@ def CheckerTelescopeCtorFieldsNamesRunSpec : Prop :=
     e.val < termLen ck.en.t.scope → TermNamesPred ck.en.t P e →
     EngineNamesPred rows P ck.en → StoreNamesPred ck.en.t P ck.en.s →
     AllReplies (LegalReply pureClosures own) used →
-    (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i317632985.LeapRefinement.Host.Twin.Bodies.L025_0 ck e cl).eval
-      (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i317632985.LeapRefinement.Host.Twin.Bodies.L025_0 ck e cl).entry used =
+    (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i317632985.LeapRefinement.Host.Twin.Bodies.L026_0 ck e cl).eval
+      (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i317632985.LeapRefinement.Host.Twin.Bodies.L026_0 ck e cl).entry used =
       .ok ((res, ck'), []) →
     EngineNamesRunPost rows P ck.en ck'.en ∧
       (∀ values rest, res = .Ok (values, rest) →
@@ -1320,8 +1261,8 @@ def CheckerTelescopeParamDomainsNamesRunSpec : Prop :=
     (∀ p ∈ cl.2.1.val, p.val < termLen ck.en.t.scope ∧ TermNamesPred ck.en.t P p) →
     EngineNamesPred rows P ck.en → StoreNamesPred ck.en.t P ck.en.s →
     AllReplies (LegalReply pureClosures own) used →
-    (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i2108726125.LeapRefinement.Host.Twin.Bodies.L025_0 ck e cl).eval
-      (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i2108726125.LeapRefinement.Host.Twin.Bodies.L025_0 ck e cl).entry used =
+    (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i2108726125.LeapRefinement.Host.Twin.Bodies.L026_0 ck e cl).eval
+      (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i2108726125.LeapRefinement.Host.Twin.Bodies.L026_0 ck e cl).entry used =
       .ok ((res, ck'), []) →
     EngineNamesRunPost rows P ck.en ck'.en ∧
       (∀ values rest, res = .Ok (values, rest) →
@@ -1340,8 +1281,8 @@ def CheckerTelescopeMinorPremiseNamesRunSpec : Prop :=
     (∀ x ∈ opened.val, x.val < termLen ck.en.t.scope ∧ TermNamesPred ck.en.t P x) →
     EngineNamesPred rows P ck.en → StoreNamesPred ck.en.t P ck.en.s →
     AllReplies (LegalReply pureClosures own) used →
-    (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i345717661.LeapRefinement.Host.Twin.Bodies.L025_0 ck e opened).eval
-      (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i345717661.LeapRefinement.Host.Twin.Bodies.L025_0 ck e opened).entry used =
+    (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i345717661.LeapRefinement.Host.Twin.Bodies.L026_0 ck e opened).eval
+      (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i345717661.LeapRefinement.Host.Twin.Bodies.L026_0 ck e opened).entry used =
       .ok ((res, ck'), []) →
     EngineNamesRunPost rows P ck.en ck'.en ∧
       (∀ values rest, res = .Ok (values, rest) →

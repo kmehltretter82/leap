@@ -3,6 +3,7 @@
 //! applies it to the parser state as the corresponding `ParserFn` does, with the same syntax stack, positions,
 //! precedences, errors and caches.
 use super::eval::V;
+use std::sync::Arc;
 use super::flat_parsers::{FlatNode, FlatParsers, PView};
 use super::lex::{Kind, LexError, Lexer, Tok};
 use super::stx::{Info, Stx};
@@ -15,17 +16,17 @@ use std::rc::Rc;
 
 pub type Pid = u32;
 
-/// A Lean parser function named by its declaration or by its entry in the alias registry.
+/// A Lean parser function named by its declaration `(name, const_id)` or by its entry in the alias registry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum LeanParser {
-    Declaration(Name),
+    Declaration(Name, u32),
     Alias(Name),
 }
 
 impl LeanParser {
     pub fn name(self) -> Name {
         match self {
-            Self::Declaration(name) | Self::Alias(name) => name,
+            Self::Declaration(name, _) | Self::Alias(name) => name,
         }
     }
 }
@@ -52,8 +53,8 @@ pub enum P {
     OrElse(Pid, Pid),
     Node(Name, Pid),
     TrailingNodeAux(Name, Pid),
-    Error(Rc<str>),
-    ErrorAtSavedPos(Rc<str>, bool),
+    Error(Arc<str>),
+    ErrorAtSavedPos(Arc<str>, bool),
     CheckPrec(u32),
     CheckLhsPrec(u32),
     SetLhsPrec(u32),
@@ -63,14 +64,14 @@ pub enum P {
     Recover(Pid, Pid),
     OptionalNoAntiquot(Pid),
     Lookahead(Pid),
-    NotFollowedBy(Pid, Rc<str>),
+    NotFollowedBy(Pid, Arc<str>),
     ManyNoAntiquot(Pid),
     Many1NoAntiquot(Pid),
     Many1Unbox(Pid),
     SepByNoAntiquot { p: Pid, sep: Pid, trailing: bool, one: bool },
-    SymbolNoAntiquot(Rc<str>),
-    NonReservedSymbolNoAntiquot(Rc<str>, bool),
-    UnicodeSymbolNoAntiquot(Box<(Rc<str>, Rc<str>)>),
+    SymbolNoAntiquot(Arc<str>),
+    NonReservedSymbolNoAntiquot(Arc<str>, bool),
+    UnicodeSymbolNoAntiquot(Box<(Arc<str>, Arc<str>)>),
     TokenWithAntiquot(Pid),
     /// A literal token of the kind (`numLitNoAntiquot`, `strLitNoAntiquot`, ...), with its first-token key and
     /// the description its errors expect.
@@ -82,26 +83,26 @@ pub enum P {
     /// `hygieneInfoNoAntiquot`, its node kind (`hygieneInfo`) given for its info.
     HygieneInfoNoAntiquot(Name),
     FieldIdxFn,
-    DocCommentOpen(Rc<str>),
+    DocCommentOpen(Arc<str>),
     CommentBody,
-    CheckWsBefore(Rc<str>),
-    CheckNoWsBefore(Rc<str>),
-    CheckLinebreakBefore(Rc<str>),
-    CheckColEq(Rc<str>),
-    CheckColGe(Rc<str>),
-    CheckColGt(Rc<str>),
-    CheckLineEq(Rc<str>),
+    CheckWsBefore(Arc<str>),
+    CheckNoWsBefore(Arc<str>),
+    CheckLinebreakBefore(Arc<str>),
+    CheckColEq(Arc<str>),
+    CheckColGe(Arc<str>),
+    CheckColGt(Arc<str>),
+    CheckLineEq(Arc<str>),
     CheckNoImmediateColon,
     WithPosition(Pid),
     WithPositionAfterLinebreak(Pid),
     WithoutPosition(Pid),
-    WithForbidden(Rc<str>, Pid),
+    WithForbidden(Arc<str>, Pid),
     WithoutForbidden(Pid),
     Eoi,
     Category(Name, u32),
     WithCache(Name, Pid),
     WithResetCache(Pid),
-    SetExpected(Rc<[Rc<str>]>, Pid),
+    SetExpected(Rc<[Arc<str>]>, Pid),
     PushNone,
     WithAntiquot(Pid, Pid, Antiquot),
     WithoutInfo(Pid),
@@ -125,7 +126,7 @@ pub enum P {
     Lean(u32, Name, Rc<PInfo>),
     /// A parser structure: its function and its info.
     Mk(Pid, Rc<PInfo>),
-    WithForbiddens(Rc<[Rc<str>]>, Pid),
+    WithForbiddens(Rc<[Arc<str>]>, Pid),
     /// `withoutVersoSyntax`, `ifVersoFn` and `ifVersoModuleDocsFn` (with `true`).
     WithoutVerso(Pid),
     IfVerso(Pid, Pid, bool),
@@ -139,7 +140,7 @@ pub enum P {
     Ch(char, bool),
     Raw(Pid, bool),
     FinishCommentBlock(bool, u32),
-    CheckStackTop(u32, Rc<str>),
+    CheckStackTop(u32, Arc<str>),
     InterpolatedStr(Pid),
     /// `withOpen` (the command on the stack is an `open`, with `true`) and `withOpenDecl`.
     WithOpen(Pid, bool),
@@ -150,8 +151,8 @@ pub enum P {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LitInfo {
     pub kind: Name,
-    pub key: Rc<str>,
-    pub desc: Rc<str>,
+    pub key: Arc<str>,
+    pub desc: Arc<str>,
 }
 
 /// What runs the Lean functions parsers take as arguments: predicates on characters and on syntax.
@@ -160,8 +161,8 @@ pub struct LitInfo {
 #[derive(Clone, Debug)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Written {
-    pub sym: Rc<str>,
-    pub ascii: Option<Rc<str>>,
+    pub sym: Arc<str>,
+    pub ascii: Option<Arc<str>>,
     pub preserve: bool,
 }
 
@@ -184,10 +185,16 @@ pub enum PpOp {
 pub trait Interp {
     fn names(&self) -> &Names;
     fn names_mut(&mut self) -> &mut Names;
+    /// Whether constant `n` is visible in the non-exporting environment (`Environment.find?`).
+    fn env_contains(&self, _n: Name) -> bool {
+        true
+    }
     fn pred(&mut self, f: &V, arg: Arg) -> Result<bool, String>;
     /// Whether `n` is a parser declaration (of type `Parser`, `TrailingParser`, `ParserDescr` or
     /// `TrailingParserDescr`).
     fn is_parser_decl(&mut self, n: Name) -> bool;
+    /// Installation identity `(const_id, owner_module)` of visible declaration `n`.
+    fn decl_identity(&self, n: Name) -> Option<(u32, Name)>;
     /// The parser declarations a name resolves to without fields in the elaborator's scope, with `opened` opened
     /// last (`resolveGlobalName`).
     fn resolve_parser(&mut self, id: Name, opened: &[Name]) -> Vec<Name>;
@@ -249,7 +256,7 @@ fn cat<T>(mut a: Vec<T>, b: Vec<T>) -> Vec<T> {
 
 /// Lean's `ParserInfo`: the first tokens, the tokens the parser uses (`collectTokens []`), and the node kinds in the
 /// order `collectKinds` inserts them into a set (`p.collectKinds ∘ q.collectKinds` inserts `q`'s first). An interpreted parser supplies the kinds of its evaluated set.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct PInfo {
     pub first: First,
@@ -349,6 +356,8 @@ pub struct Graph {
     flat: Option<FlatParsers>,
     pub(super) nodes: Vec<P>,
     overrides: FxHashMap<Pid, P>,
+    /// Mapped nodes referenced by any parser added or replaced since loading the graph.
+    referenced: Vec<u64>,
     lean_handles: FxHashMap<Pid, u32>,
     /// Cached `P::Lean` applications left unbound at startup so they can bind on demand if invoked.
     pending_lean_binds: FxHashMap<Pid, (LeanParser, Vec<Pid>)>,
@@ -358,19 +367,21 @@ pub struct Graph {
     invalidated_infos: FxHashSet<Pid>,
     /// The Lean functions parsers take as arguments.
     pub(super) closures: Vec<V>,
-    /// The parser of each declaration read.
-    pub(super) decls: FxHashMap<Name, Pid>,
-    removed_decls: FxHashSet<Name>,
+    /// The parser of each declaration read, keyed by `(decl_name, const_id)` with its owning module name.
+    pub(super) decls: FxHashMap<(Name, u32), (Name, Pid)>,
+    removed_decls: FxHashSet<(Name, Name)>,
     /// Registered aliases and their parser if they take no arguments.
     pub(super) aliases: FxHashMap<Name, Option<Pid>>,
-    /// The parsers written in Lean, by declaration and arguments.
-    pub(super) lean_apps: FxHashMap<(LeanParser, Vec<Pid>), Pid>,
+    /// The parsers written in Lean, by declaration/alias and arguments, with owning module name.
+    pub(super) lean_apps: FxHashMap<(LeanParser, Vec<Pid>), (Name, Pid)>,
+    /// Flat-archive Lean declaration applications, keyed by `(decl_name, owner, args)` until resolved.
+    flat_lean_apps: FxHashMap<(Name, Name, Vec<Pid>), Pid>,
     /// The symbols of the symbol parsers as written (the parser matches them trimmed), which the formatter emits.
     pub(super) symbols: FxHashMap<Pid, Written>,
-    /// The parser declaration each declaration node stands for.
-    pub(super) decl_nodes: FxHashMap<Pid, Name>,
+    /// The parser declaration `(name, const_id, owner)` each declaration node stands for.
+    pub(super) decl_nodes: FxHashMap<Pid, (Name, u32, Name)>,
     /// The declarations read where Lean does not run (the builtin tables) that failed to run in Lean too.
-    pub(super) lean_unreadable: rustc_hash::FxHashSet<Name>,
+    pub(super) lean_unreadable: rustc_hash::FxHashSet<(Name, u32, Name)>,
     /// In a forked lane, avoid writing to inherited zygote graph pages.
     lane_mode: bool,
     lane_nodes: Vec<P>,
@@ -379,28 +390,40 @@ pub struct Graph {
     lane_lean_bind_errors: FxHashMap<Pid, String>,
     lane_infos: FxHashMap<Pid, Option<Rc<PInfo>>>,
     lane_closures: Vec<V>,
-    lane_decls: FxHashMap<Name, Option<Pid>>,
+    lane_decls: FxHashMap<(Name, u32), Option<(Name, Pid)>>,
     lane_aliases: FxHashMap<Name, Option<Pid>>,
-    lane_lean_apps: FxHashMap<(LeanParser, Vec<Pid>), Pid>,
+    lane_lean_apps: FxHashMap<(LeanParser, Vec<Pid>), (Name, Pid)>,
     lane_symbols: FxHashMap<Pid, Written>,
-    lane_decl_nodes: FxHashMap<Pid, Name>,
-    lane_lean_unreadable: rustc_hash::FxHashSet<Name>,
+    lane_decl_nodes: FxHashMap<Pid, (Name, u32, Name)>,
+    lane_lean_unreadable: rustc_hash::FxHashSet<(Name, u32, Name)>,
 }
 
 impl Graph {
-    pub(super) fn from_flat(flat: FlatParsers, lean_apps: FxHashMap<(LeanParser, Vec<Pid>), Pid>) -> Self {
+    pub(super) fn from_flat(flat: FlatParsers, saved_lean_apps: Vec<((super::flat_parsers::FlatLeanParser, Vec<Pid>), Pid)>) -> Self {
         let mut lean_handles = FxHashMap::default();
         let mut pending_lean_binds = FxHashMap::default();
-        for (key, &p) in &lean_apps {
+        let mut lean_apps = FxHashMap::default();
+        let mut flat_lean_apps = FxHashMap::default();
+        for ((parser, args), p) in saved_lean_apps {
             lean_handles.insert(p, UNBOUND_LEAN_HANDLE);
-            pending_lean_binds.insert(p, key.clone());
+            match parser {
+                super::flat_parsers::FlatLeanParser::Declaration { name, owner } => {
+                    pending_lean_binds.insert(p, (LeanParser::Declaration(name, u32::MAX), args.clone()));
+                    flat_lean_apps.insert((name, owner, args), p);
+                }
+                super::flat_parsers::FlatLeanParser::Alias(name) => {
+                    pending_lean_binds.insert(p, (LeanParser::Alias(name), args.clone()));
+                    lean_apps.insert((LeanParser::Alias(name), args), (Name::ANON, p));
+                }
+            }
         }
-        Self { flat: Some(flat), lean_handles, pending_lean_binds, lean_apps, ..Self::default() }
+        Self { flat: Some(flat), lean_handles, pending_lean_binds, lean_apps, flat_lean_apps, ..Self::default() }
     }
 
     pub(super) fn swap_flat(&mut self, flat: FlatParsers, live_lean_handles: FxHashMap<Pid, u32>) {
         self.flat = Some(flat);
         self.nodes = Vec::new();
+        self.referenced = Vec::new();
         self.overrides.clear();
         self.overrides.shrink_to_fit();
         self.pending_lean_binds.retain(|p, _| live_lean_handles.get(p) == Some(&UNBOUND_LEAN_HANDLE));
@@ -537,41 +560,60 @@ impl Graph {
         }
     }
 
-    pub fn decl_get(&self, d: &Name) -> Option<Pid> {
+    pub fn decl_get(&self, d: Name, const_id: u32, owner: Name) -> Option<Pid> {
         if !self.lane_decls.is_empty()
-            && let Some(&entry) = self.lane_decls.get(d)
+            && let Some(&entry) = self.lane_decls.get(&(d, const_id))
         {
-            return entry;
+            return entry.map(|(_, p)| p);
         }
-        if let Some(&p) = self.decls.get(d) {
+        if let Some(&(_, p)) = self.decls.get(&(d, const_id)) {
             return Some(p);
         }
-        if !self.removed_decls.is_empty() && self.removed_decls.contains(d) {
+        if !self.removed_decls.is_empty() && self.removed_decls.contains(&(d, owner)) {
             return None;
         }
-        self.flat.as_ref().and_then(|f| f.g_decl_get(*d))
+        self.flat.as_ref().and_then(|f| f.g_decl_get(d, owner))
     }
 
-    pub fn decl_insert(&mut self, d: Name, p: Pid) {
+    pub fn decl_insert(&mut self, d: Name, const_id: u32, owner: Name, p: Pid) {
         if self.lane_mode {
-            self.lane_decls.insert(d, Some(p));
+            self.lane_decls.insert((d, const_id), Some((owner, p)));
         } else {
-            self.removed_decls.remove(&d);
-            self.decls.insert(d, p);
+            self.removed_decls.remove(&(d, owner));
+            self.decls.insert((d, const_id), (owner, p));
         }
     }
 
-    pub fn decl_remove(&mut self, d: &Name) {
+    pub fn decl_remove(&mut self, d: Name, const_id: u32, owner: Name) {
         if self.lane_mode {
-            if self.decls.contains_key(d) || (!self.removed_decls.contains(d) && self.flat.as_ref().is_some_and(|f| f.g_decl_get(*d).is_some())) {
-                self.lane_decls.insert(*d, None);
+            if self.decls.contains_key(&(d, const_id))
+                || (!self.removed_decls.contains(&(d, owner)) && self.flat.as_ref().is_some_and(|f| f.g_decl_get(d, owner).is_some()))
+            {
+                self.lane_decls.insert((d, const_id), None);
             } else {
-                self.lane_decls.remove(d);
+                self.lane_decls.remove(&(d, const_id));
             }
         } else {
-            self.decls.remove(d);
-            if self.flat.as_ref().is_some_and(|f| f.g_decl_get(*d).is_some()) {
-                self.removed_decls.insert(*d);
+            self.decls.remove(&(d, const_id));
+            if self.flat.as_ref().is_some_and(|f| f.g_decl_get(d, owner).is_some()) {
+                self.removed_decls.insert((d, owner));
+            }
+        }
+    }
+
+    pub fn decl_remove_for_owner(&mut self, d: Name, owner: Name) {
+        if self.lane_mode {
+            self.lane_decls.retain(|&(n, _), v| !(n == d && v.is_some_and(|(o, _)| o == owner)));
+            let shadowed: Vec<u32> = self.decls.iter()
+                .filter_map(|(&(n, cid), &(o, _))| (n == d && o == owner).then_some(cid))
+                .collect();
+            for cid in shadowed {
+                self.lane_decls.insert((d, cid), None);
+            }
+        } else {
+            self.decls.retain(|&(n, _), &mut (o, _)| !(n == d && o == owner));
+            if self.flat.as_ref().is_some_and(|f| f.g_decl_get(d, owner).is_some()) {
+                self.removed_decls.insert((d, owner));
             }
         }
     }
@@ -596,20 +638,28 @@ impl Graph {
         }
     }
 
-    pub fn lean_app_get(&self, key: &(LeanParser, Vec<Pid>)) -> Option<Pid> {
+    pub fn lean_app_get(&self, key: &(LeanParser, Vec<Pid>), owner: Name) -> Option<Pid> {
         if !self.lane_lean_apps.is_empty()
-            && let Some(&p) = self.lane_lean_apps.get(key)
+            && let Some(&(_, p)) = self.lane_lean_apps.get(key)
         {
             return Some(p);
         }
-        self.lean_apps.get(key).copied()
+        if let Some(&(_, p)) = self.lean_apps.get(key) {
+            return Some(p);
+        }
+        if let LeanParser::Declaration(name, _) = key.0
+            && !self.flat_lean_apps.is_empty()
+        {
+            return self.flat_lean_apps.get(&(name, owner, key.1.clone())).copied();
+        }
+        None
     }
 
-    pub fn lean_app_insert(&mut self, key: (LeanParser, Vec<Pid>), p: Pid) {
+    pub fn lean_app_insert(&mut self, key: (LeanParser, Vec<Pid>), owner: Name, p: Pid) {
         if self.lane_mode {
-            self.lane_lean_apps.insert(key, p);
+            self.lane_lean_apps.insert(key, (owner, p));
         } else {
-            self.lean_apps.insert(key, p);
+            self.lean_apps.insert(key, (owner, p));
         }
     }
 
@@ -633,23 +683,23 @@ impl Graph {
         }
     }
 
-    pub fn decl_node_get(&self, id: Pid) -> Option<Name> {
+    pub fn decl_node_get(&self, id: Pid) -> Option<(Name, u32, Name)> {
         if !self.lane_decl_nodes.is_empty()
-            && let Some(&n) = self.lane_decl_nodes.get(&id)
+            && let Some(&entry) = self.lane_decl_nodes.get(&id)
         {
-            return Some(n);
+            return Some(entry);
         }
-        if let Some(&n) = self.decl_nodes.get(&id) {
-            return Some(n);
+        if let Some(&entry) = self.decl_nodes.get(&id) {
+            return Some(entry);
         }
-        self.flat.as_ref().and_then(|f| f.g_decl_node_get(id))
+        self.flat.as_ref().and_then(|f| f.g_decl_node_get(id)).map(|(n, owner)| (n, u32::MAX, owner))
     }
 
-    pub fn decl_node_insert(&mut self, id: Pid, n: Name) {
+    pub fn decl_node_insert(&mut self, id: Pid, n: Name, const_id: u32, owner: Name) {
         if self.lane_mode {
-            self.lane_decl_nodes.insert(id, n);
+            self.lane_decl_nodes.insert(id, (n, const_id, owner));
         } else {
-            self.decl_nodes.insert(id, n);
+            self.decl_nodes.insert(id, (n, const_id, owner));
         }
     }
 
@@ -658,13 +708,13 @@ impl Graph {
     }
 
     /// Drop `decl_nodes` entries created at or after `from_pid` when rolling back an incomplete module read,
-    /// returning the declaration names whose placeholder/parser nodes were added since `from_pid`.
-    pub(super) fn remove_decl_nodes_from(&mut self, from_pid: Pid) -> Vec<Name> {
+    /// returning the declaration identities whose placeholder/parser nodes were added since `from_pid`.
+    pub(super) fn remove_decl_nodes_from(&mut self, from_pid: Pid) -> Vec<(Name, u32, Name)> {
         let mut removed = Vec::new();
         let map = if self.lane_mode { &mut self.lane_decl_nodes } else { &mut self.decl_nodes };
-        map.retain(|&p, &mut n| {
+        map.retain(|&p, &mut entry| {
             if p >= from_pid {
-                removed.push(n);
+                removed.push(entry);
                 false
             } else {
                 true
@@ -673,57 +723,93 @@ impl Graph {
         removed
     }
 
-    pub fn unsupported_decl_holes(&self, d: Name) -> Vec<Pid> {
+    #[inline]
+    fn decl_identity_matches(entry: (Name, u32, Name), d: Name, const_id: u32, owner: Name) -> bool {
+        entry.0 == d
+            && if entry.1 != u32::MAX && const_id != u32::MAX {
+                entry.1 == const_id
+            } else {
+                entry.2 == owner
+            }
+    }
+
+    pub fn unsupported_decl_holes(&self, d: Name, const_id: u32, owner: Name) -> Vec<Pid> {
         let mut out = Vec::new();
         if let Some(flat) = &self.flat {
-            for kv in flat.unsupported_holes_for(d) {
-                if matches!(self.node_view(kv.val), PView::Unsupported(_)) {
-                    out.push(kv.val);
+            for h in flat.unsupported_holes_for(d, owner) {
+                if matches!(self.node_view(h.pid), PView::Unsupported(_)) {
+                    out.push(h.pid);
                 }
             }
         }
-        for (&p, &n) in self.decl_nodes.iter().chain(self.lane_decl_nodes.iter()) {
-            if n == d && matches!(self.node_view(p), PView::Unsupported(_)) && !out.contains(&p) {
+        for (&p, &entry) in self.decl_nodes.iter().chain(self.lane_decl_nodes.iter()) {
+            if Self::decl_identity_matches(entry, d, const_id, owner)
+                && matches!(self.node_view(p), PView::Unsupported(_))
+                && !out.contains(&p)
+            {
                 out.push(p);
             }
         }
         for (&p, node) in self.overrides.iter().chain(self.lane_overrides.iter()) {
-            if matches!(node, P::Unsupported(_)) && self.decl_node_get(p) == Some(d) && !out.contains(&p) {
+            if matches!(node, P::Unsupported(_))
+                && self.decl_node_get(p).is_some_and(|e| Self::decl_identity_matches(e, d, const_id, owner))
+                && !out.contains(&p)
+            {
                 out.push(p);
             }
         }
         out
     }
 
-    pub fn has_unsupported_decl_hole(&self, d: Name) -> bool {
+    pub fn has_unsupported_decl_hole(&self, d: Name, const_id: u32, owner: Name) -> bool {
         if let Some(flat) = &self.flat
-            && flat.unsupported_holes_for(d).iter().any(|kv| matches!(self.node_view(kv.val), PView::Unsupported(_)))
+            && flat.unsupported_holes_for(d, owner).iter().any(|h| matches!(self.node_view(h.pid), PView::Unsupported(_)))
         {
             return true;
         }
         if self.decl_nodes.iter().chain(self.lane_decl_nodes.iter())
-            .any(|(&p, &n)| n == d && matches!(self.node_view(p), PView::Unsupported(_)))
+            .any(|(&p, &entry)| Self::decl_identity_matches(entry, d, const_id, owner) && matches!(self.node_view(p), PView::Unsupported(_)))
         {
             return true;
         }
         self.overrides.iter().chain(self.lane_overrides.iter())
-            .any(|(&p, node)| matches!(node, P::Unsupported(_)) && self.decl_node_get(p) == Some(d))
+            .any(|(&p, node)| matches!(node, P::Unsupported(_)) && self.decl_node_get(p).is_some_and(|e| Self::decl_identity_matches(e, d, const_id, owner)))
     }
 
-    pub fn is_lean_unreadable(&self, d: &Name) -> bool {
-        self.lean_unreadable.contains(d) || (!self.lane_lean_unreadable.is_empty() && self.lane_lean_unreadable.contains(d))
+    pub fn is_lean_unreadable(&self, d: Name, const_id: u32, owner: Name) -> bool {
+        let hit = |set: &rustc_hash::FxHashSet<(Name, u32, Name)>| {
+            set.contains(&(d, const_id, owner))
+                || (const_id != u32::MAX && set.contains(&(d, u32::MAX, owner)))
+        };
+        hit(&self.lean_unreadable) || (!self.lane_lean_unreadable.is_empty() && hit(&self.lane_lean_unreadable))
     }
 
-    pub fn mark_lean_unreadable(&mut self, d: Name) {
+    pub fn mark_lean_unreadable(&mut self, d: Name, const_id: u32, owner: Name) {
         if self.lane_mode {
-            self.lane_lean_unreadable.insert(d);
+            self.lane_lean_unreadable.insert((d, const_id, owner));
         } else {
-            self.lean_unreadable.insert(d);
+            self.lean_unreadable.insert((d, const_id, owner));
+        }
+    }
+
+    /// Record every new info edge into the mapped graph. Removing an edge can leave
+    /// its bit set, in which case we rediscover the exact parents during the walk.
+    fn note_info_children(&mut self, p: &P, base_len: usize) {
+        if base_len == 0 { return; }
+        for child in Self::info_children(PView::from_p(p)).into_iter().flatten() {
+            let i = child as usize;
+            if i < base_len {
+                if self.referenced.is_empty() {
+                    self.referenced.resize(base_len.div_ceil(64), 0);
+                }
+                self.referenced[i / 64] |= 1 << (i % 64);
+            }
         }
     }
 
     pub fn add(&mut self, p: P) -> Pid {
         let base_len = self.base_node_len();
+        self.note_info_children(&p, base_len);
         if self.lane_mode {
             let id = (base_len + self.nodes.len() + self.lane_nodes.len()) as Pid;
             self.lane_nodes.push(p);
@@ -749,6 +835,7 @@ impl Graph {
     pub fn set(&mut self, id: Pid, p: P) {
         let idx = id as usize;
         let base_len = self.base_node_len();
+        self.note_info_children(&p, base_len);
         let zygote_len = base_len + self.nodes.len();
         if self.lane_mode {
             if idx < zygote_len {
@@ -786,8 +873,8 @@ impl Graph {
         }
     }
 
-    fn info_children(&self, id: Pid) -> [Option<Pid>; 2] {
-        match self.node_view(id) {
+    pub(super) fn info_children(node: PView<'_>) -> [Option<Pid>; 2] {
+        match node {
             PView::PpWrap(_, q)
             | PView::SepByIndent { inner: q, .. }
             | PView::LeadingNode { inner: q, .. }
@@ -822,9 +909,58 @@ impl Graph {
             | PView::OrElse(a, b)
             | PView::WithAntiquot(a, b, _)
             | PView::IfVerso(a, b, _)
-            | PView::SepByNoAntiquot { p: a, sep: b, .. } => [Some(a), Some(b)],
+            | PView::SepByNoAntiquot { p: a, sep: b, .. } => [Some(a), (a != b).then_some(b)],
             _ => [None, None],
         }
+    }
+
+    fn info_dependents(&self, holes: &[Pid], total: usize) -> Vec<Pid> {
+        // No reverse edge can leave a hole if neither the snapshot nor a later edit
+        // supplied a parent. Preserve the seed order, including for repeated holes.
+        let mapped = self.flat_nodes();
+        if holes.iter().all(|&id| {
+            let i = id as usize;
+            mapped.get(i).is_some_and(|node| node.info_root == 1)
+                && self.referenced.get(i / 64).is_none_or(|word| word & (1 << (i % 64)) == 0)
+        }) {
+            let mut seen = FxHashSet::default();
+            return holes.iter().copied().filter(|id| seen.insert(*id)).collect();
+        }
+        // Prepend edges in descending order so each child visits its parents in ascending
+        // parser order. Only decode the graph once, and discard the edges before rebuilding info.
+        let mut heads = vec![u32::MAX; total];
+        let mut edges = Vec::with_capacity(total);
+        for id in (0..total as Pid).rev() {
+            for child in Self::info_children(self.lookup(id, mapped)).into_iter().flatten() {
+                if let Some(head) = heads.get_mut(child as usize) {
+                    edges.push((id, *head));
+                    *head = u32::try_from(edges.len()).expect("too many parser edges") - 1;
+                }
+            }
+        }
+
+        let mut visited = vec![false; total];
+        let mut affected = Vec::new();
+        for &hole in holes {
+            if (hole as usize) < total && !visited[hole as usize] {
+                visited[hole as usize] = true;
+                affected.push(hole);
+            }
+        }
+        let mut cursor = 0;
+        while cursor < affected.len() {
+            let mut edge = heads[affected[cursor] as usize];
+            cursor += 1;
+            while edge != u32::MAX {
+                let (parent, next) = edges[edge as usize];
+                if !visited[parent as usize] {
+                    visited[parent as usize] = true;
+                    affected.push(parent);
+                }
+                edge = next;
+            }
+        }
+        affected
     }
 
     /// Replace every `P::Unsupported` placeholder in `holes` with `P::Alias(target)`, invalidate and recompute
@@ -840,50 +976,7 @@ impl Graph {
         for &hole in holes {
             self.set(hole, P::Alias(target));
         }
-        // Build flat CSR reverse adjacency of info-propagating edges to find all transitive dependents.
-        let mut deg = vec![0u32; total];
-        for id in 0..total {
-            for child in self.info_children(id as Pid).into_iter().flatten() {
-                if (child as usize) < total {
-                    deg[child as usize] += 1;
-                }
-            }
-        }
-        let mut off = vec![0u32; total + 1];
-        for id in 0..total {
-            off[id + 1] = off[id] + deg[id];
-        }
-        let mut rev = vec![0u32; off[total] as usize];
-        let mut cursor = off[..total].to_vec();
-        for id in 0..total {
-            for child in self.info_children(id as Pid).into_iter().flatten() {
-                let c = child as usize;
-                if c < total {
-                    rev[cursor[c] as usize] = id as Pid;
-                    cursor[c] += 1;
-                }
-            }
-        }
-        let mut visited = vec![false; total];
-        let mut queue = std::collections::VecDeque::new();
-        for &hole in holes {
-            if (hole as usize) < total && !visited[hole as usize] {
-                visited[hole as usize] = true;
-                queue.push_back(hole);
-            }
-        }
-        let mut affected = Vec::new();
-        while let Some(cur) = queue.pop_front() {
-            affected.push(cur);
-            let start = off[cur as usize] as usize;
-            let end = off[cur as usize + 1] as usize;
-            for &parent in &rev[start..end] {
-                if !visited[parent as usize] {
-                    visited[parent as usize] = true;
-                    queue.push_back(parent);
-                }
-            }
-        }
+        let affected = self.info_dependents(holes, total);
         for &pid in &affected {
             self.invalidate_info(pid);
         }
@@ -900,19 +993,58 @@ impl Graph {
         upgraded
     }
 
+    /// The parsers run in Lean that `p`'s info is made of.
+    pub(super) fn lean_nodes(&self, p: Pid) -> Vec<Pid> {
+        let (mut seen, mut todo, mut out) = (FxHashSet::default(), vec![p], Vec::new());
+        while let Some(q) = todo.pop() {
+            if !seen.insert(q) { continue; }
+            let node = self.node_view(q);
+            if matches!(node, PView::Lean(..)) { out.push(q); }
+            todo.extend(Self::info_children(node).into_iter().flatten());
+        }
+        out
+    }
+
+    /// Give the parsers run in Lean `infos` names their info, and compute again each info made of theirs.
+    pub(super) fn set_lean_infos(&mut self, infos: Vec<(Pid, PInfo)>) {
+        if infos.is_empty() { return; }
+        let total = self.next_pid() as usize;
+        let changed: Vec<Pid> = infos.iter().map(|&(p, _)| p).collect();
+        let mut affected = self.info_dependents(&changed, total);
+        affected.retain(|&q| self.has_info(q));
+        for (p, info) in infos {
+            let PView::Lean(h, name, _) = self.node_view(p) else { panic!("a parser run in Lean") };
+            self.set(p, P::Lean(h, name, Rc::new(info)));
+        }
+        for &q in &affected { self.invalidate_info(q); }
+        for &q in &affected { self.info(q); }
+    }
+
+    /// Whether the info of `id` was computed.
+    fn has_info(&self, id: Pid) -> bool {
+        match self.lane_infos.get(&id) {
+            Some(slot) => slot.is_some(),
+            None => self.infos.contains_key(&id)
+                || (!self.invalidated_infos.contains(&id) && self.flat.as_ref().is_some_and(|f| f.lookup_info_idx(id).is_some())),
+        }
+    }
+
     /// A parser named by `parserOfStack` reads its declaration's cached info. Intermediate
     /// combinators can compute theirs again from the graph if a later parser uses them.
-    pub(super) fn retain_decl_infos(&mut self) {
-        let mut keep: FxHashSet<Pid> = self.decls.values().copied().collect();
+    pub(crate) fn retain_decl_infos(&mut self) {
+        let mut keep: FxHashSet<Pid> = self.decls.values().map(|&(_, p)| p).collect();
+        let overridden: FxHashSet<(Name, Name)> = self.decls.iter().map(|(&(n, _), &(o, _))| (n, o)).collect();
         if let Some(flat) = &self.flat {
-            for kv in flat.g_decls_table() {
-                if kv.key != u32::MAX && !self.removed_decls.contains(&Name(kv.key)) && !self.decls.contains_key(&Name(kv.key)) {
-                    keep.insert(kv.val);
+            for s in flat.g_decls_table() {
+                if s.name != u32::MAX {
+                    let key = (Name(s.name), Name(s.owner));
+                    if !self.removed_decls.contains(&key) && !overridden.contains(&key) {
+                        keep.insert(s.pid);
+                    }
                 }
             }
         }
         self.infos.retain(|id, _| keep.contains(id));
-        self.shrink_to_fit();
     }
 
     pub(super) fn shrink_to_fit(&mut self) {
@@ -937,19 +1069,22 @@ impl Graph {
         pairs
     }
 
-    pub(super) fn collect_all_decls(&self) -> Vec<(Name, Pid)> {
-        let mut out: FxHashMap<Name, Pid> = FxHashMap::default();
+    pub(super) fn collect_all_decls(&self) -> Vec<(Name, Name, Pid)> {
+        let mut out: FxHashMap<(Name, Name), Pid> = FxHashMap::default();
         if let Some(flat) = &self.flat {
-            for kv in flat.g_decls_table() {
-                if kv.key != u32::MAX && !self.removed_decls.contains(&Name(kv.key)) {
-                    out.insert(Name(kv.key), kv.val);
+            for s in flat.g_decls_table() {
+                if s.name != u32::MAX {
+                    let key = (Name(s.name), Name(s.owner));
+                    if !self.removed_decls.contains(&key) {
+                        out.insert(key, s.pid);
+                    }
                 }
             }
         }
-        for (&n, &p) in &self.decls {
-            out.insert(n, p);
+        for (&(n, _), &(owner, p)) in &self.decls {
+            out.insert((n, owner), p);
         }
-        out.into_iter().collect()
+        out.into_iter().map(|((n, owner), p)| (n, owner, p)).collect()
     }
 
     pub(super) fn collect_all_aliases(&self) -> Vec<(Name, Option<Pid>)> {
@@ -982,23 +1117,76 @@ impl Graph {
         out.into_iter().collect()
     }
 
-    pub(super) fn collect_all_decl_nodes(&self) -> Vec<(Pid, Name)> {
-        let mut out: FxHashMap<Pid, Name> = FxHashMap::default();
+    pub(super) fn collect_all_decl_nodes(&self) -> Vec<(Pid, Name, Name)> {
+        let mut out: FxHashMap<Pid, (Name, Name)> = FxHashMap::default();
         if let Some(flat) = &self.flat {
-            for kv in flat.g_decl_nodes_table() {
-                if kv.key != u32::MAX {
-                    out.insert(kv.key, Name(kv.val));
+            for slot in flat.g_decl_nodes_table() {
+                if slot.pid != u32::MAX {
+                    out.insert(slot.pid, (Name(slot.name), Name(slot.owner)));
                 }
             }
         }
-        for (&p, &n) in &self.decl_nodes {
-            out.insert(p, n);
+        for (&p, &(n, _, owner)) in &self.decl_nodes {
+            out.insert(p, (n, owner));
         }
-        out.into_iter().collect()
+        out.into_iter().map(|(p, (n, owner))| (p, n, owner)).collect()
     }
 
-    pub(super) fn collect_all_lean_apps(&self) -> Vec<((LeanParser, Vec<Pid>), Pid)> {
-        self.lean_apps.iter().map(|(k, &v)| (k.clone(), v)).collect()
+    pub(super) fn bindable_lean_apps(&self) -> Vec<((LeanParser, Vec<Pid>), Pid)> {
+        enum Seen { One(u32, Name), Multiple }
+        let mut seen: FxHashMap<Name, Seen> = FxHashMap::default();
+        let mut note = |name: Name, cid: u32, owner: Name| {
+            seen.entry(name)
+                .and_modify(|s| {
+                    if let Seen::One(prev_cid, prev_owner) = *s {
+                        let same = if prev_cid != u32::MAX && cid != u32::MAX {
+                            prev_cid == cid
+                        } else {
+                            prev_owner == owner
+                        };
+                        if !same {
+                            *s = Seen::Multiple;
+                        }
+                    }
+                })
+                .or_insert(Seen::One(cid, owner));
+        };
+        for (name, owner, _) in self.flat_lean_apps.keys() {
+            note(*name, u32::MAX, *owner);
+        }
+        for ((parser, _), &(owner, _)) in &self.lean_apps {
+            if let LeanParser::Declaration(name, cid) = *parser {
+                note(name, cid, owner);
+            }
+        }
+        let mut out = Vec::new();
+        for ((name, _, args), &p) in &self.flat_lean_apps {
+            if !matches!(seen.get(name), Some(Seen::Multiple)) {
+                out.push(((LeanParser::Declaration(*name, u32::MAX), args.clone()), p));
+            }
+        }
+        for ((parser, args), &(_, p)) in &self.lean_apps {
+            match *parser {
+                LeanParser::Declaration(name, _) if matches!(seen.get(&name), Some(Seen::Multiple)) => {}
+                _ => out.push(((*parser, args.clone()), p)),
+            }
+        }
+        out
+    }
+
+    pub(super) fn collect_all_lean_apps(&self) -> Vec<((super::flat_parsers::FlatLeanParser, Vec<Pid>), Pid)> {
+        let mut out: FxHashMap<(super::flat_parsers::FlatLeanParser, Vec<Pid>), Pid> = FxHashMap::default();
+        for ((name, owner, args), &p) in &self.flat_lean_apps {
+            out.insert((super::flat_parsers::FlatLeanParser::Declaration { name: *name, owner: *owner }, args.clone()), p);
+        }
+        for ((parser, args), &(owner, p)) in &self.lean_apps {
+            let flat_p = match *parser {
+                LeanParser::Declaration(name, _) => super::flat_parsers::FlatLeanParser::Declaration { name, owner },
+                LeanParser::Alias(name) => super::flat_parsers::FlatLeanParser::Alias(name),
+            };
+            out.insert((flat_p, args.clone()), p);
+        }
+        out.into_iter().collect()
     }
 
     /// Visit the cached tokens of `id` without allocating a [`PInfo`] when backed by a flat archive.
@@ -1185,7 +1373,7 @@ mod info_cache {
             let token = ps.g.add(P::SymbolNoAntiquot("jsx".into()));
             let node = ps.g.add(P::Node(k_name, token));
             let parser = ps.g.add(P::Alias(node));
-            ps.g.decls.insert(d_name, parser);
+            ps.g.decls.insert((d_name, 0), (Name::ANON, parser));
             let expected = ps.g.info(parser);
             let path = std::env::temp_dir().join(format!("leap-info-cache-retain-{}", std::process::id()));
             let _saved = crate::parse::cache::save(&path, &st, first_name, ps);
@@ -1217,9 +1405,9 @@ mod info_cache {
                 ps.g.info(wrapped);
             }
             let unread = ps.g.add(P::Alias(wrapped));
-            ps.g.decls.insert(d_node, node);
-            ps.g.decls.insert(d_wrap, wrapped);
-            ps.g.decls.insert(d_tok, token);
+            ps.g.decls.insert((d_node, 0), (Name::ANON, node));
+            ps.g.decls.insert((d_wrap, 1), (Name::ANON, wrapped));
+            ps.g.decls.insert((d_tok, 2), (Name::ANON, token));
             let info = ps.g.info(node);
             assert!(Rc::ptr_eq(&info, &ps.g.info(wrapped)));
             assert_eq!(info.tokens.as_slice(), &[TokenStr::new("token")]);
@@ -1247,11 +1435,97 @@ mod info_cache {
         }
 
         #[test]
+        fn mapped_upgrades_follow_new_edges_and_cached_parents() {
+            let mut st = Store::empty();
+            let first_name = st.names.len();
+            let mut ps = Parsers::empty(&mut st.names);
+            let mut hole = |n| ps.g.add(P::Unsupported(st.names.of(n)));
+            let a = hole("a");
+            let b = hole("b");
+            let c = hole("c");
+            let d = hole("d");
+            let e = hole("e");
+            let wrapped = ps.g.add(P::WithPosition(b));
+            let path = std::env::temp_dir().join(format!("leap-info-roots-{}", std::process::id()));
+            let mut g = crate::parse::cache::save(&path, &st, first_name, ps).g;
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(g.flat_nodes()[a as usize].info_root, 1);
+            assert_eq!(g.flat_nodes()[b as usize].info_root, 0);
+            let target = g.add(P::SymbolNoAntiquot("tok".into()));
+            let upgraded = g.upgrade_holes(&[e, a, e], target);
+            assert_eq!(upgraded.iter().map(|u| u.0).collect::<Vec<_>>(), [e, a]);
+            let inherited = g.add(P::Alias(c));
+            g.layer_for_lane();
+            g.set(a, P::WithPosition(d));
+            let late = g.add(P::Alias(a));
+            let upgraded = g.upgrade_holes(&[d], target);
+            assert_eq!(upgraded.iter().map(|u| u.0).collect::<Vec<_>>(), [d, a, late]);
+            let upgraded = g.upgrade_holes(&[c], target);
+            assert_eq!(upgraded.iter().map(|u| u.0).collect::<Vec<_>>(), [c, inherited]);
+            let upgraded = g.upgrade_holes(&[b], target);
+            assert_eq!(upgraded.iter().map(|u| u.0).collect::<Vec<_>>(), [b, wrapped]);
+        }
+
+        #[test]
+        fn upgrades_follow_replaced_and_new_parents_in_breadth_first_order() {
+            let mut g = Graph::default();
+            let a = g.add(P::Unsupported(Name(1)));
+            let b = g.add(P::Unsupported(Name(2)));
+            let moved = g.add(P::AndThen(b, b));
+            let left = g.add(P::Alias(a));
+            let right = g.add(P::Alias(b));
+            let join = g.add(P::AndThen(left, right));
+            g.info(join);
+            let inherited = g.add(P::WithPosition(a));
+            g.layer_for_lane();
+            g.set(moved, P::Alias(a));
+            let late = g.add(P::Alias(a));
+            let twice = g.add(P::AndThen(late, late));
+            let first = g.add(P::SymbolNoAntiquot("first".into()));
+            let second = g.add(P::SymbolNoAntiquot("second".into()));
+            let upgraded = g.upgrade_holes(&[a, a], first);
+            assert_eq!(upgraded.iter().map(|u| u.0).collect::<Vec<_>>(),
+                [a, moved, left, inherited, late, join, twice]);
+            assert_eq!(g.info_cached(join).tokens.as_slice(), &[TokenStr::new("first")]);
+            g.set(late, P::Alias(b));
+            let upgraded = g.upgrade_holes(&[b], second);
+            assert_eq!(upgraded.iter().map(|u| u.0).collect::<Vec<_>>(), [b, right, late, join, twice]);
+            assert_eq!(g.info_cached(join).tokens.as_slice(), &[TokenStr::new("first"), TokenStr::new("second")]);
+            assert_eq!(g.info_cached(twice).tokens.as_slice(), &[TokenStr::new("second"), TokenStr::new("second")]);
+        }
+
+        #[test]
+        fn lane_reuses_named_parser_after_its_combinators_are_evicted() {
+            let mut graph = Graph::default();
+            let token = graph.add(P::SymbolNoAntiquot("prefix".into()));
+            let wrapper = graph.add(P::Node(Name(1), token));
+            let parser = graph.add(P::Alias(wrapper));
+            graph.decl_insert(Name(2), 0, Name::ANON, parser);
+            let info = graph.info(parser);
+            assert!(graph.infos.contains_key(&wrapper));
+
+            graph.retain_decl_infos();
+            assert_eq!(graph.infos.len(), 1);
+            assert!(!graph.infos.contains_key(&token));
+            graph.layer_for_lane();
+            let named = graph.decl_get(Name(2), 0, Name::ANON).unwrap();
+            assert!(Rc::ptr_eq(&graph.info_cached(named), &info));
+            let mut tokens = Vec::new();
+            graph.for_each_info_cached_token(named, |tk| tokens.push(tk.to_owned()));
+            assert_eq!(tokens, ["prefix"]);
+            let rebuilt = graph.info(wrapper);
+            assert_eq!(rebuilt.first, info.first);
+            assert_eq!(rebuilt.tokens, info.tokens);
+            assert_eq!(rebuilt.kinds, info.kinds);
+            assert_eq!(graph.infos.len(), 1);
+        }
+
+        #[test]
         fn lane_layering_preserves_zygote_graph_and_invalidates_overridden_info() {
             let mut graph = Graph::default();
             let base_tok = graph.add(P::SymbolNoAntiquot("base".into()));
             let base_hole = graph.add(P::Unsupported(Name(42)));
-            graph.decl_node_insert(base_hole, Name(42));
+            graph.decl_node_insert(base_hole, Name(42), 0, Name::ANON);
             graph.symbol_insert(base_tok, Written { sym: "base".into(), ascii: None, preserve: false });
             let _ = graph.info(base_tok);
             let _ = graph.info(base_hole);
@@ -1268,9 +1542,9 @@ mod info_cache {
             assert_eq!(graph.symbol_get(lane_tok).unwrap().sym.as_ref(), "lane");
 
             // Override a zygote hole in lane mode: updates node and invalidates zygote cached info without touching zygote.
-            assert_eq!(graph.unsupported_decl_holes(Name(42)), vec![base_hole]);
+            assert_eq!(graph.unsupported_decl_holes(Name(42), 0, Name::ANON), vec![base_hole]);
             graph.set(base_hole, P::Alias(lane_tok));
-            assert!(graph.unsupported_decl_holes(Name(42)).is_empty());
+            assert!(graph.unsupported_decl_holes(Name(42), 0, Name::ANON).is_empty());
             assert_eq!(graph.info(base_hole).tokens.as_slice(), &[TokenStr::new("lane")]);
             assert!(matches!(graph.nodes[base_hole as usize], P::Unsupported(Name(42))));
             assert_eq!(graph.symbols.len(), 1);
@@ -1292,9 +1566,9 @@ pub enum Behavior {
 #[derive(Clone, Default)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Tables {
-    pub leading_table: im::HashMap<TokenStr, Rc<[(Pid, u32)]>>,
+    pub leading_table: im::HashMap<TokenStr, Arc<[(Pid, u32)]>>,
     pub leading_parsers: Vec<(Pid, u32)>,
-    pub trailing_table: im::HashMap<TokenStr, Rc<[(Pid, u32)]>>,
+    pub trailing_table: im::HashMap<TokenStr, Arc<[(Pid, u32)]>>,
     pub trailing_parsers: Vec<(Pid, u32)>,
     /// Monotonic registration sequence per category table so reindexing an unindexed parser preserves exact
     /// registration order relative to token-indexed candidates.
@@ -1330,14 +1604,22 @@ pub struct Category {
 }
 
 /// What parsing a command sees of the environment: the token table and the categories.
+/// A scoped parser-extension entry deferred until its namespace is activated in single-module builds.
+#[derive(Clone)]
+pub enum DeferredScoped {
+    Flat(super::flat_parsers::FlatScoped),
+    Decoded(Scoped),
+    Raw(Arc<str>, crate::parse::state::Entry),
+}
+
 #[derive(Clone)]
 pub struct Scope {
     pub tokens: TokenTable,
     pub cats: im::HashMap<Name, Shared<Category>>,
     /// The scoped entries of the visible modules by namespace, and the namespaces whose entries are active.
     pub scoped: im::HashMap<Name, im::Vector<Scoped>>,
-    /// Uncompiled scoped entries deferred until their namespace is activated in single-module builds.
-    pub deferred_scoped: im::HashMap<Name, Rc<Vec<(Rc<str>, crate::parse::state::Entry)>>>,
+    /// Scoped entries deferred until their namespace is activated in single-module builds.
+    pub deferred_scoped: im::HashMap<Name, Arc<Vec<DeferredScoped>>>,
     pub active: FxHashSet<Name>,
     /// The syntax node kinds (`isValidSyntaxNodeKind`).
     pub kinds: crate::name::NameSet,
@@ -1531,7 +1813,7 @@ impl Category {
                 let table = if leading { &mut self.tables.leading_table } else { &mut self.tables.trailing_table };
                 let indexed_reg = &mut self.tables.indexed_reg;
                 for &tk in &uniq_tks {
-                    let previous = table.get(&tk).map_or(&[][..], Rc::as_ref);
+                    let previous = table.get(&tk).map_or(&[][..], Arc::as_ref);
                     let mut seen_counts: smallvec::SmallVec<[((Pid, u32), usize); 8]> = smallvec::SmallVec::new();
                     let mut insert_at = previous.len();
                     for (idx, &(q, q_prio)) in previous.iter().enumerate() {
@@ -1559,7 +1841,7 @@ impl Category {
                     next.extend_from_slice(&previous[..insert_at]);
                     next.push((p, prio));
                     next.extend_from_slice(&previous[insert_at..]);
-                    table.insert(tk, Rc::from(next));
+                    table.insert(tk, Arc::from(next));
                 }
                 let mut entry_seqs = indexed_reg.get(&(leading, p, prio)).cloned().unwrap_or_default();
                 let pos = entry_seqs.iter().position(|&s| seq >= s).unwrap_or(entry_seqs.len());
@@ -1618,7 +1900,7 @@ impl Category {
         for tk in tks {
             if !seen.contains(&tk) {
                 seen.push(tk);
-                let previous = table.get(tk).map_or(&[][..], Rc::as_ref);
+                let previous = table.get(tk).map_or(&[][..], Arc::as_ref);
                 let candidates = std::iter::once((p, prio)).chain(previous.iter().copied()).collect();
                 table.insert(TokenStr::new(tk), candidates);
             }
@@ -1647,8 +1929,8 @@ impl Category {
 #[derive(Clone, Debug)]
 pub struct Error {
     pub unexpected_tk: Stx,
-    pub unexpected: Rc<str>,
-    pub expected: Vec<Rc<str>>,
+    pub unexpected: Arc<str>,
+    pub expected: Vec<Arc<str>>,
 }
 
 impl PartialEq for Error {
@@ -1658,7 +1940,7 @@ impl PartialEq for Error {
 }
 
 impl Error {
-    fn new(unexpected: Rc<str>, expected: Vec<Rc<str>>) -> Error {
+    fn new(unexpected: Arc<str>, expected: Vec<Arc<str>>) -> Error {
         Error { unexpected_tk: Stx::Missing, unexpected, expected }
     }
     fn merge(self, e2: Error) -> Error {
@@ -1726,8 +2008,8 @@ pub struct Ctx {
     pub quot_depth: u32,
     pub suppress_inside_quot: bool,
     pub saved_pos: Option<u32>,
-    pub forbidden: Rc<Vec<Rc<str>>>,
-    pub scope: Rc<Scope>,
+    pub forbidden: Rc<Vec<Arc<str>>>,
+    pub scope: Arc<Scope>,
     /// Namespaces opened by an enclosing `open … in` in the command being parsed.
     pub opened: Rc<Vec<Name>>,
     /// The options `doc.verso` and `doc.verso.module`.
@@ -1763,6 +2045,12 @@ pub struct St {
     pub drop: usize,
     pub lhs_prec: u32,
     pub pos: u32,
+    /// The furthest position a parser ended at or a token was read at, also in an alternative that was given up.
+    pub reached: u32,
+    /// Whether a parser function ran in Lean, which can read all of the text, the environment and the options.
+    pub opaque: bool,
+    /// Whether a name was resolved in the elaborator's environment, which a later command can change.
+    pub resolves: bool,
     pub err: Option<Error>,
     tk_cache: TokenCache,
     cache: FxHashMap<(u32, Name), Vec<CacheEntry>>,
@@ -1773,7 +2061,7 @@ pub struct St {
 
 impl St {
     pub fn new(src_len: usize, pos: u32) -> St {
-        St { stack: Vec::new(), drop: 0, lhs_prec: 0, pos, err: None, tk_cache: TokenCache { start: src_len as u32 + 1, stop: 0, token: Stx::Missing }, cache: FxHashMap::default(), recovered: Vec::new() }
+        St { stack: Vec::new(), drop: 0, lhs_prec: 0, pos, reached: pos, opaque: false, resolves: false, err: None, tk_cache: TokenCache { start: src_len as u32 + 1, stop: 0, token: Stx::Missing }, cache: FxHashMap::default(), recovered: Vec::new() }
     }
     pub fn size(&self) -> usize {
         self.stack.len() - self.drop
@@ -1825,6 +2113,10 @@ impl St {
     fn set_error(&mut self, e: Error) {
         self.err = Some(e);
     }
+    /// Something began that has no end: it was looked for up to the end of the text.
+    fn read_to_end(&mut self) {
+        self.reached = u32::MAX;
+    }
     fn mk_error(&mut self, msg: &str) {
         self.set_error(Error::expected(msg));
         self.stack.push(Stx::Missing);
@@ -1844,12 +2136,23 @@ impl St {
         self.stack.push(Stx::Missing);
     }
     /// `mkUnexpectedTokenErrors`: the error is at the token on top of the stack, which becomes missing.
-    fn mk_unexpected_token(&mut self, ex: Vec<Rc<str>>, ini_pos: u32) {
+    fn mk_unexpected_token(&mut self, ex: Vec<Arc<str>>, ini_pos: u32) {
         let tk = if self.size() > 0 { self.stack.pop().unwrap() } else { Stx::Missing };
         self.pos = if ini_pos > 0 { ini_pos } else { tk.head_info().and_then(Info::pos).expect("token position") };
         self.set_error(Error { unexpected_tk: tk, unexpected: "".into(), expected: ex });
         self.stack.push(Stx::Missing);
     }
+}
+
+/// Lazy first-dispatch dependency validation for cached imported parsers, matching Lean's
+/// `ParserExtension.mkLazyImportedParser`: checks a non-builtin imported parser's recorded
+/// constant visibility and imported category dependencies only when a token dispatches to it,
+/// caching the verdict per module.
+pub(super) struct DepCheck<'a> {
+    pub(super) ps: &'a super::parsers::Parsers,
+    pub(super) imported_cats: &'a rustc_hash::FxHashSet<Name>,
+    pub(super) local_pid_start: Pid,
+    pub(super) checked: &'a mut FxHashMap<Pid, Option<Arc<str>>>,
 }
 
 pub struct Engine<'a> {
@@ -1858,6 +2161,8 @@ pub struct Engine<'a> {
     mapped: &'a [FlatNode],
     pub rt: &'a mut dyn Interp,
     pub k: &'a Kinds,
+    /// Optional lazy dependency validator for imported category candidates.
+    pub(super) dep_check: Option<DepCheck<'a>>,
     pub src: &'a str,
     /// The byte offsets of the line starts, for columns ([`line_starts`]).
     pub lines: &'a [u32],
@@ -1869,6 +2174,8 @@ pub struct Engine<'a> {
     pub lean_error: Option<(Name, String)>,
     /// Parser declarations the parse named (`parserOfStack`) that are not read yet.
     pub needed: Vec<Name>,
+    /// `P::Unsupported` holes hit during this parse that have not yet been tried in Lean.
+    pub needed_unsupported: Vec<(Pid, Name)>,
     /// Deferred scoped parser namespaces opened by `open ... in` during this parse.
     pub needed_scoped: Vec<Name>,
     /// Cached `P::Lean` nodes encountered before their runtime handle was bound in this process.
@@ -1877,7 +2184,7 @@ pub struct Engine<'a> {
 
 impl<'a> Engine<'a> {
     pub fn new(g: &'a Graph, rt: &'a mut dyn Interp, k: &'a Kinds, src: &'a str, lines: &'a [u32], antiquot_expr: Pid) -> Engine<'a> {
-        Engine { g, mapped: g.flat_nodes(), rt, k, src, lines, antiquot_expr, unsupported: FxHashMap::default(), lean_error: None, needed: Vec::new(), needed_scoped: Vec::new(), needed_lean_binds: Vec::new() }
+        Engine { g, mapped: g.flat_nodes(), rt, k, dep_check: None, src, lines, antiquot_expr, unsupported: FxHashMap::default(), lean_error: None, needed: Vec::new(), needed_unsupported: Vec::new(), needed_scoped: Vec::new(), needed_lean_binds: Vec::new() }
     }
 
     /// Run a predicate closure; one that fails to evaluate counts as unsupported and is false.
@@ -1901,6 +2208,7 @@ impl<'a> Engine<'a> {
             Ok(p) => s.pos = p as u32,
             Err(e) => {
                 s.pos = e.pos as u32;
+                s.read_to_end();
                 s.mk_unexpected(e.msg, false);
             }
         }
@@ -1929,6 +2237,12 @@ impl<'a> Engine<'a> {
     }
 
     pub fn run(&mut self, id: Pid, c: &Ctx, s: &mut St) {
+        self.run_parser(id, c, s);
+        s.reached = s.reached.max(s.pos);
+    }
+
+    #[inline(always)]
+    fn run_parser(&mut self, id: Pid, c: &Ctx, s: &mut St) {
         let g = self.g;
         match g.lookup(id, self.mapped) {
             PView::Hole(n) => panic!("parser {n:?} run while it is being defined"),
@@ -2065,7 +2379,7 @@ impl<'a> Engine<'a> {
                 }
                 match s.back() {
                     Stx::Atom(_, v) if &*v == sym => {}
-                    Stx::Ident(info, (a, b), _, _) if &self.src[a as usize..b as usize] == sym => {
+                    Stx::Ident(info, raw, _, _) if raw.slice(self.src) == sym => {
                         s.pop();
                         s.stack.push(Stx::Atom(info, sym.into()));
                     }
@@ -2092,8 +2406,8 @@ impl<'a> Engine<'a> {
                 self.expect_token(self.k.ident, "identifier", c, s);
                 if !c.forbidden.is_empty()
                     && !s.has_error()
-                    && let Stx::Ident(_, (a, b), _, _) = s.back()
-                    && c.forbidden.iter().any(|f| **f == self.src[a as usize..b as usize])
+                    && let Stx::Ident(_, raw, _, _) = s.back()
+                    && c.forbidden.iter().any(|f| &**f == raw.slice(self.src))
                 {
                     s.mk_error_at("forbidden token", pos, Some(ini));
                 }
@@ -2151,7 +2465,7 @@ impl<'a> Engine<'a> {
                 } else {
                     (s.pos, s.pos)
                 };
-                let id = Stx::Ident(Info::Orig { lead: pos, pos, trail: trailing_stop, end: pos }, (pos, pos), Name::ANON, Vec::new());
+                let id = Stx::Ident(Info::Orig { lead: pos, pos, trail: trailing_stop, end: pos }, crate::parse::stx::IdentRaw::Span(pos, pos), Name::ANON, Vec::new());
                 s.stack.push(Stx::node(self.k.hygiene_info, vec![id]));
             }
             PView::FieldIdxFn => {
@@ -2406,6 +2720,7 @@ impl<'a> Engine<'a> {
                 Ok(p) => s.pos = p as u32,
                 Err(e) => {
                     s.pos = e.pos as u32;
+                    s.read_to_end();
                     s.mk_unexpected(e.msg, push_missing);
                 }
             },
@@ -2417,6 +2732,7 @@ impl<'a> Engine<'a> {
             }
             PView::InterpolatedStr(p) => self.interpolated_str(p, c, s),
             PView::ParserOfStack(offset, prec) => {
+                s.resolves = true;
                 let c = &Ctx { prec, ..c.clone() };
                 let n = s.size();
                 if n < offset as usize + 1 {
@@ -2454,7 +2770,11 @@ impl<'a> Engine<'a> {
                             }
                         },
                         [d] => {
-                            let Some(p) = self.g.decl_get(d) else {
+                            let Some((const_id, owner)) = self.rt.decl_identity(*d) else {
+                                let msg = format!("unknown parser {}", self.rt.names().display(id));
+                                return s.mk_unexpected(&msg, true);
+                            };
+                            let Some(p) = self.g.decl_get(*d, const_id, owner) else {
                                 // Read between parses: the driver reads it and parses the command again.
                                 self.needed.push(*d);
                                 return s.mk_unexpected("parser not read yet", true);
@@ -2463,7 +2783,7 @@ impl<'a> Engine<'a> {
                             // the parser cache.
                             let mut scope = (*c.scope).clone();
                             self.g.for_each_info_cached_token(p, |tk| scope.tokens.insert(tk));
-                            let c2 = Ctx { scope: Rc::new(scope), ..c.clone() };
+                            let c2 = Ctx { scope: Arc::new(scope), ..c.clone() };
                             let drop = std::mem::replace(&mut s.drop, 0);
                             let cache = std::mem::take(&mut s.cache);
                             self.run(p, &c2, s);
@@ -2481,6 +2801,7 @@ impl<'a> Engine<'a> {
                 }
             }
             PView::WithOpen(p, whole) => {
+                s.resolves = true;
                 let top = s.back();
                 let decl = if !whole {
                     top
@@ -2510,7 +2831,7 @@ impl<'a> Engine<'a> {
                         }
                     }
                 }
-                let c2 = Ctx { scope: Rc::new(scope), opened: Rc::new(opened), ..c.clone() };
+                let c2 = Ctx { scope: Arc::new(scope), opened: Rc::new(opened), ..c.clone() };
                 let drop = std::mem::replace(&mut s.drop, 0);
                 let cache = std::mem::take(&mut s.cache);
                 self.run(p, &c2, s);
@@ -2532,7 +2853,8 @@ impl<'a> Engine<'a> {
                     return;
                 }
                 let (g, k, src, lines, ae) = (self.g, self.k, self.src, self.lines, self.antiquot_expr);
-                let (mut unsupported, mut needed, mut needed_scoped, mut needed_lean_binds): (FxHashMap<Name, u32>, Vec<Name>, Vec<Name>, Vec<Pid>) = (FxHashMap::default(), Vec::new(), Vec::new(), Vec::new());
+                let mut dep_check = self.dep_check.take();
+                let (mut unsupported, mut needed, mut needed_unsupported, mut needed_scoped, mut needed_lean_binds): (FxHashMap<Name, u32>, Vec<Name>, Vec<(Pid, Name)>, Vec<Name>, Vec<Pid>) = (FxHashMap::default(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
                 let mut lean_error = None;
                 let mut native = |rt: &mut dyn Interp, id: Pid, input: &str, c: &Ctx, s: &mut St| {
                     let own;
@@ -2543,20 +2865,30 @@ impl<'a> Engine<'a> {
                         &own
                     };
                     let mut e = Engine::new(g, rt, k, input, lines, ae);
+                    e.dep_check = dep_check.as_mut().map(|dc| DepCheck {
+                        ps: dc.ps,
+                        imported_cats: dc.imported_cats,
+                        local_pid_start: dc.local_pid_start,
+                        checked: &mut *dc.checked,
+                    });
                     e.run(id, c, s);
                     for (n, k) in e.unsupported {
                         *unsupported.entry(n).or_default() += k;
                     }
                     needed.extend(e.needed);
+                    needed_unsupported.extend(e.needed_unsupported);
                     needed_scoped.extend(e.needed_scoped);
                     needed_lean_binds.extend(e.needed_lean_binds);
                     if lean_error.is_none() { lean_error = e.lean_error; }
                 };
                 let r = self.rt.lean_run(h, src, c, s, &mut native);
+                s.opaque = true;
+                self.dep_check = dep_check;
                 for (n, k) in unsupported {
                     *self.unsupported.entry(n).or_default() += k;
                 }
                 self.needed.extend(needed);
+                self.needed_unsupported.extend(needed_unsupported);
                 self.needed_scoped.extend(needed_scoped);
                 self.needed_lean_binds.extend(needed_lean_binds);
                 if self.lean_error.is_none() { self.lean_error = lean_error; }
@@ -2568,8 +2900,13 @@ impl<'a> Engine<'a> {
             }
             PView::Unsupported(n) => {
                 // Read where Lean did not run (a builtin table): the driver reads it in Lean, then parses again.
-                if self.rt.runs_lean() && !self.g.is_lean_unreadable(&n) {
-                    self.needed.push(n);
+                let (cid, owner) = self.g.decl_node_get(id).map_or((u32::MAX, Name::ANON), |(_, cid, own)| (cid, own));
+                let visible_match = owner == Name::ANON
+                    || self.rt.decl_identity(n).is_some_and(|(cur_id, cur_owner)| {
+                        if cid != u32::MAX && cur_id != u32::MAX { cur_id == cid } else { cur_owner == owner }
+                    });
+                if self.rt.runs_lean() && visible_match && !self.g.is_lean_unreadable(n, cid, owner) {
+                    self.needed_unsupported.push((id, n));
                     return s.mk_unexpected("parser not read yet", true);
                 }
                 *self.unsupported.entry(n).or_default() += 1;
@@ -2582,7 +2919,7 @@ impl<'a> Engine<'a> {
     /// `rawAux`: the text from `start` as an atom, with the whitespace after it if `trailing`.
     fn raw_aux(&mut self, start: u32, trailing: bool, c: &Ctx, s: &mut St) {
         let stop = s.pos;
-        let val: Rc<str> = self.src[start as usize..stop as usize].into();
+        let val: Arc<str> = self.src[start as usize..stop as usize].into();
         let trail = if trailing {
             self.whitespace(c, s);
             s.pos
@@ -2609,6 +2946,7 @@ impl<'a> Engine<'a> {
         loop {
             let i = s.pos;
             if self.at_end(i) {
+                s.read_to_end();
                 s.mk_error("unterminated string literal");
                 s.mk_node(kind, size);
                 return;
@@ -2794,7 +3132,7 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn satisfy_symbol(&mut self, ok: impl Fn(&Rc<str>) -> bool, ex: impl Fn() -> Vec<Rc<str>>, c: &Ctx, s: &mut St) {
+    fn satisfy_symbol(&mut self, ok: impl Fn(&Arc<str>) -> bool, ex: impl Fn() -> Vec<Arc<str>>, c: &Ctx, s: &mut St) {
         let ini = s.pos;
         self.token_with(&ex, c, s);
         if s.has_error() {
@@ -2914,7 +3252,7 @@ impl<'a> Engine<'a> {
         let Some([found, extra]) = self.indexed(&ct.tables.leading_table, ct.behavior, c, s) else { return };
         let ps = [&ct.tables.leading_parsers[..], found, extra];
         if ps.iter().all(|p| p.is_empty()) {
-            let desc: Rc<str> = self.rt.names().display(cat).into();
+            let desc: Arc<str> = self.rt.names().display(cat).into();
             self.token(vec![desc.clone()], c, s);
             if s.has_error() {
                 return;
@@ -2955,7 +3293,7 @@ impl<'a> Engine<'a> {
 
     /// `indexed`: the parsers for the next token, or `None` with the error state when there is no token.
     /// Borrow the table's runs in parser order. Only `Both` can add a second run.
-    fn indexed<'t>(&mut self, map: &'t im::HashMap<TokenStr, Rc<[(Pid, u32)]>>, b: Behavior, c: &Ctx, s: &mut St) -> Option<[&'t [(Pid, u32)]; 2]> {
+    fn indexed<'t>(&mut self, map: &'t im::HashMap<TokenStr, Arc<[(Pid, u32)]>>, b: Behavior, c: &Ctx, s: &mut St) -> Option<[&'t [(Pid, u32)]; 2]> {
         if s.tk_cache.start != s.pos {
             let (ini, pos) = (s.size(), s.pos);
             self.token(Vec::new(), c, s);
@@ -2986,6 +3324,23 @@ impl<'a> Engine<'a> {
         Some([first, &[]])
     }
 
+    fn check_candidate_deps(&mut self, p: Pid) -> Option<Arc<str>> {
+        let dc = self.dep_check.as_mut()?;
+        if p >= dc.local_pid_start || p < dc.ps.min_dep_pid() {
+            return None;
+        }
+        if let Some(cached) = dc.checked.get(&p) {
+            return cached.clone();
+        }
+        let rt = &*self.rt;
+        let res = dc.ps
+            .check_pid_deps(rt.names(), |n| rt.env_contains(n), |c| dc.imported_cats.contains(&c), p)
+            .err()
+            .map(Arc::<str>::from);
+        dc.checked.insert(p, res.clone());
+        res
+    }
+
     /// `runLongestMatchParser`.
     fn run_longest(&mut self, left: Option<&Stx>, start_lhs: u32, p: Pid, c: &Ctx, s: &mut St) {
         s.lhs_prec = if left.is_some() { start_lhs } else { MAX_PREC };
@@ -2993,7 +3348,11 @@ impl<'a> Engine<'a> {
         if let Some(l) = left {
             s.stack.push(l.clone());
         }
-        self.run(p, c, s);
+        if let Some(err) = self.check_candidate_deps(p) {
+            s.mk_unexpected(&err, true);
+        } else {
+            self.run(p, c, s);
+        }
         if s.size() == start + 1 {
         } else if s.has_error() {
             s.shrink(start);
@@ -3055,12 +3414,13 @@ impl<'a> Engine<'a> {
     }
 
     /// `tokenFn`.
-    pub fn token(&mut self, expected: Vec<Rc<str>>, c: &Ctx, s: &mut St) {
+    pub fn token(&mut self, expected: Vec<Arc<str>>, c: &Ctx, s: &mut St) {
         self.token_with(|| expected, c, s);
     }
 
-    fn token_with(&mut self, expected: impl FnOnce() -> Vec<Rc<str>>, c: &Ctx, s: &mut St) {
+    fn token_with(&mut self, expected: impl FnOnce() -> Vec<Arc<str>>, c: &Ctx, s: &mut St) {
         let i = s.pos;
+        s.reached = s.reached.max(i);
         if self.at_end(i) {
             s.set_error(Error::new("unexpected end of input".into(), expected()));
             s.stack.push(Stx::Missing);
@@ -3100,6 +3460,7 @@ impl<'a> Engine<'a> {
                 s.stack.push(stx.clone());
                 // `mkNodeToken`: the token pushed, then its whitespace's error (`updateTokenCache` caches no error).
                 if let Some(msg) = failed {
+                    s.read_to_end();
                     s.mk_unexpected(msg, false);
                     return;
                 }
@@ -3115,6 +3476,7 @@ impl<'a> Engine<'a> {
             s.mk_error_at(e.msg, e.pos as u32, None);
         } else {
             s.pos = e.pos as u32;
+            s.read_to_end();
             s.mk_unexpected(e.msg, e.push_missing);
         }
     }
@@ -3142,7 +3504,7 @@ impl<'a> Engine<'a> {
         for &(a, b) in parts {
             n = self.rt.names_mut().str(n, &self.src[a..b]);
         }
-        Stx::Ident(orig(t), (t.start as u32, t.stop as u32), n, Vec::new())
+        Stx::Ident(orig(t), crate::parse::stx::IdentRaw::Span(t.start as u32, t.stop as u32), n, Vec::new())
     }
 }
 

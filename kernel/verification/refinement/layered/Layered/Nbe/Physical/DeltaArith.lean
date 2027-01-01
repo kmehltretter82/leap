@@ -1,7 +1,7 @@
 import Layered.Nbe.Physical.RegionLookup
 import Layered.Nbe.Physical.Contracts
 import LeapRefinement.Host.PureRun
-import LeapRefinement.Host.Twin.Bodies.L014_0
+import LeapRefinement.Host.Twin.Bodies.L015_0
 import Layered.Nbe.Physical.CoreBodiesC1
 import Layered.Nbe.Physical.InvBatchE
 
@@ -177,7 +177,7 @@ private theorem pendingChain_origRoot_usable {W G Δ en add one vOne origRoot aO
     have hsvApp : (EngineRd en).slotVal app = some (.Neutral (.Const add ls .Definition) sp) := by
       simp [Rd.slotVal, hgetApp, hslApp]
     have huAppCur : UsableBy (G.handles.val app) (G.handles.val curR) :=
-      (hinv.neuOrigin app (.Const add ls .Definition) sp [curR, one] hsvApp hsp).2 curR (by simp)
+      (hinv.neuOrigin app (.Const add ls .Definition) sp [curR, one] hsvApp hsp).2.1 curR (by simp)
     exact (huAppCur.trans huOpApp).trans ih
 
 private theorem pendingChain_below {W G en add one vOne origRoot aOrig curRoot aCur revP k}
@@ -212,6 +212,12 @@ theorem definition_step {W : World} {fs : Proof.Core.Functions}
   rw [Proof.Core.definition.eq_body]
   intro G Δ en en' n lvls us r hinv hlvls hcall
   core_opaque dsimp only [Proof.Core.definition.body] at hcall
+  obtain ⟨hidden, _, hcall⟩ := bind_eq_ok hcall
+  by_cases hide : hidden = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true hide)] at hcall
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall)
+    exact ⟨G, EnginePost.refl hinv, trivial⟩
+  rw [ite_eq_right_of_eq_false _ _ (eq_false hide)] at hcall
   obtain ⟨o, ho, hcall⟩ := bind_eq_ok hcall
   cases o with
   | some v =>
@@ -563,7 +569,7 @@ private theorem inc_push {W : World} {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {r
                 (CVal.Below.neutral_inv hCurBel).2 va0 (by simp)
               have hA0Allow : (G.handles.val a0).Allows Δ :=
                 (hinv.neuOrigin cur (.Const add ls .Definition) sp [a0, one]
-                  hsvCur hspH).2 a0 (by simp) Δ hCurAllow
+                  hsvCur hspH).2.1 a0 (by simp) Δ hCurAllow
               have hRevEq : pending1.val.reverse = (root, cur) :: pending.val.reverse := by
                 rw [vec_push_eq hpush, List.reverse_append]; rfl
               have hCurR' : ReadsVal (EngineRd en) cur
@@ -950,7 +956,7 @@ private theorem inc_after_unfold {W : World} {G G2 G3 : Ghost} {Δ : Ctx}
       have hAppUsParts : ∀ u ∈ [root, one],
           UsableBy (G2.handles.val application) (G2.handles.val u) :=
         (hp03.inv.neuOrigin application (.Const add ls .Definition) sp [root, one]
-          hsvApp2 hsp).2
+          hsvApp2 hsp).2.1
       have hJoinRefApp : (LocalOrigin.joinList ([root, one].map G2.handles.val)).Refines
           (G2.handles.val application) :=
         origin_joinList_refines_of_parts (fun o ho => by
@@ -2050,7 +2056,9 @@ theorem native_arithmetic_step {W : World} {fs : Proof.Core.Functions}
                 | true =>
                   simp only [↓reduceIte] at hchoice
                   obtain ⟨⟨aborted, reset⟩, _, hchoice⟩ := bind_eq_ok hchoice
-                  have hpAborted := hp1.inv.withProbeAborted none reset
+                  have hpAborted := hp1.inv.of_control
+                    (en' := { en1 with spine_search := en0.spine_search, probe := none, aborted := reset })
+                    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl hp1.inv.trialEvals
                   cases aborted with
                   | false =>
                     cases Result.ok_injective hchoice
@@ -2130,7 +2138,7 @@ open Leap.Host Leap.Host.Occurrence Leap.Host.PureRun Leap.Statement Leap.EndSta
 private abbrev In := Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.In
 private abbrev Out := Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.Out
 private noncomputable abbrev Oracle :=
-  ∀ i : Fin 150, In i → Core pureSignature (Out i)
+  ∀ i : Fin 151, In i → Core pureSignature (Out i)
 
 private noncomputable abbrev definitionMember :=
   Leap.Host.Twin.Body.Kernel.nbe.Engine.definition.member
@@ -2156,6 +2164,12 @@ theorem definition_stepP {W : World} {cl : PureClosures} {own : Option InputId} 
   dsimp only [definitionMember] at hcall
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.definition.member.eq_body] at hcall
   dsimp only at hcall
+  obtain ⟨hidden, _, hcall⟩ := bind_lift_ok hcall
+  by_cases hide : hidden = true
+  · obtain ⟨ret, _⟩ := MBody.evalWith_lift_ok ((evalWith_dite_pos hide).symm.trans hcall)
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective ret)
+    exact ⟨G, EnginePost.refl hinv, trivial⟩
+  replace hcall := (evalWith_dite_neg hide).symm.trans hcall
   obtain ⟨o, ho, hcall⟩ := bind_lift_ok hcall
   cases o with
   | some v =>
@@ -3074,7 +3088,7 @@ private theorem native_finish_boolP {W G0 G2 Δ} {cl : PureClosures} {own : Opti
     (hFalse : yes = false → ∀ b c, W.ReservedSafe W.known.bool_false b → W.Named b [] c →
       NativeResult W op x y c)
     (hcall : (if _ : yes = true then
-        (MBody.ofBody (I := Fin 150) (In := In) (Out := Out)
+        (MBody.ofBody (I := Fin 151) (In := In) (Out := Out)
           (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.known en2 en2.known.bool_true (toStr "Bool.true"))).bind
         fun p => core.result.Result.rec
           (fun val1 => (MBody.lift (lift (Array.to_slice (Std.Array.empty Std.U32)))).bind
@@ -3086,7 +3100,7 @@ private theorem native_finish_boolP {W G0 G2 Δ} {cl : PureClosures} {own : Opti
                 (nbe.Engine × native.Op × num_bigint.biguint.BigUint ⊕
                 core.result.Result (Option nbe.V) nbe.Fail × nbe.Engine)))) p.1
       else
-        (MBody.ofBody (I := Fin 150) (In := In) (Out := Out)
+        (MBody.ofBody (I := Fin 151) (In := In) (Out := Out)
           (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.known en2 en2.known.bool_false (toStr "Bool.false"))).bind
         fun p => core.result.Result.rec
           (fun val1 => (MBody.lift (lift (Array.to_slice (Std.Array.empty Std.U32)))).bind
@@ -3098,7 +3112,7 @@ private theorem native_finish_boolP {W G0 G2 Δ} {cl : PureClosures} {own : Opti
                 (nbe.Engine × native.Op × num_bigint.biguint.BigUint ⊕
                 core.result.Result (Option nbe.V) nbe.Fail × nbe.Engine)))) p.1).evalWith cc
       (if _ : yes = true then
-        (MBody.ofBody (I := Fin 150) (In := In) (Out := Out)
+        (MBody.ofBody (I := Fin 151) (In := In) (Out := Out)
           (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.known en2 en2.known.bool_true (toStr "Bool.true"))).bind
         fun p => core.result.Result.rec
           (fun val1 => (MBody.lift (lift (Array.to_slice (Std.Array.empty Std.U32)))).bind
@@ -3110,7 +3124,7 @@ private theorem native_finish_boolP {W G0 G2 Δ} {cl : PureClosures} {own : Opti
                 (nbe.Engine × native.Op × num_bigint.biguint.BigUint ⊕
                 core.result.Result (Option nbe.V) nbe.Fail × nbe.Engine)))) p.1
       else
-        (MBody.ofBody (I := Fin 150) (In := In) (Out := Out)
+        (MBody.ofBody (I := Fin 151) (In := In) (Out := Out)
           (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.known en2 en2.known.bool_false (toStr "Bool.false"))).bind
         fun p => core.result.Result.rec
           (fun val1 => (MBody.lift (lift (Array.to_slice (Std.Array.empty Std.U32)))).bind
@@ -3382,7 +3396,9 @@ theorem native_arithmetic_stepP {W : World} {cl : PureClosures} {own : Option In
                 | true =>
                   simp only [↓reduceIte] at hchoice
                   obtain ⟨⟨aborted, reset⟩, _, hchoice⟩ := bind_eq_ok hchoice
-                  have hpAborted := hp1.inv.withProbeAborted none reset
+                  have hpAborted := hp1.inv.of_control
+                    (en' := { en1 with spine_search := en0.spine_search, probe := none, aborted := reset })
+                    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl hp1.inv.trialEvals
                   cases aborted with
                   | false =>
                     cases Result.ok_injective hchoice

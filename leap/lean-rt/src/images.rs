@@ -21,23 +21,26 @@ pub struct Module {
     /// its private `.olean` part (or, outside the module system, the IR's own `.olean`), once loaded.
     ir_olean: OnceLock<Region>,
     ir_provided: bool,
+    /// Whether `ir` is an actual separate `.ir` / artifact IR part (true for provided artifact IR or a search-path
+    /// `.ir` file; false when the search path fell back to `.olean`, e.g. non-module or `writeIR := false`).
+    pub has_ir_part: bool,
 }
 
-/// A module's cold `.olean` parts: mapped, or mapped on first use ([`DeferredCold`]).
+/// A module's cold `.olean` parts, once they are mapped.
 struct Cold {
     parts: OnceLock<[Region; 3]>,
-    deferred: Option<DeferredCold>,
+    deferred: DeferredCold,
 }
 
-/// Cold `.olean` parts whose bytes are not mapped at import (a partial artifact lacks them until it is completed): not
-/// in the images' entry directory, an extension's entries of them read on first use ([`Images::cold_entries`]).
+/// Cold `.olean` parts, whose bytes are not mapped at import (few starts read them, and a partial artifact lacks them until it is completed):
+/// not in the images' entry directory, an extension's entries of them read on first use ([`Images::cold_entries`]).
 pub struct DeferredCold {
     /// The parts' fingerprint, which the startup caches key on: another than that of the parts mapped.
     pub fingerprint: [u8; 32],
-    /// Whether the parts may hold entries of an extension of this name.
+    /// Whether cold parts may hold entries of an extension of this name: the same function for every module.
     pub holds: fn(&str) -> bool,
     /// The extensions the parts hold entries of, when known: those of no other extension are absent.
-    pub exts: Option<Vec<String>>,
+    pub exts: Option<std::sync::Arc<Vec<String>>>,
     /// Map the parts, called once, on the thread that first reads them: each a `ModuleData` root.
     pub map: Box<dyn Fn() -> [Region; 3] + Send + Sync>,
 }
@@ -52,25 +55,13 @@ impl Module {
     pub fn mapped_cold_olean(&self) -> Option<[Region; 3]> { self.cold.as_ref().and_then(|c| c.parts.get().copied()) }
 
     /// The cold parts' fingerprint, mapped or not.
-    pub fn cold_fingerprint(&self) -> Option<[u8; 32]> {
-        let cold = self.cold.as_ref()?;
-        Some(cold.deferred.as_ref().map_or_else(|| cold.parts.get().expect("mapped cold parts")[2].fingerprint, |d| d.fingerprint))
-    }
+    pub fn cold_fingerprint(&self) -> Option<[u8; 32]> { self.cold.as_ref().map(|c| c.deferred.fingerprint) }
 
-    /// The cold parts the entry directory scans: those mapped at import.
-    fn scanned_cold(&self) -> Option<[Region; 3]> {
-        self.cold.as_ref().filter(|c| c.deferred.is_none()).and_then(|c| c.parts.get().copied())
-    }
+    /// Whether the module has cold parts that may hold entries of extension `ext`.
+    fn defers(&self, ext: &str) -> bool { self.cold.as_ref().is_some_and(|c| c.deferred.may_hold(ext)) }
 
-    /// Whether the module's cold parts are deferred and may hold entries of extension `ext`.
-    fn defers(&self, ext: &str) -> bool {
-        self.cold.as_ref().and_then(|c| c.deferred.as_ref()).is_some_and(|d| d.may_hold(ext))
-    }
-
-    /// Whether the module's cold parts are deferred and known to hold no entries of extension `ext`.
-    fn lacks(&self, ext: &str) -> bool {
-        self.cold.as_ref().and_then(|c| c.deferred.as_ref()).is_some_and(|d| !d.may_hold(ext))
-    }
+    /// Whether the module has cold parts that are known to hold no entries of extension `ext`.
+    fn lacks(&self, ext: &str) -> bool { self.cold.as_ref().is_some_and(|c| !c.deferred.may_hold(ext)) }
 }
 
 impl DeferredCold {
@@ -85,29 +76,103 @@ impl DeferredCold {
 pub struct Provided {
     pub ir: Option<Region>,
     pub olean: [Region; 3],
-    pub cold_olean: Option<ProvidedCold>,
+    pub cold_olean: Option<DeferredCold>,
     pub path: PathBuf,
-}
-
-/// A provided module's cold `.olean` parts.
-pub enum ProvidedCold {
-    Mapped([Region; 3]),
-    Deferred(DeferredCold),
 }
 
 /// Nonempty directory rows are kept in module order. `None` denotes a missing entry.
 pub type ImageEntries = FxHashMap<Arc<str>, Vec<(usize, [Option<Persistent>; 2])>>;
 
+/// Packed record byte length for one lazy extension entry location (`module: u32, private: u8, part: u8, offset: u64`).
+pub const LAZY_LOCATION_LEN: usize = 4 + 1 + 1 + 8;
+
+struct LazyExt {
+    offset: usize,
+    count: usize,
+    resolved: OnceLock<Result<Vec<(usize, [Option<Persistent>; 2])>, String>>,
+}
+
+struct LazyDirectory {
+    raw: Arc<[u8]>,
+    entries: FxHashMap<Arc<str>, LazyExt>,
+}
+
 struct Directory(ImageEntries);
 
+/// The modules whose cold parts may hold an extension's entries. A process asks for hundreds of extensions over thousands of modules, each of
+/// which names a few.
+#[derive(Default)]
+struct ColdModules {
+    /// By extension, the modules that name it, in their order.
+    named: FxHashMap<Box<str>, Vec<usize>>,
+    /// The modules that don't say which extensions their cold parts hold.
+    unnamed: Vec<usize>,
+}
+
+impl ColdModules {
+    fn of(modules: &[Module]) -> Self {
+        let mut cold = Self::default();
+        for (i, module) in modules.iter().enumerate() {
+            let Some(Cold { deferred, .. }) = &module.cold else { continue };
+            let Some(exts) = &deferred.exts else { cold.unnamed.push(i); continue };
+            for ext in exts.iter() {
+                match cold.named.get_mut(ext.as_str()) {
+                    Some(modules) => modules.push(i),
+                    None => { cold.named.insert(ext.as_str().into(), vec![i]); }
+                }
+            }
+        }
+        let holds = modules.iter().find_map(|m| m.cold.as_ref()).map(|c| c.deferred.holds);
+        cold.named.retain(|ext, _| holds.is_some_and(|holds| holds(ext)));
+        cold
+    }
+}
+
+/// The number of the next images of this process.
+fn next_number() -> usize {
+    static LAST: AtomicUsize = AtomicUsize::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// The addresses that belong to `region` alone, none when it is empty.
+fn range_of(region: &Region) -> Option<(usize, usize)> {
+    if region.size == 0 { return None; }
+    // Page-aligned mappings (`StartupPack`, `RegionArena`, and standalone `mmap`s) own their
+    // trailing partial page exclusively; rounding `end` to the page boundary lets contiguous
+    // packed sections coalesce into one interval in `ImageRanges`.
+    let raw_end = region.begin.saturating_add(region.size);
+    let end = if region.begin != 0 && region.begin & 4095 == 0 {
+        raw_end.checked_next_multiple_of(4096).unwrap_or(raw_end)
+    } else {
+        raw_end
+    };
+    Some((region.begin, end))
+}
+
+/// What is mapped of which images: another one for each region that is mapped after them ([`Images::generation`]).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Generation {
+    /// The images' number in this process, from one.
+    images: usize,
+    /// How many ranges their log has.
+    logged: usize,
+}
+
 struct MappedImages {
+    /// These images' number in this process, from one.
+    number: usize,
     modules: Vec<Module>,
-    generation: AtomicUsize,
-    mapping: Mutex<()>,
+    /// The length of the log.
+    logged: AtomicUsize,
+    /// Held while a region is mapped: the log of the ranges mapped after the images, in the order of their mapping.
+    mapping: Mutex<Vec<(usize, usize)>>,
     entries: OnceLock<Directory>,
+    lazy_entries: OnceLock<LazyDirectory>,
     indexing: Mutex<()>,
     ir_entries: OnceLock<Directory>,
+    lazy_ir_entries: OnceLock<LazyDirectory>,
     ir_indexing: Mutex<()>,
+    cold_modules: OnceLock<ColdModules>,
 }
 
 #[derive(Clone)]
@@ -142,9 +207,10 @@ impl Images {
         Images {
             search: search.into(),
             mapped: Arc::new(MappedImages {
-                modules: Vec::new(), generation: AtomicUsize::new(1), mapping: Mutex::new(()),
-                entries: OnceLock::new(), indexing: Mutex::new(()),
-                ir_entries: OnceLock::new(), ir_indexing: Mutex::new(()),
+                number: next_number(), modules: Vec::new(), logged: AtomicUsize::new(0), mapping: Mutex::default(),
+                entries: OnceLock::new(), lazy_entries: OnceLock::new(), indexing: Mutex::new(()),
+                ir_entries: OnceLock::new(), lazy_ir_entries: OnceLock::new(), ir_indexing: Mutex::new(()),
+                cold_modules: OnceLock::new(),
             }),
             registration_cache: None,
             startup_search_dirs: Vec::new(),
@@ -158,13 +224,14 @@ impl Images {
         let mut h = blake3::Hasher::new();
         h.update(salt.as_bytes());
         let mut pkeys = Vec::with_capacity(self.modules().len());
+        let mut name_buf = Vec::with_capacity(64);
         for (i, m) in self.modules().iter().enumerate() {
             let Some(parts) = m.mapped_olean() else {
                 return Vec::new();
             };
-            let name = crate::name::to_string(self.module_name(i));
-            h.update(&(name.len() as u64).to_le_bytes());
-            h.update(name.as_bytes());
+            crate::name::write_to_buf(self.module_name(i), &mut name_buf);
+            h.update(&(name_buf.len() as u64).to_le_bytes());
+            h.update(&name_buf);
             h.update(&m.ir.fingerprint);
             h.update(&parts[2].fingerprint);
             h.update(&m.cold_fingerprint().unwrap_or([0; 32]));
@@ -180,35 +247,57 @@ impl Images {
             begin: 0,
             root: std::ptr::null_mut(),
             size: 0,
+            map_begin: 0,
+            map_len: 0,
+            fingerprint: fp,
+        };
+        let specs: Vec<_> = specs.iter().map(|&(name, ir_fp, olean2_fp)| (name, dummy(ir_fp), olean2_fp)).collect();
+        Self::from_test_ir_regions(&specs)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_ir_regions(specs: &[(&str, Region, [u8; 32])]) -> Self {
+        let dummy = |fp: [u8; 32]| Region {
+            base: 0,
+            begin: 0,
+            root: std::ptr::null_mut(),
+            size: 0,
+            map_begin: 0,
+            map_len: 0,
             fingerprint: fp,
         };
         let modules = specs
             .iter()
-            .map(|&(name, ir_fp, olean2_fp)| {
+            .map(|&(name, ir, olean2_fp)| {
                 let olean = OnceLock::new();
                 let _ = olean.set([dummy([0; 32]), dummy([0; 32]), dummy(olean2_fp)]);
                 Module {
                     name: Obj::<crate::views::Name>::of_str(name).persist(),
-                    ir: dummy(ir_fp),
+                    ir,
                     ir_sig: None,
                     olean,
                     cold: None,
                     path: PathBuf::new(),
                     ir_olean: OnceLock::new(),
                     ir_provided: false,
+                    has_ir_part: ir.fingerprint != [0; 32],
                 }
             })
             .collect();
         Images {
             search: Arc::from([]),
             mapped: Arc::new(MappedImages {
+                number: next_number(),
                 modules,
-                generation: AtomicUsize::new(1),
-                mapping: Mutex::new(()),
+                logged: AtomicUsize::new(0),
+                mapping: Mutex::default(),
                 entries: OnceLock::new(),
+                lazy_entries: OnceLock::new(),
                 indexing: Mutex::new(()),
                 ir_entries: OnceLock::new(),
+                lazy_ir_entries: OnceLock::new(),
                 ir_indexing: Mutex::new(()),
+                cold_modules: OnceLock::new(),
             }),
             registration_cache: None,
             startup_search_dirs: Vec::new(),
@@ -224,28 +313,181 @@ impl Images {
     }
 
     /// Changes when another immutable object region is mapped.
-    pub fn generation(&self) -> usize { self.mapped.generation.load(Ordering::Acquire) }
+    pub fn generation(&self) -> Generation {
+        Generation { images: self.mapped.number, logged: self.mapped.logged.load(Ordering::Acquire) }
+    }
 
-    /// Append the active image ranges and return their generation.
-    pub fn mapped_ranges(&self, ranges: &mut Vec<(usize, usize)>) -> usize {
+    /// Append the ranges that are mapped, and return their generation.
+    pub fn mapped_ranges(&self, ranges: &mut Vec<(usize, usize)>) -> Generation {
         let _mapping = self.mapped.mapping.lock().unwrap();
         ranges.extend(self.modules().iter().flat_map(|module| {
             std::iter::once(module.ir).chain(module.ir_sig).chain(module.mapped_olean().into_iter().flatten())
                 .chain(module.mapped_cold_olean().into_iter().flatten())
                 .chain(module.ir_olean.get().copied())
-        }).map(|region| (region.begin, region.begin + region.size)));
+        }).filter_map(|region| range_of(&region)));
         self.generation()
+    }
+
+    /// Append the ranges mapped since `before`, a generation of these images, and return the present one; `None` for one of others.
+    pub fn mapped_since(&self, before: Generation, ranges: &mut Vec<(usize, usize)>) -> Option<Generation> {
+        if before.images != self.mapped.number { return None; }
+        // Under one lock: a range logged after the copy is of a later generation.
+        let log = self.mapped.mapping.lock().unwrap();
+        ranges.extend_from_slice(&log[before.logged..]);
+        Some(Generation { images: self.mapped.number, logged: log.len() })
+    }
+
+    /// Log the regions `mapped`, before they are given to others, under the lock whose `log` this is.
+    fn log(&self, log: &mut Vec<(usize, usize)>, mapped: &[Region]) {
+        log.extend(mapped.iter().filter_map(range_of));
+        self.mapped.logged.store(log.len(), Ordering::Release);
     }
 
     /// The images of modules `roots` and their imports, a module `provided` gives taken from it. The images keep the
     /// roots' names, which therefore live for the process.
     pub fn imported(search: Vec<PathBuf>, roots: &[Ref<'static, crate::views::Name>], provided: &mut dyn FnMut(&str) -> Option<Provided>) -> Result<Self, region::Error> {
+        let mut name_buf = String::new();
+        Self::imported_by_name(search, roots, &mut |n| {
+            crate::name::write_to_str(n, &mut name_buf);
+            provided(&name_buf)
+        })
+    }
+
+    /// Like [`Images::imported`], passing each module's persistent [`crate::views::Name`] directly to `provided` so
+    /// callers with an interned address-to-name table avoid converting every module name back to text.
+    pub fn imported_by_name(
+        search: Vec<PathBuf>,
+        roots: &[Ref<'static, crate::views::Name>],
+        provided: &mut dyn FnMut(Ref<'static, crate::views::Name>) -> Option<Provided>,
+    ) -> Result<Self, region::Error> {
         let mut images = Self::new(search);
         let modules = images.read_imports(roots, provided)?;
-        let mapped = Arc::get_mut(&mut images.mapped).expect("unpublished images");
-        *mapped.generation.get_mut() += modules.len();
-        mapped.modules = modules;
+        Arc::get_mut(&mut images.mapped).expect("unpublished images").modules = modules;
         Ok(images)
+    }
+
+    fn decode_lazy_entry_rows(
+        &self,
+        raw: &[u8],
+        offset: usize,
+        count: usize,
+    ) -> Result<Vec<(usize, [Option<Persistent>; 2])>, String> {
+        let byte_len = count
+            .checked_mul(LAZY_LOCATION_LEN)
+            .ok_or_else(|| "extension entry table length overflow".to_string())?;
+        let end = offset
+            .checked_add(byte_len)
+            .ok_or_else(|| "extension entry table offset overflow".to_string())?;
+        let slice = raw
+            .get(offset..end)
+            .ok_or_else(|| "extension entry table out of bounds".to_string())?;
+        let mut rows: Vec<(usize, [Option<Persistent>; 2])> = Vec::with_capacity(count);
+        for rec in slice.chunks_exact(LAZY_LOCATION_LEN) {
+            let module = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]) as usize;
+            let private = match rec[4] {
+                0 => 0usize,
+                1 => 1usize,
+                other => return Err(format!("invalid extension entry visibility flag {other}")),
+            };
+            let part = rec[5];
+            let loc_offset = u64::from_le_bytes([rec[6], rec[7], rec[8], rec[9], rec[10], rec[11], rec[12], rec[13]]);
+            if module >= self.modules().len() {
+                return Err(format!("extension entry module index {module} out of bounds"));
+            }
+            let parts = self.olean(module).map_err(|e| e.to_string())?;
+            let cold = self.modules()[module].mapped_cold_olean();
+            let reg = if part < 3 {
+                parts.get(part as usize)
+            } else {
+                cold.as_ref().and_then(|c| c.get((part - 3) as usize))
+            }
+            .ok_or_else(|| format!("extension entry part {part} missing for module {module}"))?;
+            let array = Self::entry_at(reg, loc_offset)
+                .ok_or_else(|| format!("extension entry offset {loc_offset} outside region for module {module}"))?;
+            if rows.last().is_some_and(|r| r.0 > module) {
+                return Err("extension entries not in module order".to_string());
+            }
+            if rows.last().is_none_or(|r| r.0 != module) {
+                rows.push((module, [None; 2]));
+            }
+            let slot = &mut rows.last_mut().unwrap().1[private];
+            if slot.is_some() {
+                return Err(format!("duplicate extension entry for module {module}"));
+            }
+            *slot = Some(array);
+        }
+        Ok(rows)
+    }
+
+    fn decode_lazy_ir_rows(
+        &self,
+        raw: &[u8],
+        offset: usize,
+        count: usize,
+    ) -> Result<Vec<(usize, [Option<Persistent>; 2])>, String> {
+        let byte_len = count
+            .checked_mul(LAZY_LOCATION_LEN)
+            .ok_or_else(|| "IR extension entry table length overflow".to_string())?;
+        let end = offset
+            .checked_add(byte_len)
+            .ok_or_else(|| "IR extension entry table offset overflow".to_string())?;
+        let slice = raw
+            .get(offset..end)
+            .ok_or_else(|| "IR extension entry table out of bounds".to_string())?;
+        let mut rows: Vec<(usize, [Option<Persistent>; 2])> = Vec::with_capacity(count);
+        for rec in slice.chunks_exact(LAZY_LOCATION_LEN) {
+            let module = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]) as usize;
+            if rec[4] > 1 {
+                return Err(format!("invalid IR extension entry visibility flag {}", rec[4]));
+            }
+            let part = rec[5];
+            let loc_offset = u64::from_le_bytes([rec[6], rec[7], rec[8], rec[9], rec[10], rec[11], rec[12], rec[13]]);
+            let m = self
+                .modules()
+                .get(module)
+                .ok_or_else(|| format!("IR extension entry module index {module} out of bounds"))?;
+            let reg = match part {
+                0 => Some(&m.ir),
+                1 => m.ir_sig.as_ref(),
+                _ => None,
+            }
+            .ok_or_else(|| format!("IR extension entry part {part} missing for module {module}"))?;
+            let array = Self::entry_at(reg, loc_offset)
+                .ok_or_else(|| format!("IR extension entry offset {loc_offset} outside region for module {module}"))?;
+            if rows.last().is_some_and(|r| r.0 >= module) {
+                return Err("IR extension entries not strictly in module order".to_string());
+            }
+            rows.push((module, [Some(array), None]));
+        }
+        Ok(rows)
+    }
+
+    fn lazy_extension_rows(&self, ext: &str) -> Option<Result<&[(usize, [Option<Persistent>; 2])], region::Error>> {
+        let lazy = self.mapped.lazy_entries.get()?;
+        let Some(slot) = lazy.entries.get(ext) else {
+            return Some(Ok(&[]));
+        };
+        let res = slot
+            .resolved
+            .get_or_init(|| self.decode_lazy_entry_rows(&lazy.raw, slot.offset, slot.count));
+        Some(match res {
+            Ok(rows) => Ok(rows.as_slice()),
+            Err(msg) => Err(region::Error::Format(msg.clone())),
+        })
+    }
+
+    fn lazy_ir_extension_rows(&self, ext: &str) -> Option<Result<&[(usize, [Option<Persistent>; 2])], region::Error>> {
+        let lazy = self.mapped.lazy_ir_entries.get()?;
+        let Some(slot) = lazy.entries.get(ext) else {
+            return Some(Ok(&[]));
+        };
+        let res = slot
+            .resolved
+            .get_or_init(|| self.decode_lazy_ir_rows(&lazy.raw, slot.offset, slot.count));
+        Some(match res {
+            Ok(rows) => Ok(rows.as_slice()),
+            Err(msg) => Err(region::Error::Format(msg.clone())),
+        })
     }
 
     /// The first array of each extension in each public and private image, in import order.
@@ -254,7 +496,19 @@ impl Images {
         if let Some(directory) = images.entries.get() { return Ok(&directory.0); }
         let _indexing = images.indexing.lock().unwrap();
         if let Some(directory) = images.entries.get() { return Ok(&directory.0); }
-        let directory = self.scan_entries_range(0..self.modules().len())?;
+        let directory = if let Some(lazy) = images.lazy_entries.get() {
+            let mut out = ImageEntries::with_capacity_and_hasher(lazy.entries.len(), Default::default());
+            for (name, slot) in &lazy.entries {
+                let res = slot
+                    .resolved
+                    .get_or_init(|| self.decode_lazy_entry_rows(&lazy.raw, slot.offset, slot.count));
+                let rows = res.as_ref().map_err(|e| region::Error::Format(e.clone()))?;
+                out.insert(Arc::clone(name), rows.clone());
+            }
+            out
+        } else {
+            self.scan_entries_range(0..self.modules().len())?
+        };
         Ok(&images.entries.get_or_init(|| Directory(directory)).0)
     }
 
@@ -278,11 +532,14 @@ impl Images {
                 rows.push((module, [None; 2]));
             }
             let slot = &mut rows.last_mut().unwrap().1[side];
-            if slot.is_none() {
-                // SAFETY: `pair.field(1)` belongs to the permanent mapped image `root`.
-                *slot = Some(unsafe { Persistent::image_ref(pair.field(1)) });
-            }
+            if slot.is_none() { *slot = Some(Self::permanent(pair.field(1))); }
         }
+    }
+
+    /// `entries`, an object of a mapped image, which is never unmapped.
+    fn permanent(entries: Ref<'static>) -> Persistent {
+        // SAFETY: a `Ref<'static>` to an image's object lies in a mapping that the process keeps.
+        unsafe { Persistent::image_ref(entries) }
     }
 
     /// Scan `ModuleData.entries` for modules in `range` only (used when extending a prefix startup cache
@@ -291,10 +548,9 @@ impl Images {
         let mut directory = ImageEntries::default();
         let mut names = NameMap::default();
         for i in range {
-            for parts in [Some(self.olean(i)?), self.modules()[i].scanned_cold()].into_iter().flatten() {
-                for (side, part) in [0, 2].into_iter().enumerate() {
-                    Self::collect_root_entries(parts[part].root(), i, side, &mut names, &mut directory);
-                }
+            let parts = self.olean(i)?;
+            for (side, part) in [0, 2].into_iter().enumerate() {
+                Self::collect_root_entries(parts[part].root(), i, side, &mut names, &mut directory);
             }
         }
         Ok(directory)
@@ -316,31 +572,68 @@ impl Images {
         if let Some(directory) = images.ir_entries.get() { return Ok(&directory.0); }
         let _indexing = images.ir_indexing.lock().unwrap();
         if let Some(directory) = images.ir_entries.get() { return Ok(&directory.0); }
-        let directory = self.scan_ir_entries_range(0..self.modules().len())?;
+        let directory = if let Some(lazy) = images.lazy_ir_entries.get() {
+            let mut out = ImageEntries::with_capacity_and_hasher(lazy.entries.len(), Default::default());
+            for (name, slot) in &lazy.entries {
+                let res = slot
+                    .resolved
+                    .get_or_init(|| self.decode_lazy_ir_rows(&lazy.raw, slot.offset, slot.count));
+                let rows = res.as_ref().map_err(|e| region::Error::Format(e.clone()))?;
+                out.insert(Arc::clone(name), rows.clone());
+            }
+            out
+        } else {
+            self.scan_ir_entries_range(0..self.modules().len())?
+        };
         Ok(&images.ir_entries.get_or_init(|| Directory(directory)).0)
+    }
+
+    /// Whether any module's IR image has entries for extension `ext`, without decoding other extensions.
+    pub fn has_ir_extension(&self, ext: &str) -> Result<bool, region::Error> {
+        if let Some(lazy) = self.mapped.lazy_ir_entries.get() {
+            return Ok(lazy.entries.contains_key(ext));
+        }
+        Ok(self.ir_entry_directory()?.contains_key(ext))
+    }
+
+    /// Names of all extensions present in the images' `.olean` entry directory, without decoding their rows.
+    pub fn extension_names(&self) -> Result<Vec<Arc<str>>, region::Error> {
+        if let Some(lazy) = self.mapped.lazy_entries.get() {
+            return Ok(lazy.entries.keys().cloned().collect());
+        }
+        Ok(self.entry_directory()?.keys().cloned().collect())
     }
 
     /// The entries of extension `ext` in module `module`'s IR image (`m.ir.root`), if any, without
     /// faulting IR pages for extensions not present in that module's IR section.
     pub fn ir_extension_entry(&self, ext: &str, module: usize) -> Result<Option<Persistent>, region::Error> {
-        let Some(rows) = self.ir_entry_directory()?.get(ext) else { return Ok(None); };
+        let rows: &[(usize, [Option<Persistent>; 2])] = match self.lazy_ir_extension_rows(ext) {
+            Some(res) => res?,
+            None => self.ir_entry_directory()?.get(ext).map_or(&[][..], Vec::as_slice),
+        };
         Ok(rows.binary_search_by_key(&module, |&(m, _)| m).ok().and_then(|idx| rows[idx].1[0]))
     }
 
     /// The modules whose deferred cold parts may hold entries of extension `ext`, which the entry directory leaves out
     /// ([`Images::cold_entries`]).
     pub fn deferred_cold(&self, ext: &str) -> Vec<usize> {
-        self.modules().iter().enumerate().filter(|(_, m)| m.defers(ext)).map(|(i, _)| i).collect()
+        let cold = self.mapped.cold_modules.get_or_init(|| ColdModules::of(self.modules()));
+        let mut modules = cold.named.get(ext).cloned().unwrap_or_default();
+        if !cold.unnamed.is_empty() {
+            modules.extend(cold.unnamed.iter().copied().filter(|&i| self.modules()[i].defers(ext)));
+            modules.sort_unstable();
+        }
+        modules
     }
 
     /// Module `i`'s cold parts, mapped now if deferred.
     pub fn cold_olean(&self, i: usize) -> Option<[Region; 3]> {
         let cold = self.modules()[i].cold.as_ref()?;
         if let Some(parts) = cold.parts.get() { return Some(*parts); }
-        let _mapping = self.mapped.mapping.lock().unwrap();
+        let mut log = self.mapped.mapping.lock().unwrap();
         if let Some(parts) = cold.parts.get() { return Some(*parts); }
-        let parts = (cold.deferred.as_ref().expect("unmapped cold parts are deferred").map)();
-        self.mapped.generation.fetch_add(1, Ordering::Relaxed);
+        let parts = (cold.deferred.map)();
+        self.log(&mut log, &parts);
         cold.parts.set(parts).expect("the first mapping of a module's cold parts");
         Some(parts)
     }
@@ -356,28 +649,34 @@ impl Images {
     /// The exported and private entries of extension `ext` in module `i`'s cold parts, mapped now if deferred.
     pub fn cold_entries(&self, i: usize, ext: &str) -> [Option<Persistent>; 2] {
         let Some(parts) = self.cold_olean(i) else { return [None; 2] };
-        let mut directory = ImageEntries::default();
-        let mut names = NameMap::default();
-        for (side, part) in [0, 2].into_iter().enumerate() {
-            Self::collect_root_entries(parts[part].root(), i, side, &mut names, &mut directory);
-        }
-        directory.get(ext).and_then(|rows| rows.first()).map_or([None; 2], |&(_, arrays)| arrays)
+        [0, 2].map(|part| Self::entries(parts[part].root(), ext).map(Self::permanent))
     }
 
     /// The entries of extension `ext` of each module whose image has them: its exported and private entries arrays.
     pub fn extension_entries(&self, ext: &str) -> Result<impl ExactSizeIterator<Item = (usize, [Option<Persistent>; 2])> + '_, region::Error> {
-        let rows = self.entry_directory()?.get(ext).map_or(&[][..], Vec::as_slice);
+        let rows: &[(usize, [Option<Persistent>; 2])] = match self.lazy_extension_rows(ext) {
+            Some(res) => res?,
+            None => self.entry_directory()?.get(ext).map_or(&[][..], Vec::as_slice),
+        };
         Ok(rows.iter().copied())
     }
 
     /// [`Images::extension_entries`] as arrays of `T`, each checked to hold `T`s ([`Ref::check_shape`]): each
     /// module's exported and private entries, when it has them.
     pub fn extension_entries_as<T: crate::verified::Shape>(&self, ext: &str) -> Result<Vec<(usize, [Option<Ref<'_, crate::view::Array<T>>>; 2])>, region::Error> {
-        self.extension_entries(ext)?.map(|(i, arrays)| {
-            let [public, private] = arrays.map(|a| a.map(|a| {
-                a.get().check_shape::<crate::view::Array<T>>().map_err(region::Error::Format)
-            }).transpose());
-            Ok((i, [public?, private?]))
+        self.extension_entries(ext)?.map(|(i, [public, private])| {
+            let same = matches!((public, private), (Some(a), Some(b)) if a.get().same(b.get()));
+            let pub_checked = public
+                .map(|a| a.get().check_shape::<crate::view::Array<T>>().map_err(region::Error::Format))
+                .transpose()?;
+            let priv_checked = if same {
+                pub_checked
+            } else {
+                private
+                    .map(|a| a.get().check_shape::<crate::view::Array<T>>().map_err(region::Error::Format))
+                    .transpose()?
+            };
+            Ok((i, [pub_checked, priv_checked]))
         }).collect()
     }
 
@@ -391,18 +690,20 @@ impl Images {
 
     /// Like [`Images::ir_extension_entries`], restricted to modules in `range`.
     pub fn ir_extension_entries_range(&self, ext: &str, range: std::ops::Range<usize>) -> Result<Vec<(usize, Ref<'static>)>, region::Error> {
-        if let Some(dir) = self.mapped.entries.get()
+        if (self.mapped.entries.get().is_some() || self.mapped.lazy_entries.get().is_some())
             && self.modules()[range.clone()].iter().all(|m| m.ir_provided)
         {
+            let rows: &[(usize, [Option<Persistent>; 2])] = match self.lazy_extension_rows(ext) {
+                Some(res) => res?,
+                None => self.mapped.entries.get().unwrap().0.get(ext).map_or(&[][..], Vec::as_slice),
+            };
             let mut out = Vec::new();
-            if let Some(rows) = dir.0.get(ext) {
-                for &(i, [_, private]) in rows {
-                    if range.contains(&i) && let Some(private) = private {
-                        out.push((i, private.get()));
-                    }
+            for &(i, [_, private]) in rows {
+                if range.contains(&i) && let Some(private) = private {
+                    out.push((i, private.get()));
                 }
             }
-            let deferred: Vec<usize> = range.filter(|&i| self.modules()[i].defers(ext)).collect();
+            let deferred: Vec<usize> = self.deferred_cold(ext).into_iter().filter(|i| range.contains(i)).collect();
             if !deferred.is_empty() {
                 out.extend(deferred.into_iter().filter_map(|i| Some((i, self.cold_entries(i, ext))).and_then(|(i, [_, p])| Some((i, p?.get())))));
                 out.sort_by_key(|&(i, _)| i);
@@ -418,10 +719,10 @@ impl Images {
                 module.ir.root()
             } else {
                 if module.ir_olean.get().is_none() {
-                    let _mapping = self.mapped.mapping.lock().unwrap();
+                    let mut log = self.mapped.mapping.lock().unwrap();
                     if module.ir_olean.get().is_none() {
                         let image = module_parts(&module.path)?[2];
-                        self.mapped.generation.fetch_add(1, Ordering::Relaxed);
+                        self.log(&mut log, &[image]);
                         module.ir_olean.set(image).expect("the first IR image mapping of a module");
                     }
                 }
@@ -463,6 +764,25 @@ impl Images {
         images.ir_entries = OnceLock::from(Directory(ir_entries));
     }
 
+    /// Install a verified lazy entry directory (`LOEI0002`) so individual extensions are resolved on first query.
+    pub fn set_lazy_entry_directory(
+        &mut self,
+        raw: Arc<[u8]>,
+        entries: FxHashMap<Arc<str>, (usize, usize)>,
+        ir_entries: FxHashMap<Arc<str>, (usize, usize)>,
+    ) {
+        let images = Arc::get_mut(&mut self.mapped).expect("setting the lazy directory before sharing images");
+        let to_lazy = |toc: FxHashMap<Arc<str>, (usize, usize)>, raw: Arc<[u8]>| LazyDirectory {
+            raw,
+            entries: toc
+                .into_iter()
+                .map(|(name, (offset, count))| (name, LazyExt { offset, count, resolved: OnceLock::new() }))
+                .collect(),
+        };
+        images.lazy_entries = OnceLock::from(to_lazy(entries, Arc::clone(&raw)));
+        images.lazy_ir_entries = OnceLock::from(to_lazy(ir_entries, raw));
+    }
+
     /// The path of module `n` without extension: where its `.olean` is.
     fn locate(&self, n: Ref<'_, crate::views::Name>) -> Option<PathBuf> {
         let rel = rel_path(n);
@@ -485,22 +805,27 @@ impl Images {
 
     /// Load the IR of `roots` and everything they import, in import order (dependencies first), a module `provided`
     /// gives taken from it.
-    fn read_imports(&self, roots: &[Ref<'static, crate::views::Name>], provided: &mut dyn FnMut(&str) -> Option<Provided>) -> Result<Vec<Module>, region::Error> {
+    fn read_imports(&self, roots: &[Ref<'static, crate::views::Name>], provided: &mut dyn FnMut(Ref<'static, crate::views::Name>) -> Option<Provided>) -> Result<Vec<Module>, region::Error> {
         let mut modules = Vec::new();
         let mut seen = NameSet::default();
+        // Every root and mapped/interned import name is an immutable process-lifetime object, so remembering
+        // already-seen `Name` addresses skips `NameKey` hashing and `Name` shape downcasts on repeated edges.
+        let mut seen_addrs: rustc_hash::FxHashSet<usize> = Default::default();
         // Depth-first, post-order, with an explicit stack: (module, its image, next import index).
-        type Image = (Region, Option<Region>, PathBuf, Option<([Region; 3], Option<ProvidedCold>, bool)>);
+        type Image = (Region, Option<Region>, PathBuf, bool, Option<([Region; 3], Option<DeferredCold>, bool)>);
         let mut stack: Vec<(Ref<'static, crate::views::Name>, Option<Image>, usize)> = roots.iter().rev().map(|&r| (r, None, 0)).collect();
         while let Some((n, img, next)) = stack.pop() {
-            let (ir, ir_sig, path, olean) = match img {
+            let (ir, ir_sig, path, has_ir_part, olean) = match img {
                 Some(x) => x,
                 None => {
                     if !seen.insert(NameKey::of(n)) {
+                        seen_addrs.insert(n.addr());
                         continue;
                     }
-                    let given = provided(&crate::name::to_string(n));
-                    let (ir, ir_sig, path) = match given.as_ref().and_then(|p| p.ir.map(|ir| (ir, p.path.clone()))) {
-                        Some((ir, path)) => (ir, None, path),
+                    seen_addrs.insert(n.addr());
+                    let given = provided(n);
+                    let (ir, ir_sig, path, has_ir_part) = match given.as_ref().and_then(|p| p.ir.map(|ir| (ir, p.path.clone()))) {
+                        Some((ir, path)) => (ir, None, path, true),
                         None => {
                             let Some(path) = self.locate(n) else {
                                 return Err(region::Error::Format(format!("module {} not found", crate::name::to_string(n))));
@@ -509,34 +834,41 @@ impl Images {
                             let ir_path = path.with_extension("ir");
                             if ir_path.exists() {
                                 let sig = region::read(&path.with_extension("ir.sig"), &[])?;
-                                (region::read(&ir_path, &[sig])?, Some(sig), path)
+                                (region::read(&ir_path, &[sig])?, Some(sig), path, true)
                             } else {
-                                (region::read(&path.with_extension("olean"), &[])?, None, path)
+                                (region::read(&path.with_extension("olean"), &[])?, None, path, false)
                             }
                         }
                     };
-                    (ir, ir_sig, path, given.map(|p| (p.olean, p.cold_olean, p.ir.is_some())))
+                    (ir, ir_sig, path, has_ir_part, given.map(|p| (p.olean, p.cold_olean, p.ir.is_some())))
                 }
             };
             let imports = ir.root().field(module_data::IMPORTS);
             let next_import = (next..imports.array_size()).find_map(|i| {
-                let m = imports.array_get(i).field(0).downcast::<crate::views::Name>().expect("import module name");
-                (!seen.contains(&NameRef(m))).then_some((i + 1, m))
+                let raw = imports.array_get(i).field(0);
+                let addr = raw.addr();
+                // Already-seen import names in admitted images skip `NameKey` hashing and `Name` shape downcasts.
+                if seen_addrs.contains(&addr) {
+                    return None;
+                }
+                if seen.contains(&crate::name::AnyNameRef(raw)) {
+                    seen_addrs.insert(addr);
+                    return None;
+                }
+                let m = raw.downcast::<crate::views::Name>().expect("import module name");
+                Some((i + 1, m))
             });
             if let Some((next, m)) = next_import {
-                stack.push((n, Some((ir, ir_sig, path, olean)), next));
+                stack.push((n, Some((ir, ir_sig, path, has_ir_part, olean)), next));
                 stack.push((m, None, 0));
             } else {
                 let n = n.lasting();
                 let ir_provided = olean.as_ref().is_none_or(|(_, _, provided)| *provided);
                 let (olean, cold) = match olean {
-                    Some((parts, cold, _)) => (OnceLock::from(parts), cold.map(|cold| match cold {
-                        ProvidedCold::Mapped(parts) => Cold { parts: OnceLock::from(parts), deferred: None },
-                        ProvidedCold::Deferred(d) => Cold { parts: OnceLock::new(), deferred: Some(d) },
-                    })),
+                    Some((parts, cold, _)) => (OnceLock::from(parts), cold.map(|deferred| Cold { parts: OnceLock::new(), deferred })),
                     None => (OnceLock::new(), None),
                 };
-                modules.push(Module { name: n, ir, ir_sig, olean, cold, path, ir_olean: OnceLock::new(), ir_provided });
+                modules.push(Module { name: n, ir, ir_sig, olean, cold, path, ir_olean: OnceLock::new(), ir_provided, has_ir_part });
             }
         }
         Ok(modules)
@@ -545,8 +877,12 @@ impl Images {
     /// The entries of extension `ext` in module `m`'s image root (`ModuleData.entries`).
     pub fn entries<'a>(root: Ref<'a>, ext: &str) -> Option<Ref<'a>> {
         let es = root.field(module_data::ENTRIES);
+        let mut name = Vec::with_capacity(64);
         (0..es.array_size()).map(|i| es.array_get(i))
-            .find(|p| p.field(0).downcast::<crate::views::Name>().is_ok_and(|n| crate::name::to_string(n) == ext))
+            .find(|p| p.field(0).downcast::<crate::views::Name>().is_ok_and(|n| {
+                crate::name::write_to_buf(n, &mut name);
+                name == ext.as_bytes()
+            }))
             .map(|p| p.field(1))
     }
 
@@ -560,10 +896,10 @@ impl Images {
     pub fn olean(&self, i: usize) -> Result<[Region; 3], region::Error> {
         let module = &self.modules()[i];
         if let Some(parts) = module.mapped_olean() { return Ok(parts); }
-        let _mapping = self.mapped.mapping.lock().unwrap();
+        let mut log = self.mapped.mapping.lock().unwrap();
         if let Some(parts) = module.mapped_olean() { return Ok(parts); }
         let parts = if module.ir_sig.is_some() { module_parts(&module.path)? } else { [module.ir; 3] };
-        self.mapped.generation.fetch_add(1, Ordering::Relaxed);
+        self.log(&mut log, &parts);
         module.olean.set(parts).expect("the first mapping of a module");
         Ok(parts)
     }
@@ -605,6 +941,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_generation_has_the_ranges_that_came_with_it_while_others_map() {
+        const RANGES: usize = 200_000;
+        let images = Images::new(Vec::new());
+        let region = |i: usize| Region { base: 0, begin: (i + 1) * 4096, size: 8, map_begin: 0, map_len: 0, root: std::ptr::null_mut(), fingerprint: [0; 32] };
+        std::thread::scope(|scope| {
+            let (reader, writer) = (images.clone(), images.clone());
+            scope.spawn(move || for i in 0..RANGES { writer.log(&mut writer.mapped.mapping.lock().unwrap(), &[region(i)]); });
+            let (mut at, mut ranges) = (reader.generation(), Vec::new());
+            at = Generation { logged: 0, ..at };
+            while ranges.len() < RANGES {
+                let before = ranges.len();
+                let now = reader.mapped_since(at, &mut ranges).unwrap();
+                assert_eq!(now.logged, at.logged + ranges.len() - before);
+                at = now;
+            }
+            assert!(ranges.iter().enumerate().all(|(i, r)| *r == range_of(&region(i)).unwrap()));
+        });
+    }
+
+    #[test]
     fn imported_images_share_lazy_mappings_and_extension_index() {
         let dir = std::env::temp_dir().join(format!("leap-shared-images-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -643,7 +999,14 @@ mod tests {
             ready.wait();
             let result = read(&images);
             assert_eq!(worker.join().unwrap(), result);
-            assert_eq!((result.3, result.4), (initial + 1, 5));
+            // Both threads' mapping is logged once: the three `.olean` parts.
+            assert_eq!(result.4, 5);
+            let mut later = Vec::new();
+            assert_eq!(images.mapped_since(initial, &mut later), Some(result.3));
+            assert_eq!(later.len(), 3);
+            assert_eq!(images.mapped_since(result.3, &mut later), Some(result.3));
+            assert_eq!(later.len(), 3);
+            assert_eq!(Images::new(Vec::new()).mapped_since(result.3, &mut later), None);
         });
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -672,17 +1035,17 @@ mod tests {
         let ir = file("ir", 0x5a77_0001_0000, data(&[]));
         file("cold", 0x5a77_0002_0000, data(&[("coldExt", 2)]));
         let cold = dir.join("cold");
-        let maps = std::sync::Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
-        // Module A's cold parts hold coldExt, B's nothing.
-        let provided = |m: usize, exts: Vec<String>| {
+        let maps = std::sync::Arc::new([AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)]);
+        // Module A's cold parts hold coldExt, B's nothing, and C's don't say.
+        let provided = |m: usize, exts: Option<Vec<String>>| {
             let maps = maps.clone();
-            Provided { ir: Some(ir), olean: [hot; 3], path: dir.join(format!("M{m}")), cold_olean: Some(ProvidedCold::Deferred(DeferredCold {
-                fingerprint: [m as u8; 32], holds: |_| true, exts: Some(exts),
+            Provided { ir: Some(ir), olean: [hot; 3], path: dir.join(format!("M{m}")), cold_olean: Some(DeferredCold {
+                fingerprint: [m as u8; 32], holds: |ext| ext != "hotExt", exts: exts.map(std::sync::Arc::new),
                 map: Box::new({ let cold = cold.clone(); move || { maps[m].fetch_add(1, Ordering::Relaxed); [region::read(&cold, &[]).unwrap(); 3] } }),
-            })) }
+            }) }
         };
         let (a, b) = (Obj::<crate::views::Name>::of_str("A").persist(), Obj::<crate::views::Name>::of_str("B").persist());
-        let mut given = |n: &str| Some(if n == "A" { provided(0, vec!["coldExt".into()]) } else { provided(1, Vec::new()) });
+        let mut given = |n: &str| Some(if n == "A" { provided(0, Some(vec!["coldExt".into(), "hotExt".into()])) } else { provided(1, Some(Vec::new())) });
         let images = Images::imported(vec![dir.clone()], &[a, b], &mut given).unwrap();
         let (ia, ib) = (images.modules().iter().position(|m| crate::name::to_string(m.name) == "A").unwrap(), 1 - images.modules().iter().position(|m| crate::name::to_string(m.name) == "A").unwrap());
         let mapped = || [maps[0].load(Ordering::Relaxed), maps[1].load(Ordering::Relaxed)];
@@ -700,6 +1063,135 @@ mod tests {
         }
         assert_eq!(mapped(), [1, 0]);
         assert!(images.cold_entries(ia, "coldExt")[1].is_some());
+        let c = Obj::<crate::views::Name>::of_str("C").persist();
+        let mut given = |n: &str| Some(match n { "A" => provided(0, Some(vec!["coldExt".into()])), "B" => provided(1, Some(Vec::new())), _ => provided(2, None) });
+        let images = Images::imported(vec![dir.clone()], &[c, b, a], &mut given).unwrap();
+        let named = |ext: &str| images.deferred_cold(ext).into_iter().map(|i| crate::name::to_string(images.modules()[i].name)).collect::<Vec<_>>();
+        let order: Vec<_> = images.modules().iter().map(|m| crate::name::to_string(m.name)).filter(|n| n != "B").collect();
+        assert_eq!((named("coldExt"), named("otherExt"), named("hotExt")), (order, vec!["C".to_string()], Vec::new()));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn lazy_entry_directory_resolves_only_queried_extensions_and_validates_on_access() {
+        let dir = std::env::temp_dir().join(format!("leap-lazy-entries-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = || Obj::array(std::iter::empty());
+        let data = |exts: &[(&str, u64)]| {
+            let entries = Obj::array(exts.iter().map(|&(ext, v)| {
+                Obj::ctor(0, [Obj::<crate::views::Name>::of_str(ext).erase(), Obj::array([Obj::scalar(v as usize)].into_iter())], 0)
+            }).collect::<Vec<_>>().into_iter());
+            Obj::ctor(0, [empty(), empty(), empty(), empty(), entries], 1)
+        };
+        let file = |name: &str, base: usize, root: Obj| {
+            let region = region::compact(root.borrow(), base, &mut |_| unreachable!()).unwrap();
+            let path = dir.join(name);
+            std::fs::write(&path, region.bytes).unwrap();
+            region::read(&path, &[]).unwrap()
+        };
+        let ol = file("ol", 0x5a78_0000_0000, data(&[("goodExt", 7)]));
+        let ir = file("ir", 0x5a78_0001_0000, data(&[("irExt", 9)]));
+        let good_arr = Images::entries(ol.root(), "goodExt").unwrap();
+        let ir_arr = Images::entries(ir.root(), "irExt").unwrap();
+        let good_off = (good_arr.addr() - ol.begin) as u64;
+        let ir_off = (ir_arr.addr() - ir.begin) as u64;
+
+        let a = Obj::<crate::views::Name>::of_str("LazyMod").persist();
+        let mut given = |_n: &str| Some(Provided {
+            ir: Some(ir),
+            olean: [ol; 3],
+            cold_olean: None,
+            path: dir.join("LazyMod"),
+        });
+        let mut images = Images::imported(vec![dir.clone()], &[a], &mut given).unwrap();
+
+        let mut raw = Vec::new();
+        let push_loc = |buf: &mut Vec<u8>, module: u32, private: u8, part: u8, offset: u64| {
+            buf.extend_from_slice(&module.to_le_bytes());
+            buf.push(private);
+            buf.push(part);
+            buf.extend_from_slice(&offset.to_le_bytes());
+        };
+        let good_pos = raw.len();
+        push_loc(&mut raw, 0, 0, 0, good_off);
+        push_loc(&mut raw, 0, 1, 2, good_off);
+        let bad_pos = raw.len();
+        push_loc(&mut raw, 0, 2, 0, good_off); // invalid private flag
+        let ir_pos = raw.len();
+        push_loc(&mut raw, 0, 0, 0, ir_off);
+
+        let dir_toc = FxHashMap::from_iter([
+            (Arc::from("goodExt"), (good_pos, 2)),
+            (Arc::from("badExt"), (bad_pos, 1)),
+        ]);
+        let ir_toc = FxHashMap::from_iter([(Arc::from("irExt"), (ir_pos, 1))]);
+        images.set_lazy_entry_directory(Arc::from(raw), dir_toc, ir_toc);
+
+        // Querying metadata and valid extensions must succeed without decoding `badExt`.
+        assert!(images.has_ir_extension("irExt").unwrap());
+        assert!(!images.has_ir_extension("missingExt").unwrap());
+        let mut names: Vec<String> = images.extension_names().unwrap().into_iter().map(|s| s.to_string()).collect();
+        names.sort();
+        assert_eq!(names, vec!["badExt", "goodExt"]);
+        let rows: Vec<_> = images.extension_entries("goodExt").unwrap().collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, 0);
+        assert_eq!(rows[0].1[0].unwrap().get().addr(), good_arr.addr());
+        assert_eq!(rows[0].1[1].unwrap().get().addr(), good_arr.addr());
+        assert_eq!(images.ir_extension_entry("irExt", 0).unwrap().unwrap().get().addr(), ir_arr.addr());
+        assert!(images.ir_extension_entry("missingExt", 0).unwrap().is_none());
+        let ir_priv = images.ir_extension_entries("goodExt").unwrap();
+        assert_eq!(ir_priv.len(), 1);
+        assert_eq!(ir_priv[0].1.addr(), good_arr.addr());
+
+        // Querying the corrupted extension fails cleanly on lazy decode.
+        assert!(images.extension_entries("badExt").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn imported_by_name_deduplicates_diamond_imports_across_shared_and_distinct_names() {
+        let dir = std::env::temp_dir().join(format!("leap-diamond-imports-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = || Obj::array(std::iter::empty());
+        let mk_import = |n: Ref<'static, crate::views::Name>| Obj::ctor(0, [n.to_owned().erase()], 3);
+        let mk_region = |name: &str, base: usize, imps: &[Ref<'static, crate::views::Name>]| {
+            let imports = Obj::array(imps.iter().map(|&n| mk_import(n)));
+            let root = Obj::ctor(0, [imports, empty(), empty(), empty(), empty()], 1);
+            let region = region::compact(root.borrow(), base, &mut |_| unreachable!()).unwrap();
+            let path = dir.join(name);
+            std::fs::write(&path, region.bytes).unwrap();
+            region::read(&path, &[]).unwrap()
+        };
+        let a = Obj::<crate::views::Name>::of_str("A").persist();
+        let b = Obj::<crate::views::Name>::of_str("B").persist();
+        let c = Obj::<crate::views::Name>::of_str("C").persist();
+        let d_shared = Obj::<crate::views::Name>::of_str("D").persist();
+        let d_other = Obj::<crate::views::Name>::of_str("D").persist();
+        assert_ne!(d_shared.addr(), d_other.addr());
+
+        // C imports D via a distinct `Name` object, while B imports `d_shared` twice (covering both `seen_addrs` and `seen`).
+        let reg_d = mk_region("D", 0x5a79_0000_0000, &[]);
+        let reg_b = mk_region("B", 0x5a79_0001_0000, &[d_shared, d_shared]);
+        let reg_c = mk_region("C", 0x5a79_0002_0000, &[d_other]);
+        let reg_a = mk_region("A", 0x5a79_0003_0000, &[b, c]);
+
+        let by_name = |name: &str| {
+            let reg = match name {
+                "A" => reg_a,
+                "B" => reg_b,
+                "C" => reg_c,
+                "D" => reg_d,
+                other => panic!("unexpected module {other}"),
+            };
+            Some(Provided { ir: Some(reg), olean: [reg; 3], cold_olean: None, path: dir.join(name) })
+        };
+        let im_str = Images::imported(vec![dir.clone()], &[a, a], &mut |s| by_name(s)).unwrap();
+        let im_name = Images::imported_by_name(vec![dir.clone()], &[a, a], &mut |n| by_name(&crate::name::to_string(n))).unwrap();
+        let order = |im: &Images| im.modules().iter().map(|m| crate::name::to_string(m.name)).collect::<Vec<_>>();
+        assert_eq!(order(&im_str), vec!["D", "B", "C", "A"]);
+        assert_eq!(order(&im_name), order(&im_str));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

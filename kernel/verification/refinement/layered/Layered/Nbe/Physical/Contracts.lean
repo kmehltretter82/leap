@@ -127,40 +127,7 @@ theorem charge_probe_spec {W G Δ} {en en' : nbe.Engine}
     (hinv : Inv W G Δ en)
     (h : nbe.Engine.charge_probe en = ok (r, en')) :
     EnginePost W G Δ en en' G := by
-  unfold nbe.Engine.charge_probe at h
-  obtain ⟨⟨r1, self1⟩, hhb, h⟩ := bind_eq_ok h
-  have hp1 : EnginePost W G Δ en self1 G := by
-    unfold nbe.Engine.heartbeat at hhb
-    obtain ⟨⟨r0, b0⟩, _, hhb⟩ := bind_eq_ok hhb
-    have hp0 : EnginePost W G Δ en { en with budget := b0 } G :=
-      hinv.of_control rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl hinv.trialEvals
-    cases r0 with
-    | Ok _ =>
-      obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective hhb)
-      exact hp0
-    | Err _ =>
-      obtain ⟨⟨_, _⟩, hf, hhb⟩ := bind_eq_ok hhb
-      obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective hhb)
-      exact hp0.trans (EnginePost.of_fail hp0.inv hf)
-  cases r1 with
-  | Err e =>
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact hp1
-  | Ok u =>
-    change (match self1.probe with | none => _ | some left => _) = ok (r, en') at h
-    split at h
-    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact hp1
-    · split at h
-      · obtain ⟨_, _, h⟩ := bind_eq_ok h
-        obtain ⟨⟨_, _⟩, hf, h⟩ := bind_eq_ok h
-        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        have hp2 : EnginePost W G Δ self1 { self1 with aborted := true } G :=
-          hp1.inv.of_control rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl hp1.inv.trialEvals
-        exact (hp1.trans hp2).trans (EnginePost.of_fail hp2.inv hf)
-      · obtain ⟨_, _, h⟩ := bind_eq_ok h
-        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        exact hp1.trans (hp1.inv.of_control rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl hp1.inv.trialEvals)
+  exact hinv.of_charge_probe h
 
 /-! ### Twin replay of `charge_probe_spec` over the pure core -/
 
@@ -182,7 +149,7 @@ theorem Inv.of_heartbeatP {W G Δ} {en en' : nbe.Engine}
     (by rw [he]; exact .growth (.refl _))
 
 /-- `charge_probe_spec` over the twin's pure core: `Layered.Nbe.charge_probe_specP` fixes every
-field outside `budget`, `probe`, `aborted`, and `failure`, so `Inv.of_control` transfers the
+field outside `budget`, `spine_search`, `probe`, `aborted`, and `failure`, so `Inv.of_control` transfers the
 invariant directly without replaying the probe split. -/
 theorem charge_probe_specP {W G Δ} {en en' : nbe.Engine} {r : core.result.Result Unit nbe.Fail}
     {q : Cursor pureSignature}
@@ -1058,6 +1025,7 @@ def EvalAppNeutralPre (W : World) (G : Ghost) (Δ : Ctx) (en : nbe.Engine)
   SpineHandles (EngineRd en) sp bvs ∧
   (∀ n ls c, hd = .Const n ls c → W.ClassFits n c) ∧
   ScopedBy σ.Below (.neutral ch base) ∧
+  HeadChildrenUsable G (EngineRd en) hd (headOrigin G (EngineRd en) hd) ∧
   UsableBy (evalOrigin W Δ G.handles env1 e) (headOrigin G (EngineRd en) hd) ∧
   (∀ u ∈ bvs, UsableBy (evalOrigin W Δ G.handles env1 e) (G.handles.val u)) ∧
   List.Forall₂ (ReadsVal (EngineRd en)) preVs preVals ∧
@@ -1408,6 +1376,7 @@ def HeadTypeSpec (W : World)
     Inv W G Δ en → Reads (EngineRd en) .head h ch →
     (CVal.neutral ch []).Below en.d.val →
     (headOrigin G (EngineRd en) h).Allows Δ →
+    HeadChildrenUsable G (EngineRd en) h (headOrigin G (EngineRd en) h) →
     fn en h = ok (r, en') →
     ∃ G', EnginePost W G Δ en en' G' ∧
       match r with
@@ -1441,6 +1410,7 @@ def SpineTypeSpec (W : World)
     Reads (EngineRd en) .spine sp args → SpineHandles (EngineRd en) sp vs →
     (CVal.neutral ch args).Below en.d.val →
     o.Allows Δ → UsableBy o (headOrigin G (EngineRd en) h) →
+    HeadChildrenUsable G (EngineRd en) h (headOrigin G (EngineRd en) h) →
     (∀ u ∈ vs, UsableBy o (G.handles.val u)) →
     fn en h sp check = ok (r, en') →
     ∃ G', EnginePost W G Δ en en' G' ∧
@@ -1462,6 +1432,7 @@ def ValueTypeClosureSpec (W : World)
     Reads (EngineRd en) .spine sp args → SpineHandles (EngineRd en) sp vs →
     (CVal.neutral ch args).Below en.d.val →
     o.Allows Δ → UsableBy o (headOrigin G (EngineRd en) h) →
+    HeadChildrenUsable G (EngineRd en) h (headOrigin G (EngineRd en) h) →
     (∀ u ∈ vs, UsableBy o (G.handles.val u)) →
     fn (h, sp) en = ok (r, en') →
     ∃ G', EnginePost W G Δ en en' G' ∧
@@ -1472,6 +1443,17 @@ def ValueTypeClosureSpec (W : World)
           UsableBy o (G'.handles.val t) ∧
           Evidence W G'.locals o (.vtype .io (.neutral ch args) τ)
 
+def inferResult (W : World) (G : Ghost) (Δ : Ctx) (en en' : nbe.Engine)
+    (check : Bool) (env1 : nbe.EnvId) (e : U32) (σ : CEnv) (r : core.result.Result nbe.V nbe.Fail) : Prop :=
+  ∃ G', EnginePost W G Δ en en' G' ∧
+    match r with
+    | .Err f => FailureIn W G' Δ en' f
+    | .Ok t =>
+      ∃ τ, ReadsVal (EngineRd en') t τ ∧ ScopedBy σ.Below τ ∧
+        UsableBy (evalOrigin W Δ G.handles env1 e) (G'.handles.val t) ∧
+        (if check then ScopedEvidence W G' (evalOrigin W Δ G.handles env1 e) Δ.scope (.infer .full σ e τ)
+         else Evidence W G'.locals (evalOrigin W Δ G.handles env1 e) (.infer .io σ e τ))
+
 def InferSpec (W : World)
     (fn : nbe.Engine → Bool → nbe.EnvId → U32 → Result ((core.result.Result nbe.V nbe.Fail) × nbe.Engine)) : Prop :=
   ∀ {G Δ} {en en' : nbe.Engine} {check : Bool} {env1 : nbe.EnvId} {e : U32} {σ : CEnv}
@@ -1479,14 +1461,33 @@ def InferSpec (W : World)
     Inv W G Δ en → EnvRep (EngineRd en) env1 σ → σ.Below en.d.val →
     (G.handles.env env1).Allows Δ →
     fn en check env1 e = ok (r, en') →
-    ∃ G', EnginePost W G Δ en en' G' ∧
-      match r with
-      | .Err f => FailureIn W G' Δ en' f
-      | .Ok t =>
-        ∃ τ, ReadsVal (EngineRd en') t τ ∧ ScopedBy σ.Below τ ∧
-          UsableBy (evalOrigin W Δ G.handles env1 e) (G'.handles.val t) ∧
-          (if check then ScopedEvidence W G' (evalOrigin W Δ G.handles env1 e) Δ.scope (.infer .full σ e τ)
-           else Evidence W G'.locals (evalOrigin W Δ G.handles env1 e) (.infer .io σ e τ))
+    inferResult W G Δ en en' check env1 e σ r
+
+/-- The stamp used by a scoped inference lookup or insertion. -/
+def InferStamp (W : World) (Δ : Ctx) (en : nbe.Engine) (check : Bool) (e stamp : U32) : Prop :=
+  (check = false → stamp = 0#u32) ∧
+  (check = true →
+    (stamp = nbe.ANY_SCOPE ∧ Δ.unsafe_ = false ∧ (¬ HasFree W e → TermMonomorphic W e)) ∨
+    (stamp = en.scope ∧ stamp.val = Δ.scope ∧ stamp.val ≠ 0 ∧ stamp.val ≠ anyScope))
+
+theorem InferStamp.post {W Δ en check e stamp G mid G'}
+    (h : InferStamp W Δ en check e stamp) (post : EnginePost W G Δ en mid G') :
+    InferStamp W Δ mid check e stamp := by
+  unfold InferStamp
+  rw [post.sameScope]
+  exact h
+
+/-- A checked miss carries the caller's stamp, even if a different sparse key is selected. -/
+def InferWideSpec (W : World)
+    (fn : nbe.Engine → nbe.EnvId → U32 → scope_backend.PackedNode → U32 →
+      Result ((core.result.Result nbe.V nbe.Fail) × nbe.Engine)) : Prop :=
+  ∀ {G Δ} {en en' : nbe.Engine} {env1 : nbe.EnvId} {e : U32} {p : scope_backend.PackedNode}
+    {stamp : U32} {σ : CEnv} {r : core.result.Result nbe.V nbe.Fail},
+    Inv W G Δ en → EnvRep (EngineRd en) env1 σ → σ.Below en.d.val →
+    (G.handles.env env1).Allows Δ → PackedAt en e p → ¬ HasFree W e →
+    InferStamp W Δ en true e stamp →
+    fn en env1 e p stamp = ok (r, en') →
+    inferResult W G Δ en en' true env1 e σ r
 
 def SortLevelResult (W : World) (G : Ghost) (Δ : Ctx) (en en' : nbe.Engine)
     (t : nbe.V) (a : CVal) (r : core.result.Result U32 nbe.Fail) : Prop :=
@@ -2212,6 +2213,7 @@ def SpineTypeLoopSpec (W : World)
     (∀ k, (CVal.neutral ch args).Below k → tc.Below k) →
     o.Allows Δ →
     UsableBy o (headOrigin G (EngineRd en) h) →
+    HeadChildrenUsable G (EngineRd en) h (headOrigin G (EngineRd en) h) →
     (∀ u ∈ vs, UsableBy o (G.handles.val u)) →
     UsableBy o (tyOrigin W Δ G.handles ty) →
     tyAllows G.handles Δ ty →
@@ -2239,6 +2241,7 @@ def CheckedHeadTypeSpec (W : World)
     Inv W G Δ en → Reads (EngineRd en) .head h ch →
     (CVal.neutral ch []).Below en.d.val →
     (headOrigin G (EngineRd en) h).Allows Δ →
+    HeadChildrenUsable G (EngineRd en) h (headOrigin G (EngineRd en) h) →
     fn en h = ok (r, en') →
     ∃ G', EnginePost W G Δ en en' G' ∧
       match r with
@@ -3069,28 +3072,8 @@ def ConvSpinesSpec (W : World)
         b = true → Evidence W G'.locals ((G.handles.val x).join (G.handles.val y)) (.spines hx xs ys)
 
 abbrev ProbeSpinesErrRet :=
-  (core.result.Result Bool nbe.Fail) × term.Terms × (Slice scope_backend.PackedNode) ×
-  (Slice (Array U32 2#usize)) × (Slice env.DeclMeta) × env.Environment × synthetic.Context × nbe.Store ×
-  (alloc.vec.Vec U32) × (alloc.vec.Vec (U32 × (Option U32))) ×
-  (alloc.vec.Vec (U32 × U32)) × (table.Table nbe.V) × (table.Table nbe.V) ×
-  (alloc.vec.Vec (Option nbe.V)) × U32 × Bool × nbe.Known × limits.Config × (Option Bool) × Bool ×
-  nbe.Native × Option U32 × U32 × U32 × U32 × limits.Budget × nbe.reduction.Admission × Bool × U32 ×
-  (alloc.vec.Vec nbe.reduction.Evaluation) × Usize × (Option nbe.region.RegionFrame) ×
-  (std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global) ×
-  (std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global) ×
-  (std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) ×
-  Bool × (Option nbe.Failure) ×
-  (core.ops.range.Range Usize) × (core.ops.range.Range Usize → core.ops.range.Range Usize)
-
-def probeSpinesErrEngine (t : ProbeSpinesErrRet) : nbe.Engine :=
-  let (_, t1, s4, s5, s5b, e, c, s6, v3, v4, v5, t2, t3, v6, i2, b1, k, cf, o, b2, mode, wanted, i3, i4, i5, b3, a, b4, i6, v7, threshold, region, fps, keys, closures, b5, fail0, _, _) := t
-  { t := t1, packed := s4, extra := s5, decl_meta := s5b, env := e, context := c, s := s6,
-    params := v3, locals := v4, local_binders := v5, local_infer := t2, local_eval := t3,
-    local_values := v6, scope := i2, unsafe_ := b1, known := k, config := cf,
-    string_expansion_supported := o, eager := b2, native := mode, wanted := wanted, d := i3, depth := i4, depth_limit := i5,
-    budget := b3, admission := a, in_whnf := b4, first_trial_env := i6, trial_evals := v7,
-    region_at := threshold, region, dropped_whnf_fps := fps, region_subst_keys := keys, closures,
-    probe := none, aborted := b5, failure := fail0 }
+  core.result.Result Bool nbe.Fail × nbe.Engine ×
+  core.ops.range.Range Usize × (core.ops.range.Range Usize → core.ops.range.Range Usize)
 
 def ProbeSpinesLoopSpec (W : World)
     (fn : core.ops.range.Range Usize → nbe.Engine → nbe.V → nbe.V → U32 → U32 →
@@ -3128,8 +3111,8 @@ def ProbeSpinesLoopSpec (W : World)
             Derives W Δ' (.spines hx (xs.take iter.start.val) (ys.take iter.start.val)) →
             Derives W Δ' (.spines hx xs ys))) ∧
     (∀ t, out = .inr t →
-      ∃ G', EnginePost W G Δ en (probeSpinesErrEngine t) G' ∧ (∀ val, t.1 = .Ok val → val = false) ∧
-        ∀ f, t.1 = .Err f → FailureIn W G' Δ (probeSpinesErrEngine t) f)
+      ∃ G', EnginePost W G Δ en t.2.1 G' ∧ (∀ val, t.1 = .Ok val → val = false) ∧
+        ∀ f, t.1 = .Err f → FailureIn W G' Δ t.2.1 f)
 
 def ConvPisLoopSpec (W : World)
     (fn : nbe.V → nbe.V → nbe.Engine → U32 →
@@ -3180,25 +3163,6 @@ def ConvPisSpec (W : World)
       | .Err f => FailureIn W G' Δ en' f
       | .Ok b =>
         b = true → ConversionEvidence W G'.locals ((G.handles.val x).join (G.handles.val y)) ax ay
-
-def BodyTypeSpec (W : World)
-    (fn : nbe.Engine → nbe.V → nbe.V →
-      Result ((core.result.Result nbe.V nbe.Fail) × nbe.Engine)) : Prop :=
-  ∀ {G Δ} {en en' : nbe.Engine} {lam v : nbe.V} {d b : U32} {σ : CEnv} {a : CVal}
-    {r : core.result.Result nbe.V nbe.Fail},
-    Inv W G Δ en → ReadsVal (EngineRd en) lam (.lam d σ b) → ReadsVal (EngineRd en) v a →
-    (CVal.lam d σ b).Below en.d.val → a.Below en.d.val →
-    (G.handles.val lam).Allows Δ → (G.handles.val v).Allows Δ →
-    fn en lam v = ok (r, en') →
-    ∃ G', EnginePost W G Δ en en' G' ∧
-      match r with
-      | .Err f => FailureIn W G' Δ en' f
-      | .Ok ty =>
-        ∃ τ, ReadsVal (EngineRd en') ty τ ∧
-          ScopedBy (fun k => (CVal.lam d σ b).Below k ∧ a.Below k) τ ∧
-          UsableBy ((G.handles.val lam).join (G.handles.val v)) (G'.handles.val ty) ∧
-          ScopedEvidence W G' ((G.handles.val lam).join (G.handles.val v)) Δ.scope
-            (.infer .full (σ.push a) b τ)
 
 def ConvLambdasLoopSpec (W : World)
     (fn : nbe.V → nbe.V → nbe.Engine → U32 →
@@ -3269,12 +3233,9 @@ def ConvEtaClosureSpec (W : World)
       | .Err f => FailureIn W G' Δ en' f
       | .Ok bRes =>
         bRes = true →
-          ∃ bl bo tl tb,
+          ∃ bl bo,
             Evidence W G'.locals o (.apply (.lam d σ b) vx bl) ∧
             Evidence W G'.locals o (.apply (.neutral h args) vx bo) ∧
-            ScopedEvidence W G' o Δ.scope (.infer .full (σ.push vx) b tl) ∧
-            ScopedEvidence W G' o Δ.scope (.vtype .full bo tb) ∧
-            ConversionEvidence W G'.locals o tl tb ∧
             ConversionEvidence W G'.locals o bl bo
 
 def ConvEtaSpec (W : World)
@@ -3567,6 +3528,8 @@ structure CoreContract (W : World) (fs : Proof.Core.Functions) : Prop where
   projection_type_loop0 : ProjTypeLoop0Spec W (Proof.Core.projection_type_loop0 fs)
   projection_type_loop0_0 : ProjTypeLoop0Loop0Spec W (Proof.Core.projection_type_loop0_loop0 fs)
   infer_c : InferClosureSpec W (Proof.Core.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once fs)
+  infer_wide : InferWideSpec W (Proof.Core.infer_wide fs)
+  infer_wide_c : InferClosureSpec W (Proof.Core.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once fs)
   infer_c1 : InferCompoundClosureFnSpec W (Proof.Core.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once fs)
   infer_c2 : InferCompoundClosureFnSpec W (Proof.Core.infer.closure_2.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once fs)
   infer_compound_loop0 : InferCompoundLoop0Spec W (Proof.Core.infer_compound_loop0 fs)
@@ -3597,7 +3560,6 @@ structure CoreContract (W : World) (fs : Proof.Core.Functions) : Prop where
   conv_pis_loop : ConvPisLoopSpec W (Proof.Core.conv_pis.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop fs)
   conv_pis_c : ConvPisClosureSpec W (Proof.Core.conv_pis.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut fs)
   conv_pis : ConvPisSpec W (Proof.Core.conv_pis fs)
-  body_type : BodyTypeSpec W (Proof.Core.body_type fs)
   conv_lambdas_loop : ConvLambdasLoopSpec W (Proof.Core.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop fs)
   conv_lambdas_c : ConvLambdasClosureSpec W (Proof.Core.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut fs)
   conv_lambdas : ConvLambdasSpec W (Proof.Core.conv_lambdas fs)
@@ -3780,6 +3742,9 @@ private theorem SpineTypeSpec_adm (W : World) : @Lean.Order.admissible _ (by mk_
 
 private theorem InferSpec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (InferSpec W) := by
   unfold InferSpec; admissible_call_eq_ok
+
+private theorem InferWideSpec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (InferWideSpec W) := by
+  unfold InferWideSpec; admissible_call_eq_ok
 
 private theorem ValueSortLevelSpec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (ValueSortLevelSpec W) := by
   unfold ValueSortLevelSpec; admissible_call_eq_ok
@@ -3991,9 +3956,6 @@ private theorem ConvPisClosureSpec_adm (W : World) : @Lean.Order.admissible _ (b
 private theorem ConvPisSpec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (ConvPisSpec W) := by
   unfold ConvPisSpec; admissible_call_eq_ok
 
-private theorem BodyTypeSpec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (BodyTypeSpec W) := by
-  unfold BodyTypeSpec; admissible_call_eq_ok
-
 private theorem ConvLambdasLoopSpec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (ConvLambdasLoopSpec W) := by
   unfold ConvLambdasLoopSpec; admissible_call_eq_ok
 
@@ -4139,6 +4101,8 @@ contract_adm checked_type_cc2 Proof.Core.checked_type.closure.closure_2.Insts.Co
 contract_adm projection_type_loop0 Proof.Core.projection_type_loop0 ProjTypeLoop0Spec
 contract_adm projection_type_loop0_0 Proof.Core.projection_type_loop0_loop0 ProjTypeLoop0Loop0Spec
 contract_adm infer_c Proof.Core.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once InferClosureSpec
+contract_adm infer_wide Proof.Core.infer_wide InferWideSpec
+contract_adm infer_wide_c Proof.Core.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once InferClosureSpec
 contract_adm infer_c1 Proof.Core.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once InferCompoundClosureFnSpec
 contract_adm infer_c2 Proof.Core.infer.closure_2.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once InferCompoundClosureFnSpec
 contract_adm infer_compound_loop0 Proof.Core.infer_compound_loop0 InferCompoundLoop0Spec
@@ -4169,7 +4133,6 @@ contract_adm probe_spines Proof.Core.probe_spines ConvSpinesSpec
 contract_adm conv_pis_loop Proof.Core.conv_pis.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop ConvPisLoopSpec
 contract_adm conv_pis_c Proof.Core.conv_pis.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut ConvPisClosureSpec
 contract_adm conv_pis Proof.Core.conv_pis ConvPisSpec
-contract_adm body_type Proof.Core.body_type BodyTypeSpec
 contract_adm conv_lambdas_loop Proof.Core.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop ConvLambdasLoopSpec
 contract_adm conv_lambdas_c Proof.Core.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut ConvLambdasClosureSpec
 contract_adm conv_lambdas Proof.Core.conv_lambdas ConvLambdasSpec
@@ -4294,6 +4257,8 @@ theorem CoreContract_admissible (W : World) :
       projection_type_loop0 := projection_type_loop0_chain W hch hmem,
       projection_type_loop0_0 := projection_type_loop0_0_chain W hch hmem,
       infer_c := infer_c_chain W hch hmem,
+      infer_wide := infer_wide_chain W hch hmem,
+      infer_wide_c := infer_wide_c_chain W hch hmem,
       infer_c1 := infer_c1_chain W hch hmem,
       infer_c2 := infer_c2_chain W hch hmem,
       infer_compound_loop0 := infer_compound_loop0_chain W hch hmem,
@@ -4324,7 +4289,6 @@ theorem CoreContract_admissible (W : World) :
       conv_pis_loop := conv_pis_loop_chain W hch hmem,
       conv_pis_c := conv_pis_c_chain W hch hmem,
       conv_pis := conv_pis_chain W hch hmem,
-      body_type := body_type_chain W hch hmem,
       conv_lambdas_loop := conv_lambdas_loop_chain W hch hmem,
       conv_lambdas_c := conv_lambdas_c_chain W hch hmem,
       conv_lambdas := conv_lambdas_chain W hch hmem,

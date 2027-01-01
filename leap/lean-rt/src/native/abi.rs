@@ -22,7 +22,11 @@ pub const CHECKED: bool = cfg!(feature = "rc-check");
 pub const HEAP_CHECK: bool = cfg!(feature = "heap-check");
 
 /// The version of the descriptor layout and of the native calling convention; a library of another is refused.
-pub const VERSION: u64 = 24;
+pub const VERSION: u64 = 26;
+
+/// Bit in [`FunDesc::nparams_flags`] set when the module's compiled code emits at least one direct
+/// intra-module call to this function (bypassing the module's call table).
+pub const FUN_DESC_DIRECT: u32 = 1 << 31;
 
 /// The symbol of a library's index of module descriptors.
 pub const INDEX_SYMBOL: &str = "leap_native_index";
@@ -111,6 +115,10 @@ pub struct NativeCtx {
     pub file_name_observed: std::cell::Cell<u64>,
     /// `init_table(ctx, desc)`: initialize the module's per-thread table on first use and return its pointer.
     pub init_table: unsafe extern "C" fn(*mut NativeCtx, *const Desc) -> *mut u64,
+    /// `array_set(arr, i, v)`: `Array.set`/`Array.uset` on a shared in-bounds array, bypassing `call_slot`/`n_call`.
+    pub array_set: extern "C" fn(Obj<crate::view::Array<Any>>, u64, Obj) -> Obj<crate::view::Array<Any>>,
+    /// `array_push(arr, v)`: `Array.push` when shared or at capacity, bypassing `call_slot`/`n_call`.
+    pub array_push: extern "C" fn(Obj<crate::view::Array<Any>>, Obj) -> Obj<crate::view::Array<Any>>,
 }
 
 /// A function's native code: the entry native code calls (`tailcc`, the context then the arguments as words) and the
@@ -169,9 +177,11 @@ pub struct Desc {
 
 #[repr(C)]
 pub struct FunDesc {
-    /// The function's IR declaration: its offset in the module's IR image (a module compiled from an image).
+    /// The function's IR declaration: its offset in the module's IR image (a module compiled from an image),
+    /// or its index in the module's `decls` slice (a module compiled from its declarations).
     pub decl: u32,
-    pub nparams: u32,
+    /// Parameter count in the low 31 bits; bit 31 is [`FUN_DESC_DIRECT`].
+    pub nparams_flags: u32,
     /// The function's code and its arity's adapter ([`NativeFn`]), self-relative ([`rel32`]).
     pub direct: i32,
     pub adapter: i32,
@@ -220,25 +230,63 @@ pub struct LitDesc {
 /// A name as bytes: the number of components, then each from the root, as LEB128 numbers: a string's length times two
 /// plus one and its UTF-8 text, or 0 and the number.
 pub fn encode_name(n: Ref<'_, crate::views::Name>) -> Vec<u8> {
-    encode_components(crate::name::name_components(n))
+    let mut out = Vec::new();
+    encode_name_into(n, &mut out);
+    out
 }
 
-fn encode_components(cs: Vec<crate::name::Comp<'_>>) -> Vec<u8> {
-    let mut v = Vec::new();
-    put_uleb(&mut v, cs.len() as u64);
-    for c in cs {
-        match c {
-            crate::name::Comp::Str(s) => {
-                put_uleb(&mut v, 2 * s.len() as u64 + 1);
-                v.extend(s.as_bytes());
+/// Encode `n` in [`encode_name`]'s format into `out`, clearing `out` first without allocating a component `Vec`.
+pub(crate) fn encode_name_into(mut n: Ref<'_, crate::views::Name>, out: &mut Vec<u8>) {
+    use crate::views::NameView;
+    let mut cs: smallvec::SmallVec<[crate::name::Comp<'_>; 8]> = smallvec::SmallVec::new();
+    loop {
+        match n.view() {
+            NameView::Anonymous => break,
+            NameView::Str(x) => {
+                cs.push(crate::name::Comp::Str(x.str().as_str()));
+                n = x.pre();
             }
-            crate::name::Comp::Num(k) => {
-                v.push(0);
-                put_uleb(&mut v, k);
+            NameView::Num(x) => {
+                let k = x.i().small().map_or(u64::MAX, |v| v as u64);
+                cs.push(crate::name::Comp::Num(k));
+                n = x.pre();
             }
         }
     }
-    v
+    out.clear();
+    put_uleb(out, cs.len() as u64);
+    for c in cs.into_iter().rev() {
+        match c {
+            crate::name::Comp::Str(s) => {
+                put_uleb(out, 2 * s.len() as u64 + 1);
+                out.extend_from_slice(s.as_bytes());
+            }
+            crate::name::Comp::Num(k) => {
+                out.push(0);
+                put_uleb(out, k);
+            }
+        }
+    }
+}
+
+/// Lean's `Name.hash` of an [`encode_name`] byte slice without allocating a `Name` or re-checking UTF-8.
+pub(crate) fn encoded_name_hash(bytes: &[u8]) -> u64 {
+    let mut at = 0;
+    let count = get_uleb(bytes, &mut at);
+    let mut h = 1723u64;
+    for _ in 0..count {
+        let tag = get_uleb(bytes, &mut at);
+        let k = if tag & 1 == 1 {
+            let len = (tag >> 1) as usize;
+            let s = &bytes[at..at + len];
+            at += len;
+            crate::name::string_hash(s)
+        } else {
+            get_uleb(bytes, &mut at)
+        };
+        h = crate::name::mix_hash(h, k);
+    }
+    h
 }
 
 fn put_uleb(v: &mut Vec<u8>, mut x: u64) {
@@ -379,6 +427,7 @@ pub(crate) unsafe fn encoded_at(p: *const u8) -> &'static [u8] {
 enum Advice { ReadOnTouch, ReleaseCode }
 
 /// Advise the segments of the permanently loaded native library containing `addr`.
+#[cfg(target_os = "linux")]
 fn advise_library(addr: usize, advice: Advice) {
     unsafe extern "C" fn each(info: *mut libc::dl_phdr_info, _: usize, data: *mut libc::c_void) -> libc::c_int {
         // SAFETY: `dl_iterate_phdr` passes a loaded object's program headers and our live request.
@@ -387,6 +436,7 @@ fn advise_library(addr: usize, advice: Advice) {
         unsafe {
             let (info, phdrs) = (&*info, std::slice::from_raw_parts((*info).dlpi_phdr, (*info).dlpi_phnum as usize));
             let (at, advice) = &*data.cast::<(usize, Advice)>();
+            let page = leap_sys::mmap::page_size();
             let loads = || phdrs.iter().filter(|h| h.p_type == libc::PT_LOAD);
             if !loads().any(|h| (info.dlpi_addr as usize + h.p_vaddr as usize..info.dlpi_addr as usize + (h.p_vaddr + h.p_memsz) as usize).contains(at)) {
                 return 0;
@@ -394,10 +444,10 @@ fn advise_library(addr: usize, advice: Advice) {
             for h in loads() {
                 let start = info.dlpi_addr as usize + h.p_vaddr as usize;
                 let (begin, end, mode) = match advice {
-                    Advice::ReadOnTouch => (start & !4095, start + h.p_memsz as usize, libc::MADV_RANDOM),
+                    Advice::ReadOnTouch => (start & !(page - 1), start + h.p_memsz as usize, libc::MADV_RANDOM),
                     Advice::ReleaseCode => {
                         if h.p_flags & (libc::PF_X | libc::PF_W) != libc::PF_X { continue; }
-                        (start.next_multiple_of(4096), (start + h.p_filesz as usize) & !4095, libc::MADV_DONTNEED)
+                        (start.next_multiple_of(page), (start + h.p_filesz as usize) & !(page - 1), libc::MADV_DONTNEED)
                     }
                 };
                 if begin < end { libc::madvise(begin as *mut libc::c_void, end - begin, mode); }
@@ -408,6 +458,94 @@ fn advise_library(addr: usize, advice: Advice) {
     let mut request = (addr, advice);
     // SAFETY: `each` borrows the request only during this synchronous traversal.
     unsafe { libc::dl_iterate_phdr(Some(each), std::ptr::from_mut(&mut request).cast()) };
+}
+
+/// Advise the segments of the permanently loaded native library containing `addr`.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn advise_library(addr: usize, advice: Advice) {
+    // SAFETY: `dladdr` writes into our stack `Dl_info` and returns the mapped Mach-O image base in `dli_fbase`.
+    let base = unsafe {
+        let mut info: libc::Dl_info = std::mem::zeroed();
+        if libc::dladdr(addr as *const libc::c_void, &mut info) == 0 || info.dli_fbase.is_null() {
+            return;
+        }
+        info.dli_fbase as *const u8
+    };
+    // SAFETY: `dli_fbase` points to the mapped `mach_header_64` of a permanently loaded library, followed
+    // immediately by `sizeofcmds` bytes of Mach-O load commands in read-only mapped memory.
+    let (ncmds, cmds) = unsafe {
+        let hdr = &*(base as *const libc::mach_header_64);
+        if hdr.magic != libc::MH_MAGIC_64 {
+            return;
+        }
+        let cmds = std::slice::from_raw_parts(base.add(size_of::<libc::mach_header_64>()), hdr.sizeofcmds as usize);
+        (hdr.ncmds, cmds)
+    };
+    #[allow(deprecated)]
+    fn for_each_segment(ncmds: u32, cmds: &[u8], mut f: impl FnMut(u64, u64, u64, u64, i32) -> bool) {
+        let read_u32 = |s: &[u8], off: usize| u32::from_ne_bytes(s[off..off + 4].try_into().unwrap());
+        let read_i32 = |s: &[u8], off: usize| i32::from_ne_bytes(s[off..off + 4].try_into().unwrap());
+        let read_u64 = |s: &[u8], off: usize| u64::from_ne_bytes(s[off..off + 8].try_into().unwrap());
+        let lc_size = size_of::<libc::load_command>();
+        let seg_size = size_of::<libc::segment_command_64>();
+        let off_cmd = std::mem::offset_of!(libc::load_command, cmd);
+        let off_cmdsize = std::mem::offset_of!(libc::load_command, cmdsize);
+        let off_vmaddr = std::mem::offset_of!(libc::segment_command_64, vmaddr);
+        let off_vmsize = std::mem::offset_of!(libc::segment_command_64, vmsize);
+        let off_fileoff = std::mem::offset_of!(libc::segment_command_64, fileoff);
+        let off_filesize = std::mem::offset_of!(libc::segment_command_64, filesize);
+        let off_initprot = std::mem::offset_of!(libc::segment_command_64, initprot);
+        let mut at = 0usize;
+        for _ in 0..ncmds {
+            if at.saturating_add(lc_size) > cmds.len() { break; }
+            let cmd = read_u32(cmds, at + off_cmd);
+            let cmdsize = read_u32(cmds, at + off_cmdsize) as usize;
+            if cmdsize < lc_size || at.saturating_add(cmdsize) > cmds.len() { break; }
+            if cmd == libc::LC_SEGMENT_64 && cmdsize >= seg_size {
+                let s = &cmds[at..at + seg_size];
+                if !f(
+                    read_u64(s, off_vmaddr),
+                    read_u64(s, off_vmsize),
+                    read_u64(s, off_fileoff),
+                    read_u64(s, off_filesize),
+                    read_i32(s, off_initprot),
+                ) {
+                    break;
+                }
+            }
+            at += cmdsize;
+        }
+    }
+    let mut slide = 0usize;
+    for_each_segment(ncmds, cmds, |vmaddr, _, fileoff, filesize, _| {
+        if fileoff == 0 && filesize > 0 {
+            slide = (base as usize).wrapping_sub(vmaddr as usize);
+            return false;
+        }
+        true
+    });
+    let page = leap_sys::mmap::page_size();
+    for_each_segment(ncmds, cmds, |vmaddr, vmsize, _, filesize, initprot| {
+        if vmsize == 0 {
+            return true;
+        }
+        let start = (vmaddr as usize).wrapping_add(slide);
+        let (begin, end, mode) = match advice {
+            Advice::ReadOnTouch => (start & !(page - 1), start + vmsize as usize, libc::MADV_RANDOM),
+            Advice::ReleaseCode => {
+                if initprot & (libc::VM_PROT_EXECUTE | libc::VM_PROT_WRITE) != libc::VM_PROT_EXECUTE {
+                    return true;
+                }
+                (start.next_multiple_of(page), (start + filesize as usize) & !(page - 1), libc::MADV_DONTNEED)
+            }
+        };
+        if begin < end {
+            // SAFETY: `[begin, end)` spans whole pages of a mapped segment of this permanently loaded library.
+            unsafe { libc::madvise(begin as *mut libc::c_void, end - begin, mode) };
+        }
+        true
+    });
 }
 
 /// A validated, slice-backed view of one module [`Desc`] inside a permanently loaded native library.
@@ -459,8 +597,8 @@ impl Index {
             if p.is_null() {
                 return Err(format!("{} has no {INDEX_SYMBOL}", lib.display()));
             }
-            // Builds run scattered parts of the library. Avoid reading ahead across unused functions.
-            advise_library(p as usize, Advice::ReadOnTouch);
+            // Builds run scattered parts of the library.
+            if !leap_sys::mmap::reads_ahead() { advise_library(p as usize, Advice::ReadOnTouch); }
             let index = &*p;
             if index.version != VERSION {
                 return Err(format!("{} is of native version {}, not {VERSION}", lib.display(), index.version));
@@ -524,6 +662,16 @@ impl Index {
 }
 
 impl FunDesc {
+    /// Parameter count of this function.
+    #[inline]
+    pub(crate) fn arity(&self) -> usize {
+        (self.nparams_flags & !FUN_DESC_DIRECT) as usize
+    }
+    /// Whether the module's compiled code emits at least one direct intra-module call to this function.
+    #[inline]
+    pub(crate) fn is_direct_callee(&self) -> bool {
+        (self.nparams_flags & FUN_DESC_DIRECT) != 0
+    }
     /// The function's native code.
     pub(crate) fn native(&self) -> NativeFn {
         let adapter = rel32(&self.adapter);
@@ -623,16 +771,36 @@ pub(super) unsafe extern "C" fn n_apply<H: Host>(ctx: *mut NativeCtx, c: Obj, ar
             && let Some((fun, arity, fixed)) = c.borrow().closure_info()
             && fixed + a.len() == arity
             && arity <= 16
-            && let Some(nf) = rt.native_entry(fun)
         {
-            let mut buf = [0u64; 16];
-            if fixed == 0 {
-                if c.is_exclusive() { c.del(); } else { drop(c); }
-            } else {
-                c.take_closure_captures(&mut buf[..fixed]);
+            use crate::interp::Entry;
+            let ent = match rt.entry_copy(fun) {
+                Entry::Slow => rt.native_entry(fun).map_or(Entry::Slow, Entry::Native),
+                e => e,
+            };
+            if matches!(ent, Entry::Native(_) | Entry::Prim(_, _) | Entry::Ir(_)) {
+                let mut buf = [std::mem::MaybeUninit::<u64>::uninit(); 16];
+                let slice: &[u64] = if fixed == 0 {
+                    if c.is_exclusive() { c.del(); } else { drop(c); }
+                    a
+                } else {
+                    c.take_closure_captures_uninit(&mut buf[..fixed]);
+                    let ptr = buf.as_mut_ptr() as *mut u64;
+                    std::ptr::copy_nonoverlapping(a.as_ptr(), ptr.add(fixed), a.len());
+                    std::slice::from_raw_parts(ptr, arity)
+                };
+                return match ent {
+                    Entry::Native(nf) => (nf.adapter)(ctx, nf.direct, slice.as_ptr()),
+                    Entry::Prim(pf, owned) => {
+                        let r = rt.call_prim_fast(fun, pf, owned, slice);
+                        ok(rt, r)
+                    }
+                    Entry::Ir(code) => {
+                        let r = rt.call_ir_fast(fun, code, slice);
+                        ok(rt, r)
+                    }
+                    _ => unreachable!(),
+                };
             }
-            buf[fixed..arity].copy_from_slice(a);
-            return (nf.adapter)(ctx, nf.direct, buf.as_ptr());
         }
         let r = rt.apply_words(c, a).map(|v| v.into_raw() as u64);
         (rt, r)
@@ -648,7 +816,9 @@ pub(super) unsafe extern "C" fn n_constant<H: Host>(ctx: *mut NativeCtx, slot: *
         (rt, f)
     };
     let r = rt.call(f, &[]);
-    if let Ok(v) = r && rt.is_constant(f) {
+    // A native slot hit loads the word without retaining it. Shared constants
+    // must go through the runtime to acquire a reference on every call.
+    if r.is_ok() && let Some(v) = rt.persistent_const_value(f) {
         rt.cache_constant(slot as usize, v);
     }
     ok(rt, r)
@@ -797,6 +967,14 @@ pub(super) extern "C" fn n_name_eq(a: Ref<'_, Name>, b: Ref<'_, Name>) -> u64 {
 
 pub(super) extern "C" fn n_app_data(f: u64, a: u64) -> u64 {
     crate::prog::expr_app_data(f, a)
+}
+
+pub(super) extern "C" fn n_array_set(arr: Obj<crate::view::Array<Any>>, i: u64, v: Obj) -> Obj<crate::view::Array<Any>> {
+    arr.set(i as usize, v)
+}
+
+pub(super) extern "C" fn n_array_push(arr: Obj<crate::view::Array<Any>>, v: Obj) -> Obj<crate::view::Array<Any>> {
+    arr.push(v)
 }
 
 impl<H: Host> Rt<H> {

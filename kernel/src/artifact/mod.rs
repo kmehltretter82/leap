@@ -8,7 +8,11 @@ mod manifest;
 mod wire;
 
 use self::arena::{Encoder, Rows, Table};
-pub(crate) use self::io::{decode_bootstrap_registry, encode_bootstrap_registry};
+pub(crate) use self::io::{
+    decode_bootstrap_registry, encode_bootstrap_registry_head, stream_bootstrap_modules,
+};
+#[cfg(test)]
+pub(crate) use self::io::materialize_bootstrap_registry_reference;
 pub use self::manifest::{Digest, Import, Provenance};
 use self::wire::{Reader, Row, Writer, index32};
 use super::{Checkpoint, Input, ModuleIdentity};
@@ -31,6 +35,10 @@ pub struct Module<'a> {
     pub imports: &'a [Import],
     /// Imported partial definitions seen as unsafe axioms, by owner and structural display name.
     pub partial_axioms: &'a [(u32, Name)],
+    /// Whether this view exposes all imported unexposed definitions (non-`module` files).
+    pub expose_all: bool,
+    /// Imported module indices whose unexposed definitions this view exposes (`import all`).
+    pub expose_private_of: &'a [u32],
 }
 
 impl Module<'_> {
@@ -62,6 +70,7 @@ pub(super) struct Installed {
 }
 
 impl crate::storage::PageRecord for (u32, Arc<Installed>) {
+    const PAGE: usize = 64;
     fn decode(_: &crate::flat::Image, _: usize) -> Self {
         unreachable!("imageless base has no packed pages")
     }
@@ -210,7 +219,14 @@ impl Input {
             publication,
             toolchain: module.toolchain,
         };
-        if let Err(error) = self.enter_module_view(module.index, module.name, &imports.direct, module.partial_axioms) {
+        if let Err(error) = self.enter_module_view(
+            module.index,
+            module.name,
+            &imports.direct,
+            module.partial_axioms,
+            module.expose_all,
+            module.expose_private_of,
+        ) {
             self.rollback_module_artifact(checkpoint)?;
             return Err(error);
         }

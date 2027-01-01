@@ -17,9 +17,8 @@ const SOURCE: usize = 192;
 
 fn mapped(file: &File) -> std::io::Result<Mmap> {
     let map = crate::artifact::map_immutable(file)?;
-    // Lookups probe the table and read nodes' properties scattered over the file: readahead around each fault would
-    // read all of it.
-    map.advise(memmap2::Advice::Random)?;
+    // Lookups probe the table and read nodes' properties scattered over the file.
+    map.advise(leap_sys::mmap::scattered_reads())?;
     Ok(map)
 }
 
@@ -34,8 +33,8 @@ fn load_cached(dir: &Path, nodes: usize, cache: &Path) -> (&'static [Info], &'st
     if nodes == 0 {
         return (&[], &[], &[]);
     }
-    let info_file = File::open(dir.join("info.bin")).expect("info.bin");
-    let table_file = File::open(dir.join("table.bin")).expect("table.bin");
+    let info_file = File::open(dir.join("info.bin")).map_err(leap_sys::mmap::unless_limit).expect("info.bin");
+    let table_file = File::open(dir.join("table.bin")).map_err(leap_sys::mmap::unless_limit).expect("table.bin");
     let info_id = lean_rt::region::file_identity(&info_file.metadata().expect("info.bin identity"));
     let table_meta = table_file.metadata().expect("table.bin identity");
     let table_id = lean_rt::region::file_identity(&table_meta);
@@ -115,8 +114,12 @@ fn cached(path: &Path, expected: &[u8; HEADER], payload_bytes: u64) -> std::io::
 fn sweep(cache: &Path) -> std::io::Result<()> {
     for entry in std::fs::read_dir(cache)? {
         let path = entry?.path();
-        let dead = if path.extension().is_some_and(|e| e == "new") { super::abandoned(&path) } else { orphaned(&path)? };
-        if dead {
+        let extension = path.extension();
+        // A `*.new` is a temporary of leap 0.16 or before, which may be writing it.
+        if extension.is_some_and(|e| e == "new") { continue; }
+        if extension.is_some_and(|e| e == "writing") {
+            super::remove_abandoned(&path)?;
+        } else if orphaned(&path)? {
             match std::fs::remove_file(&path) {
                 Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
                 _ => {}
@@ -222,19 +225,22 @@ mod tests {
         load_cached(&kept, 500, &cache);
         let before = entries(&cache);
         assert_eq!(before.len(), 2);
-        let mut exited = std::process::Command::new("true").spawn().unwrap();
-        exited.wait().unwrap();
-        let abandoned = cache.join(format!("x.bin.{}.0.new", exited.id()));
-        let writing = cache.join(format!("y.bin.{}.0.new", std::process::id()));
+        // Their names say nothing of whether they are being written: a process of another PID namespace can have any PID.
+        let abandoned = cache.join(format!("x.bin.{}.0.writing", std::process::id()));
+        let writing = cache.join("y.bin.4294967295.0.writing");
+        // Of a leap that locks none, and no temporary.
+        let [older, unrelated] = ["w.bin.4294967295.0.new", "w.writing"].map(|name| cache.join(name));
         let foreign = cache.join("z.bin");
-        for f in [&abandoned, &writing] { std::fs::write(f, b"partial").unwrap(); }
+        for f in [&abandoned, &writing, &older, &unrelated] { std::fs::write(f, b"partial").unwrap(); }
+        let writer = File::open(&writing).unwrap();
+        writer.lock().unwrap();
         std::fs::write(&foreign, b"LEXIDX02").unwrap();
         std::fs::remove_dir_all(&run).unwrap();
         snapshot(&next, &infos);
         load_cached(&next, infos.len(), &cache);
         let after = entries(&cache);
         assert!(!after.contains(&abandoned));
-        assert!(after.contains(&writing) && after.contains(&foreign));
+        assert!([&writing, &older, &unrelated, &foreign].iter().all(|f| after.contains(f)));
         let indexes: Vec<_> = after.iter().filter(|p| p.extension().is_some_and(|e| e == "bin") && **p != foreign).collect();
         assert_eq!(indexes.len(), 2);
         let survivors: Vec<_> = before.iter().filter(|p| after.contains(p)).collect();

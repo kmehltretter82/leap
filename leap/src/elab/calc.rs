@@ -73,7 +73,7 @@ impl<C: Core> Elab<C> {
             if let Node::Node(_, args) = &*t.0 {
                 for (i, child) in args.iter().enumerate() {
                     if let Some(s) = visit(el, child, ty)? {
-                        return Ok(Some(if std::rc::Rc::ptr_eq(&child.0, &s.0) { t.clone() } else { t.set_arg(i, s) }));
+                        return Ok(Some(if std::sync::Arc::ptr_eq(&child.0, &s.0) { t.clone() } else { t.set_arg(i, s) }));
                     }
                 }
                 Ok(None)
@@ -154,8 +154,10 @@ impl<C: Core> Elab<C> {
         let (u1, u2, u3) = (self.m.get_level(al)?, self.m.get_level(be)?, self.m.get_level(ga)?);
         let w = self.m.new_lmvar();
         let sw = self.m.st().sort(w);
-        let g2 = self.m.st().pi(Name::ANON, crate::expr::BI::Default, ga, sw);
-        let tt = self.m.st().pi(Name::ANON, crate::expr::BI::Default, al, g2);
+        // `mkArrow`'s names.
+        let (inner, outer) = (self.macro_scoped("x"), self.macro_scoped("x"));
+        let g2 = self.m.st().pi(inner, crate::expr::BI::Default, ga, sw);
+        let tt = self.m.st().pi(outer, crate::expr::BI::Default, al, g2);
         let t = self.m.new_mvar(tt, MKind::Natural);
         let tn = self.n("Trans");
         let tc = self.m.st().cnst(tn, &[u, v, w, u1, u2, u3]);

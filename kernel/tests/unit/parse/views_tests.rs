@@ -157,6 +157,119 @@ fn subsumed_copies_are_one_declaration() {
     assert_eq!(resolved(&mut b.input, 2, &[0, 1], n), copy);
 }
 
+/// A dependent predicate D : P → Prop and a proof f : ∀ h : P, D h.
+fn predicate(b: &mut Base) -> (Expr, Expr) {
+    let prop = b.input.t.node(Node::Sort(0));
+    let ty = b.input.t.node(Node::Pi(b.p, prop));
+    let d = axiom(&mut b.input, "D", ty);
+    let var = b.input.t.node(Node::Bound(0));
+    let body = b.input.t.app(d, var);
+    let ty = b.input.t.node(Node::Pi(b.p, body));
+    let f = axiom(&mut b.input, "f", ty);
+    b.input.flush().unwrap();
+    (d, f)
+}
+
+#[test]
+fn theorem_statements_can_refer_to_matching_helpers_from_different_owners() {
+    for order in [[0, 1, 2], [2, 1, 0]] {
+        let mut b = base();
+        let (d, f) = predicate(&mut b);
+        let helper = b.input.env.name("helper");
+        let claim = b.input.env.name("T");
+        let mut helpers = [0; 3];
+        let mut claims = [0; 2];
+        for i in order {
+            module(&mut b.input, i as u32, &[], |input| {
+                let key = input.declaration_name(helper);
+                helpers[i] = key;
+                theorem(input, key, b.p, b.hp)?;
+                if i < 2 {
+                    let h = input.t.constant(key, &[]);
+                    let ty = input.t.app(d, h);
+                    let value = input.t.app(f, h);
+                    let name = input.declaration_name(claim);
+                    claims[i] = name;
+                    theorem(input, name, ty, value)?;
+                }
+                Ok(())
+            }).unwrap();
+        }
+        let left = b.input.env.get(claims[0]).unwrap().ty;
+        let right = b.input.env.get(claims[1]).unwrap().ty;
+        assert!(!b.input.t.same_structure(left, right));
+        for (i, imports) in [[0, 1, 2], [2, 1, 0]].iter().enumerate() {
+            module(&mut b.input, 3 + i as u32, imports, |input| {
+                assert_eq!(input.visible_constant(helper), helpers[2]);
+                assert_eq!(input.visible_constant(claim), claims[1]);
+                let h = input.t.constant(helpers[2], &[]);
+                let ty = input.t.app(d, h);
+                let value = input.t.constant(claims[1], &[]);
+                let user = input.env.name(&format!("user{i}"));
+                theorem(input, user, ty, value)
+            }).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_visible_axiom_or_masked_definition_keeps_the_whole_bucket_strict() {
+    for order in [[2, 0, 1], [1, 2, 0], [0, 1, 2]] {
+        for (mixed_helper, masked) in [(false, false), (true, false), (true, true)] {
+            let mut b = base();
+            let (d, f) = predicate(&mut b);
+            let helper = b.input.env.name("helper");
+            let claim = b.input.env.name("T");
+            for i in 0..2 {
+                module(&mut b.input, 10 + i, &[], |input| {
+                    let key = input.declaration_name(helper);
+                    theorem(input, key, b.p, b.hp)
+                }).unwrap();
+            }
+            for i in order {
+                let imports = if i == 2 && mixed_helper { vec![] } else { vec![10 + i % 2] };
+                module(&mut b.input, i, &imports, |input| {
+                    if i == 2 && mixed_helper {
+                        let name = input.declaration_name(helper);
+                        let signature = Signature { name, params: vec![], ty: b.p };
+                        input.declare(if masked {
+                            Declaration::Definition {
+                                signature, value: b.hp, hints: crate::env::Hints::Regular(1),
+                                safety: crate::declaration::Safety::Safe,
+                            }
+                        } else {
+                            Declaration::Axiom { signature, unsafe_: false }
+                        })?;
+                        return input.flush();
+                    }
+                    let h = input.t.constant(input.visible_constant(helper), &[]);
+                    let ty = input.t.app(d, h);
+                    let name = input.declaration_name(claim);
+                    if i == 2 {
+                        input.declare(Declaration::Axiom {
+                            signature: Signature { name, params: vec![], ty }, unsafe_: false,
+                        })?;
+                        return input.flush();
+                    }
+                    let value = input.t.app(f, h);
+                    theorem(input, name, ty, value)
+                }).unwrap();
+            }
+            if masked {
+                b.input.register_unexposed_defs(2, &[helper]).unwrap();
+            }
+            for imports in [[0, 1, 2], [2, 1, 0]] {
+                let cp = b.input.checkpoint().unwrap();
+                let err = b.input.enter_module_view(3, "Root", &imports, &[], false, &[]).unwrap_err();
+                b.input.rollback(cp).unwrap();
+                assert!(err.to_string().contains("environment already contains 'T'"), "{err}");
+            }
+            // A failed entry rolls back. The third row is hidden in the next view.
+            module(&mut b.input, 3, &[0, 1], |_| Ok(())).unwrap();
+        }
+    }
+}
+
 #[test]
 fn equivalent_copies_follow_the_canonical_import_order() {
     for order in [[1, 2], [2, 1]] {
@@ -969,7 +1082,7 @@ fn a_mask_waits_for_the_queued_checks() {
     let q = b.input.env.name("queued");
     let p = b.p;
     b.input.declare(Declaration::Axiom { signature: Signature { name: q, params: vec![], ty: p }, unsafe_: false }).unwrap();
-    let error = b.input.enter_module_view(0, "Module0000000000", &[], &[(0, q)]).unwrap_err().to_string();
+    let error = b.input.enter_module_view(0, "Module0000000000", &[], &[(0, q)], true, &[]).unwrap_err().to_string();
     assert_eq!(error, "masking partial axioms requires the earlier checks to be finished");
     b.input.rollback(checkpoint).unwrap();
 }
@@ -1175,7 +1288,7 @@ fn exact_key_after_prefix_relocated_copy_tracks_clashes_and_partial_masks() {
         // Importing only D (2) and masking D's partial `Box.val` as a partial axiom must succeed in both orders.
         let val_disp = input.env.name("Box.val");
         let cp = input.checkpoint().unwrap();
-        input.enter_module_view(4, "MaskD", &[2], &[(2, val_disp)]).unwrap();
+        input.enter_module_view(4, "MaskD", &[2], &[(2, val_disp)], true, &[]).unwrap();
         let visible = input.visible_constant(val_disp);
         assert!(matches!(input.env.get(visible).unwrap().kind, Kind::Axiom), "b_first={b_first}");
         input.rollback(cp).unwrap();
@@ -1380,7 +1493,7 @@ fn a_module_artifact_view_without_the_builtins_owner_resolves_none_of_its_spelli
     use crate::parse::artifact::{Import, Module, Provenance};
     const TOOLCHAIN: crate::parse::artifact::Digest = [17; 32];
     let mut input = Input::new(NonZeroUsize::MIN);
-    let prelude = Module { index: 1, name: "Prelude", toolchain: TOOLCHAIN, imports: &[], partial_axioms: &[] };
+    let prelude = Module { index: 1, name: "Prelude", toolchain: TOOLCHAIN, imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
     input.name_native_module(1, "Prelude").unwrap();
     let cp = input.begin_module_artifact(&prelude).unwrap();
     crate::parse::artifact::tests::declare_fragment(&mut input, crate::fixtures::text!("tests/reserved/prelude").as_bytes()).unwrap();
@@ -1395,7 +1508,7 @@ fn a_module_artifact_view_without_the_builtins_owner_resolves_none_of_its_spelli
     let mut enter = |input: &mut Input, index: u32, sees: bool, commit: bool| {
         let name = format!("Module{index}");
         input.name_native_module(index, &name).unwrap();
-        let module = Module { index, name: &name, toolchain: TOOLCHAIN, imports: if sees { &imports } else { &[] }, partial_axioms: &[] };
+        let module = Module { index, name: &name, toolchain: TOOLCHAIN, imports: if sees { &imports } else { &[] }, partial_axioms: &[], expose_all: true, expose_private_of: &[] };
         let cp = input.begin_module_artifact(&module).unwrap();
         cases.push((probe_context(input, &format!("probe{index}")), sees));
         if commit {
@@ -1426,7 +1539,7 @@ fn a_root_view_without_the_builtins_owner_resolves_none_of_its_spellings() {
         let nat = root.env.name_map()["Nat"];
         assert_eq!(root.context().get("Nat"), Some(nat));
         root.checkpoint().unwrap();
-        root.enter_root_view(10, "_leap_import_root_1", imports, &[]).unwrap();
+        root.enter_root_view(10, "_leap_import_root_1", imports, &[], true, &[]).unwrap();
         let context = probe_context(&mut root, "probe");
         check_builtin_nat_jobs(root, jobs, vec![(context, sees)], &owned);
     }
@@ -1564,4 +1677,597 @@ fn a_string_literal_in_the_block_declaring_list_is_refused() {
         }],
     })).and_then(|()| input.flush());
     assert_eq!(result.map_err(|e| e.to_string()), Err("missing literal support: String.ofList".into()));
+}
+
+/// Three-module bridge for imported non-exposed safe definitions (`register_unexposed_defs`):
+/// M0 defines `d0` and `d_fn` (registered unexposed); M1 (`expose_private_of: &[0]`) proves `h : Eq P d0 hp := rfl`;
+/// M2 (`expose_all: false, expose_private_of: &[]`) cannot unfold `d0` in declarations or direct queries,
+/// leaves `d_fn ((fun x => x) hp)` untouched in `whnf_under` (like an axiom), can still use `h`, and still observes
+/// the installed safe `Kind::Definition` via `get_decl`. After exiting M2, `d0` reduces to `hp` again.
+#[test]
+fn unexposed_def_three_module_bridge_and_direct_query_isolation() {
+    use crate::declaration::Safety;
+    use crate::env::Hints;
+    let mut b = base();
+    let prop = b.input.t.node(Node::Sort(0));
+    let one = b.input.t.succ(0);
+    let type0 = b.input.t.node(Node::Sort(one));
+    let b0 = b.input.t.node(Node::Bound(0));
+    let b1 = b.input.t.node(Node::Bound(1));
+
+    // Declare `A : Type`, `a : A`, and `MyEq : (α : Type) → α → α → Prop` (Type 0, avoiding Prop proof irrelevance).
+    let a_ty_n = b.input.env.name("TyA");
+    let a_val_n = b.input.env.name("valA");
+    b.input.declare(Declaration::Axiom {
+        signature: Signature { name: a_ty_n, params: vec![], ty: type0 },
+        unsafe_: false,
+    }).unwrap();
+    let a_ty = b.input.t.constant(a_ty_n, &[]);
+    b.input.declare(Declaration::Axiom {
+        signature: Signature { name: a_val_n, params: vec![], ty: a_ty },
+        unsafe_: false,
+    }).unwrap();
+    let a_val = b.input.t.constant(a_val_n, &[]);
+
+    let eq_n = b.input.env.name("MyEq");
+    let refl_n = b.input.env.name("MyEq.refl");
+    let eq_c = b.input.t.constant(eq_n, &[]);
+    let eq_ty = {
+        let t1 = b.input.t.node(Node::Pi(b1, prop));
+        let t2 = b.input.t.node(Node::Pi(b0, t1));
+        b.input.t.node(Node::Pi(type0, t2))
+    };
+    let refl_ty = {
+        let app1 = b.input.t.app(eq_c, b1);
+        let app2 = b.input.t.app(app1, b0);
+        let app3 = b.input.t.app(app2, b0);
+        let t1 = b.input.t.node(Node::Pi(b0, app3));
+        b.input.t.node(Node::Pi(type0, t1))
+    };
+    b.input.declare(Declaration::Inductive(InductiveBlock {
+        params: 2,
+        types: vec![Inductive {
+            signature: Signature { name: eq_n, params: vec![], ty: eq_ty },
+            indices: 1,
+            constructors: vec![Constructor {
+                signature: Signature { name: refl_n, params: vec![], ty: refl_ty },
+                fields: 0,
+                unsafe_: false,
+            }],
+            unsafe_: false,
+        }],
+    })).unwrap();
+    b.input.flush().unwrap();
+
+    // Module 0: declares safe total definitions `d0 : TyA := valA` and `d_fn : TyA → TyA := fun x => x`, registered unexposed.
+    let cp0 = b.input.checkpoint().unwrap();
+    b.input.enter_module_view(0, "M0", &[], &[], false, &[]).unwrap();
+    let d0_n = b.input.env.name("d0");
+    let d_fn_n = b.input.env.name("d_fn");
+    let a_to_a = b.input.t.node(Node::Pi(a_ty, a_ty));
+    let id_a = b.input.t.node(Node::Lam(a_ty, b0));
+    b.input.declare(Declaration::Definition {
+        signature: Signature { name: d0_n, params: vec![], ty: a_ty },
+        value: a_val,
+        hints: Hints::Regular(1),
+        safety: Safety::Safe,
+    }).unwrap();
+    b.input.declare(Declaration::Definition {
+        signature: Signature { name: d_fn_n, params: vec![], ty: a_to_a },
+        value: id_a,
+        hints: Hints::Regular(1),
+        safety: Safety::Safe,
+    }).unwrap();
+    b.input.flush().unwrap();
+    b.input.commit_checkpoint(&cp0).unwrap();
+    b.input.register_unexposed_defs(0, &[d0_n, d_fn_n]).unwrap();
+
+    let d0_e = b.input.t.constant(d0_n, &[]);
+    let d_fn_e = b.input.t.constant(d_fn_n, &[]);
+    let refl_c = b.input.t.constant(refl_n, &[]);
+    let eq_d0_a = b.input.t.apps(eq_c, &[a_ty, d0_e, a_val]);
+    let refl_a = b.input.t.apps(refl_c, &[a_ty, a_val]);
+
+    // Module 1 (`import all M0`): `expose_private_of: &[0]` can unfold `d0` to prove `h : MyEq TyA d0 valA := rfl`.
+    let cp1 = b.input.checkpoint().unwrap();
+    b.input.enter_module_view(1, "M1", &[0], &[], false, &[0]).unwrap();
+    let h_n = b.input.env.name("h");
+    b.input.declare(Declaration::Theorem {
+        signature: Signature { name: h_n, params: vec![], ty: eq_d0_a },
+        value: refl_a,
+    }).unwrap();
+    b.input.commit_checkpoint(&cp1).unwrap();
+    let h_e = b.input.t.constant(h_n, &[]);
+
+    // Module 2 (ordinary `module` import of M0 & M1): `d0` and `d_fn` are hidden!
+    let cp2 = b.input.checkpoint().unwrap();
+    b.input.enter_module_view(2, "M2", &[0, 1], &[], false, &[]).unwrap();
+
+    // 1. Installed-row inspection (`get_decl`) still sees `Kind::Definition`.
+    assert!(matches!(b.input.get_decl(d0_n).unwrap().kind, Kind::Definition { .. }));
+
+    // 2. Direct queries respect the mask (`Context::live_with_opaque`).
+    assert!(!b.input.is_def_eq_under(vec![], d0_e, a_val, 0).unwrap());
+    assert_eq!(b.input.whnf_under(vec![], d0_e, 0).unwrap(), d0_e);
+
+    // 3. Masked ordinary def applied to a beta redex stays untouched in `whnf_under` (matching axiom behavior).
+    let beta_redex = b.input.t.app(id_a, a_val);
+    let masked_app = b.input.t.app(d_fn_e, beta_redex);
+    assert_eq!(b.input.whnf_under(vec![], masked_app, 0).unwrap(), masked_app);
+
+    // 4. Proving `MyEq TyA d0 valA` by `rfl` fails inside M2.
+    let bad_cp = b.input.checkpoint().unwrap();
+    let bad_n = b.input.env.name("bad_rfl");
+    b.input.declare(Declaration::Theorem {
+        signature: Signature { name: bad_n, params: vec![], ty: eq_d0_a },
+        value: refl_a,
+    }).unwrap();
+    assert!(b.input.flush().is_err());
+    b.input.rollback(bad_cp).unwrap();
+
+    // 5. Using `h` from M1 succeeds inside M2.
+    let ok_n = b.input.env.name("use_h");
+    b.input.declare(Declaration::Theorem {
+        signature: Signature { name: ok_n, params: vec![], ty: eq_d0_a },
+        value: h_e,
+    }).unwrap();
+    b.input.commit_checkpoint(&cp2).unwrap();
+
+    // 6. Outside M2 (no mask active), `d0` reduces to `valA` again and caches from M2 do not leak.
+    assert!(b.input.is_def_eq_under(vec![], d0_e, a_val, 0).unwrap());
+    assert_eq!(b.input.whnf_under(vec![], d0_e, 0).unwrap(), a_val);
+}
+
+/// Validation, rollback, queued-job refusal, and subsumption for unexposed safe definitions.
+#[test]
+fn unexposed_def_validation_rollback_and_subsumption() {
+    use crate::declaration::Safety;
+    use crate::env::Hints;
+    let mut b = base();
+    let p = b.p;
+    let hp = b.hp;
+
+    // Module 0 declares safe propositional def `sdef : P := hp` and axiom `sax : P`.
+    let cp0 = b.input.checkpoint().unwrap();
+    b.input.enter_module_view(0, "M0", &[], &[], false, &[]).unwrap();
+    let sdef_n = b.input.env.name("sdef");
+    let sax_n = b.input.env.name("sax");
+    b.input.declare(Declaration::Definition {
+        signature: Signature { name: sdef_n, params: vec![], ty: p },
+        value: hp,
+        hints: Hints::Regular(1),
+        safety: Safety::Safe,
+    }).unwrap();
+    b.input.declare(Declaration::Axiom {
+        signature: Signature { name: sax_n, params: vec![], ty: p },
+        unsafe_: false,
+    }).unwrap();
+    b.input.flush().unwrap();
+    // Calling register_unexposed_defs while a module view is active is refused.
+    assert!(b.input.register_unexposed_defs(0, &[sdef_n]).is_err());
+    b.input.commit_checkpoint(&cp0).unwrap();
+
+    // Validation rejects unknown module and non-definition (axiom).
+    assert!(b.input.register_unexposed_defs(99, &[sdef_n]).is_err());
+    assert!(b.input.register_unexposed_defs(0, &[sax_n]).is_err());
+
+    // Reject the whole batch, including a valid first name.
+    assert!(b.input.register_unexposed_defs(0, &[sdef_n, sax_n]).is_err());
+    assert!(b.input.register_unexposed_defs(0, &[sdef_n, sdef_n]).is_err());
+
+    // A nested commit retains the parent's rollback information. Only the outermost commit retires it.
+    let outer = b.input.checkpoint().unwrap();
+    let inner = b.input.checkpoint().unwrap();
+    b.input.register_unexposed_defs(0, &[sdef_n]).unwrap();
+    b.input.commit_checkpoint(&inner).unwrap();
+    assert!(b.input.register_unexposed_defs(0, &[sdef_n]).is_err());
+    b.input.rollback(outer).unwrap();
+    let committed = b.input.checkpoint().unwrap();
+    b.input.register_unexposed_defs(0, &[sdef_n]).unwrap();
+    b.input.commit_checkpoint(&committed).unwrap();
+    assert!(b.input.views.unexposed_undo.is_empty());
+
+    assert!(b.input.register_unexposed_defs(0, &[sdef_n]).is_err());
+
+    // Queued job blocks entering a masked view with the specific error message.
+    let cp_q = b.input.checkpoint().unwrap();
+    let q_n = b.input.env.name("queued_unexp");
+    b.input.declare(Declaration::Axiom { signature: Signature { name: q_n, params: vec![], ty: p }, unsafe_: false }).unwrap();
+    let err = b.input.enter_module_view(1, "M1", &[0], &[], false, &[]).unwrap_err().to_string();
+    assert_eq!(err, "masking unexposed definitions requires the earlier checks to be finished");
+    b.input.rollback(cp_q).unwrap();
+
+    // Each failed selection must undo M1's registration before another attempt in the same checkpoint.
+    let cp1 = b.input.checkpoint().unwrap();
+    for (imports, all, exposed, expected) in [
+        (&[0][..], false, &[77][..], "unknown expose_private_of module"),
+        (&[], false, &[0], "expose_private_of module is outside the module's imports"),
+        (&[0], false, &[1], "expose_private_of module is outside the module's imports"),
+        (&[0], false, &[0, 0], "duplicate expose_private_of module"),
+        (&[0], true, &[0], "expose_private_of must be empty when expose_all is set"),
+    ] {
+        let err = b.input.enter_module_view(1, "M1", imports, &[], all, exposed).unwrap_err();
+        assert_eq!(err.to_string(), expected);
+        assert!(b.input.views.current.is_none());
+        assert!(b.input.views.current_opaque.is_none());
+    }
+
+    // Disjoint Module 1 declares safe propositional axiom `sdef : P` (same display name -> copy).
+    b.input.enter_module_view(1, "M1", &[], &[], false, &[]).unwrap();
+    let sdef_copy = b.input.declaration_name(sdef_n);
+    assert_ne!(sdef_copy, sdef_n);
+    b.input.declare(Declaration::Axiom {
+        signature: Signature { name: sdef_copy, params: vec![], ty: p },
+        unsafe_: false,
+    }).unwrap();
+    b.input.commit_checkpoint(&cp1).unwrap();
+
+    // Module 2 imports both M0 (masked safe def `sdef : P`) and M1 (safe axiom `sdef : P`):
+    // `subsumes` treats the masked safe def as a safe axiom, so the diamond import succeeds!
+    let cp2 = b.input.checkpoint().unwrap();
+    b.input.enter_module_view(2, "M2", &[0, 1], &[], false, &[]).unwrap();
+    // Redeclaring the masked definition in M2 fails with AlreadyDeclared.
+    let dup = b.input.declare(Declaration::Definition {
+        signature: Signature { name: sdef_n, params: vec![], ty: p },
+        value: hp,
+        hints: Hints::Regular(1),
+        safety: Safety::Safe,
+    });
+    assert!(dup.is_err());
+    b.input.rollback(cp2).unwrap();
+}
+
+/// Native arithmetic verification (`native::verify`) strips only `opaque` via `Context::without_opaque`
+/// (preserving captured spellings/`Known`), so a masked `Nat.add` still computes closed numerals natively
+/// on both cold masked and warm masked/unmasked orders, while blocking open delta unfolding.
+#[test]
+fn masked_native_op_verifies_cold_and_warm_in_non_live_context() {
+    for cold_masked_first in [true, false] {
+        let mut input = Input::new(NonZeroUsize::MIN);
+        input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
+        let nat_n = input.env.name_map()["Nat"];
+        let add_n = input.env.name_map()["Nat.add"];
+        // Declare a local `TestEq : (α : Type) → α → α → Prop` so the test does not depend on `Eq` being in `nat-init`.
+        let prop = input.t.node(Node::Sort(0));
+        let one_u = input.t.succ(0);
+        let type0 = input.t.node(Node::Sort(one_u));
+        let b0 = input.t.node(Node::Bound(0));
+        let b1 = input.t.node(Node::Bound(1));
+        let eq_n = input.env.name("TestEq");
+        let refl_n = input.env.name("TestEq.refl");
+        let eq_const = input.t.constant(eq_n, &[]);
+        let eq_ty = {
+            let t1 = input.t.node(Node::Pi(b1, prop));
+            let t2 = input.t.node(Node::Pi(b0, t1));
+            input.t.node(Node::Pi(type0, t2))
+        };
+        let refl_ty = {
+            let a1 = input.t.app(eq_const, b1);
+            let a2 = input.t.app(a1, b0);
+            let a3 = input.t.app(a2, b0);
+            let t1 = input.t.node(Node::Pi(b0, a3));
+            input.t.node(Node::Pi(type0, t1))
+        };
+        input.declare(Declaration::Inductive(InductiveBlock {
+            params: 2,
+            types: vec![Inductive {
+                signature: Signature { name: eq_n, params: vec![], ty: eq_ty },
+                indices: 1,
+                constructors: vec![Constructor {
+                    signature: Signature { name: refl_n, params: vec![], ty: refl_ty },
+                    fields: 0,
+                    unsafe_: false,
+                }],
+                unsafe_: false,
+            }],
+        })).unwrap();
+        input.flush().unwrap();
+        input.base_modules(&[("NatBase".into(), vec![])]).unwrap();
+        input.base_owner(add_n, 0).unwrap();
+        input.register_unexposed_defs(0, &[add_n]).unwrap();
+
+        let nat_e = input.t.constant(nat_n, &[]);
+        let add_e = input.t.constant(add_n, &[]);
+        let zero_e = input.t.node(Node::Nat(Arc::new(0u32.into())));
+        let two_e = input.t.node(Node::Nat(Arc::new(2u32.into())));
+        let three_e = input.t.node(Node::Nat(Arc::new(3u32.into())));
+        let five_e = input.t.node(Node::Nat(Arc::new(5u32.into())));
+        let sum23_e = {
+            let a = input.t.app(add_e, two_e);
+            input.t.app(a, three_e)
+        };
+        let refl_const = input.t.constant(refl_n, &[]);
+        let eq_23_5 = {
+            let e1 = input.t.app(eq_const, nat_e);
+            let e2 = input.t.app(e1, sum23_e);
+            input.t.app(e2, five_e)
+        };
+        let refl_5 = {
+            let r1 = input.t.app(refl_const, nat_e);
+            input.t.app(r1, five_e)
+        };
+        // Open delta unfolding: `∀ x : Nat, TestEq Nat (Nat.add x 0) x` requires unfolding `Nat.add`.
+        let sum_x_0 = {
+            let a = input.t.app(add_e, b0);
+            input.t.app(a, zero_e)
+        };
+        let open_ty = {
+            let e1 = input.t.app(eq_const, nat_e);
+            let e2 = input.t.app(e1, sum_x_0);
+            let e3 = input.t.app(e2, b0);
+            input.t.node(Node::Pi(nat_e, e3))
+        };
+        let open_val = {
+            let r1 = input.t.app(refl_const, nat_e);
+            let r2 = input.t.app(r1, b0);
+            input.t.node(Node::Lam(nat_e, r2))
+        };
+
+        let stages = if cold_masked_first {
+            [(1u32, "Masked", false), (2u32, "Exposed", true)]
+        } else {
+            [(1u32, "Exposed", true), (2u32, "Masked", false)]
+        };
+        for (idx, name, expose_all) in stages {
+            let cp = input.checkpoint().unwrap();
+            input.enter_module_view(idx, name, &[0], &[], expose_all, &[]).unwrap();
+            // Closed native arithmetic ALWAYS succeeds (both masked and exposed).
+            let closed_n = input.env.name(&format!("closed_{name}"));
+            input.declare(Declaration::Theorem {
+                signature: Signature { name: closed_n, params: vec![], ty: eq_23_5 },
+                value: refl_5,
+            }).unwrap();
+            input.flush().unwrap();
+
+            // Open delta unfolding of `Nat.add x 0 = x` succeeds when exposed and FAILS when masked!
+            let cp_open = input.checkpoint().unwrap();
+            let open_n = input.env.name(&format!("open_{name}"));
+            input.declare(Declaration::Theorem {
+                signature: Signature { name: open_n, params: vec![], ty: open_ty },
+                value: open_val,
+            }).unwrap();
+            let res = input.flush();
+            if expose_all {
+                res.unwrap();
+                input.commit_checkpoint(&cp_open).unwrap();
+            } else {
+                assert!(res.is_err(), "open delta unfolding of masked Nat.add must fail");
+                input.rollback(cp_open).unwrap();
+            }
+            input.commit_checkpoint(&cp).unwrap();
+        }
+    }
+}
+
+/// Lean's `subsumesInfo` compares the safety bits of exported axiom forms, including
+/// those from unsafe definitions. An `import all` sees the original definition.
+#[test]
+fn unexposed_unsafe_definition_keeps_axiom_safety() {
+    use crate::declaration::Safety;
+    use crate::env::Hints;
+    for unsafe_ in [false, true] {
+        let mut b = base();
+        let cp = b.input.checkpoint().unwrap();
+        b.input.enter_module_view(0, "Def", &[], &[], false, &[]).unwrap();
+        let n = b.input.env.name("proof");
+        b.input.declare(Declaration::Definition {
+            signature: Signature { name: n, params: vec![], ty: b.p },
+            value: b.hp,
+            hints: Hints::Regular(1),
+            safety: Safety::Unsafe,
+        }).unwrap();
+        b.input.flush().unwrap();
+        b.input.commit_checkpoint(&cp).unwrap();
+        b.input.register_unexposed_defs(0, &[n]).unwrap();
+
+        let cp = b.input.checkpoint().unwrap();
+        b.input.enter_module_view(1, "Ax", &[], &[], false, &[]).unwrap();
+        let copy = b.input.declaration_name(n);
+        b.input.declare(Declaration::Axiom {
+            signature: Signature { name: copy, params: vec![], ty: b.p },
+            unsafe_,
+        }).unwrap();
+        b.input.commit_checkpoint(&cp).unwrap();
+
+        for (private, accepted) in [(&[][..], unsafe_), (&[0][..], false)] {
+            let cp = b.input.checkpoint().unwrap();
+            let imported = b.input.enter_module_view(2, "Root", &[0, 1], &[], false, private);
+            assert_eq!(imported.is_ok(), accepted, "unsafe={unsafe_}, private={private:?}");
+            b.input.rollback(cp).unwrap();
+        }
+    }
+}
+
+#[test]
+fn theorem_pair_walk_preserves_exact_payloads_and_rejects_cycles() {
+    // Exercise the comparator directly on shared and malformed graphs. These rows
+    // are never used by a checker or committed as a module.
+    let mut b = base();
+    let (a, c) = two_simp_lemmas(&mut b);
+    let input = &mut b.input;
+    let left = input.env.get(a).unwrap().clone();
+    let right = input.env.get(c).unwrap().clone();
+    let compare = |input: &mut Input, x, y| {
+        input.env.replace_view_declaration(Arc::new(Decl { ty: x, ..left.clone() }));
+        input.env.replace_view_declaration(Arc::new(Decl { ty: y, ..right.clone() }));
+        let mut pairs = TheoremPairs::default();
+        let same = pairs.matches(&input.views, &input.env, &input.t, a, c);
+        (same, pairs.expressions.len())
+    };
+    let mut x = input.t.node(Node::Bound(0));
+    let mut y = input.t.node(Node::Bound(1));
+    assert!(!compare(input, x, y).0);
+    x = input.t.constant(a, &[]);
+    y = input.t.constant(c, &[]);
+    assert!(!compare(input, x, y).0);
+    let one = input.t.succ(0);
+    for mut args in [vec![0], vec![0; 8]] {
+        let x = input.t.constant(a, &args);
+        *args.last_mut().unwrap() = one;
+        let y = input.t.constant(a, &args);
+        assert!(!compare(input, x, y).0);
+    }
+    // Two disjoint copies of a shared tree would require 2^80 leaf visits
+    // without memoization. Revisiting a finished sibling is allowed.
+    x = input.t.import_node_with_hints(Node::Sort(0), false);
+    y = input.t.import_node_with_hints(Node::Sort(0), false);
+    assert_ne!(x, y);
+    for _ in 0..80 {
+        x = input.t.import_node_with_hints(Node::App(x, x), false);
+        y = input.t.import_node_with_hints(Node::App(y, y), false);
+    }
+    assert_eq!(compare(input, x, y), (true, 81));
+    let x = input.t.node(Node::Proj(a, 0, b.p));
+    let y = input.t.node(Node::Proj(c, 0, b.p));
+    assert!(!compare(input, x, y).0);
+    let y = input.t.node(Node::Proj(a, 1, b.p));
+    assert!(!compare(input, x, y).0);
+    let param = input.env.name("u");
+    input.env.replace_view_declaration(Arc::new(Decl { params: vec![param], ty: b.p, ..right }));
+    input.env.replace_view_declaration(Arc::new(left));
+    assert!(!TheoremPairs::default().matches(&input.views, &input.env, &input.t, a, c));
+}
+
+#[test]
+fn helper_eligibility_requires_safe_nonpartial_theorems_with_matching_parameters() {
+    let mut b = base();
+    let (a, c) = two_simp_lemmas(&mut b);
+    let input = &mut b.input;
+    let u = input.env.name("u");
+    let v = input.env.name("v");
+    let left = Decl { params: vec![u, v], ..input.env.get(a).unwrap().clone() };
+    let right = Decl { params: vec![u, v], ty: b.p, ..input.env.get(c).unwrap().clone() };
+    input.env.replace_view_declaration(Arc::new(left));
+    for row in [
+        Decl { identity: None, ..right.clone() },
+        Decl { unsafe_: true, ..right.clone() },
+        Decl { partial: true, ..right.clone() },
+        Decl { params: vec![v, u], ..right.clone() },
+        Decl { kind: Kind::Axiom, ..right.clone() },
+        Decl { ty: b.q, ..right.clone() },
+    ] {
+        input.env.replace_view_declaration(Arc::new(row));
+        assert!(!TheoremPairs::default().matches(&input.views, &input.env, &input.t, a, c));
+    }
+    input.env.replace_view_declaration(Arc::new(right));
+    assert!(TheoremPairs::default().matches(&input.views, &input.env, &input.t, a, c));
+}
+
+#[test]
+fn matching_helper_references_require_every_universe_argument() {
+    for width in [1, 8] {
+        for differ in [false, true] {
+            let mut b = base();
+            let (d, f) = predicate(&mut b);
+            let helper = b.input.env.name("helper");
+            let claim = b.input.env.name("T");
+            let params: Vec<_> = (0..width).map(|i| b.input.env.name(&format!("u{i}"))).collect();
+            for owner in [0, 1] {
+                module(&mut b.input, owner, &[], |input| {
+                    let name = input.declaration_name(helper);
+                    input.declare(Declaration::Theorem {
+                        signature: Signature { name, params: params.clone(), ty: b.p },
+                        value: b.hp,
+                    })?;
+                    input.flush()?;
+                    let mut levels = vec![0; width];
+                    if differ && owner == 1 {
+                        levels[width - 1] = input.t.succ(0);
+                    }
+                    let h = input.t.constant(name, &levels);
+                    let ty = input.t.app(d, h);
+                    let value = input.t.app(f, h);
+                    let name = input.declaration_name(claim);
+                    theorem(input, name, ty, value)
+                }).unwrap();
+            }
+            let entry = module(&mut b.input, 2, &[0, 1], |_| Ok(()));
+            if differ {
+                let err = entry.unwrap_err();
+                assert!(err.to_string().contains("environment already contains 'T'"), "{err}");
+            } else {
+                entry.unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn registration_owner_spelling_and_mapped_rows() {
+    use crate::declaration::Safety;
+    use crate::env::Hints;
+    for mapped in [false, true] {
+        let Base { mut input, p, hp, .. } = base();
+        let nat = input.str_name(0, "Nat");
+        let add = input.str_name(nat, "add");
+        let sub = input.str_name(nat, "sub");
+        let one = input.str_name(0, "Nat.add");
+        let numeral = input.num_name(nat, 17u32.into());
+        let letters = input.str_name(nat, "17");
+        assert_ne!(add, one);
+        assert_eq!(input.name_text(one), "«Nat.add»");
+        let a = input.str_name(0, "«a");
+        let first = input.str_name(a, "b»");
+        let second = input.str_name(0, "«a».«b»");
+        assert_ne!(first, second);
+        assert_eq!(input.name_text(first), input.name_text(second));
+        assert_ne!(numeral, letters);
+        let mut copy = 0;
+        for owner in [0, 1] {
+            module(&mut input, owner, &[], |input| {
+                let name = input.declaration_name(add);
+                if owner == 1 { copy = name; }
+                for n in if owner == 1 { vec![name] } else { vec![name, sub, one, numeral, letters, first, second] } {
+                    input.declare(Declaration::Definition {
+                        signature: Signature { name: n, params: vec![], ty: p },
+                        value: hp, hints: Hints::Regular(1),
+                        safety: if n == sub { Safety::Unsafe } else { Safety::Safe },
+                    })?;
+                }
+                input.flush()
+            }).unwrap();
+        }
+        assert_ne!(copy, add);
+        if mapped {
+            input.env = crate::snapshot::mapped_env(&input);
+        }
+        assert_eq!(input.str_name(0, "Nat.add"), one);
+        assert_eq!(input.str_name(nat, "add"), add);
+        assert_eq!(input.num_name(nat, 17u32.into()), numeral);
+        assert_eq!(input.str_name(nat, "17"), letters);
+        assert_eq!(input.str_name(a, "b»"), first);
+        assert_eq!(input.str_name(0, "«a».«b»"), second);
+        let missing = input.str_name(nat, "absent");
+        assert_eq!(input.str_name(nat, "absent"), missing);
+        let cp = input.checkpoint().unwrap();
+        for (owner, batch, err) in [
+            (0, vec![one, missing], "unexposed definition has no installed declaration"),
+            (1, vec![add, sub], "unexposed definition has no installed declaration"),
+            (1, vec![add, add], "duplicate unexposed definition"),
+        ] {
+            assert_eq!(input.register_unexposed_defs(owner, &batch).unwrap_err().to_string(), err);
+            assert!(input.views.unexposed_native.is_empty());
+            assert!(input.views.unexposed_undo.is_empty());
+        }
+        input.register_unexposed_defs(1, &[add]).unwrap();
+        assert_eq!(input.views.unexposed_owner[copy as usize], 2);
+        assert!(input.views.unexposed_native.is_empty());
+        input.register_unexposed_defs(0, &[add, sub, one, numeral, letters, first, second]).unwrap();
+        assert_eq!(input.views.unexposed_native, [add]);
+        assert_eq!(input.views.unexposed_undo, [copy, add, sub, one, numeral, letters, first, second]);
+        assert!(input.register_unexposed_defs(0, &[one]).is_err());
+        input.rollback(cp).unwrap();
+        assert!(input.views.unexposed_native.is_empty());
+        assert!(input.views.unexposed_undo.is_empty());
+        let mut override_decl = (**input.env.decls().get(&sub).unwrap()).clone();
+        override_decl.partial = true;
+        input.env.decls_mut().insert(sub, Arc::new(override_decl));
+        assert_eq!(input.register_unexposed_defs(0, &[sub]).unwrap_err().to_string(),
+                   "unexposed definition must name a non-partial definition");
+        input.env.decls_mut().remove(&one);
+        assert_eq!(input.register_unexposed_defs(0, &[one]).unwrap_err().to_string(),
+                   "unexposed definition has no installed declaration");
+        input.register_unexposed_defs(0, &[add]).unwrap();
+        assert_eq!(input.views.unexposed_native, [add]);
+    }
 }

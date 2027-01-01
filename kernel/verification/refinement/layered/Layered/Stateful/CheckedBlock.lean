@@ -376,8 +376,7 @@ theorem add_typed_lowering_runP {s s' : parse.Input} {k : Model.K} {g : RepGhost
   have namesBound : ∀ p ∈ (alloc.vec.Vec.deref header.ps).val, p.val < arenaLen s.env.names := by
     intro p hp
     rw [psEq, vec_deref_val] at hp
-    obtain ⟨_, cell⟩ := hparams p hp
-    exact hin.store.keys.tables.1.some_lt cell
+    exact hparams p hp
   obtain ⟨hin₁, grow, packed, physStep⟩ := BlockInputNeutral.param_levels hin namesBound levelsRun
   rw [← shape] at hin₁ grow packed physStep
   rcases finish with ⟨err, -, rfl, hs⟩ | ⟨ctors, q₁, orderRun, used, legal₁, check⟩
@@ -397,16 +396,13 @@ theorem add_typed_lowering_runP {s s' : parse.Input} {k : Model.K} {g : RepGhost
 arenas, named as the signature, with distinct parameters and no identity. -/
 private theorem lowered_axiom_bounds {s : parse.Input}
     {raw : declaration.Signature} {u : Bool} {d : env.Decl}
-    (keys : NameKeysOK s.env) (terms : TermsPhysOK s.t)
+    (_keys : NameKeysOK s.env) (_terms : TermsPhysOK s.t)
     (call : declaration.Signature.into_decl raw s .Axiom u false = .ok (.Ok d)) :
     DeclHandlesIn s.t d ∧ DeclNamesIn (arenaLen s.env.names) d ∧ d.name = raw.name ∧
       d.params.val.Nodup ∧ d.identity = none := by
-  obtain ⟨same, _, _, kind, _, _, hname, hparams, nodup, hty⟩ := into_decl_ok call
+  obtain ⟨same, _, _, kind, _, _, nameBound, paramsBound, nodup, hty⟩ := into_decl_ok call
   have identity := (signature_into_decl_ok call).2.2.2.2.2.2.1
-  have nameBound := let ⟨_, cell⟩ := hname; keys.tables.1.some_lt cell
-  have paramsBound : ∀ p ∈ d.params.val, p.val < arenaLen s.env.names := fun p hp =>
-    let ⟨_, cell⟩ := hparams p hp; keys.tables.1.some_lt cell
-  have typeBound := let ⟨_, cell⟩ := hty; terms.store.terms.store.packed.some_lt cell
+  have typeBound := hty
   refine ⟨⟨typeBound, ?_⟩, ⟨nameBound, paramsBound, ?_⟩, same, nodup, identity⟩ <;> rw [kind] <;> trivial
 
 /-- The lowered records and the header are well formed at the input with the header's levels. -/
@@ -1083,10 +1079,7 @@ private theorem nestedWF_grow_bounds {a b : parse.Input} {nst : inductive.Nested
 private theorem reset_keeping_verdicts_universes {st st' : nbe.Store}
     (h : nbe.Store.reset_keeping_verdicts st = .ok st') :
     ArenaWF st'.u.levels ∧ Layered.Nbe.LevelMapFlatOK st'.u := by
-  unfold nbe.Store.reset_keeping_verdicts at h
-  obtain ⟨_, _, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-  obtain ⟨fresh, hfresh, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-  cases Result.ok_injective h
+  obtain ⟨fresh, hfresh, rfl⟩ := (Layered.Check.reset_keeping_verdicts_spec h).1
   have hu0 := Layered.Stateful.EvalPollSim.store_default_universes hfresh
   exact ⟨(Layered.Nbe.Physical.universes_default_spec hu0).1.mem, Layered.Nbe.universes_default_uFlat hu0⟩
 

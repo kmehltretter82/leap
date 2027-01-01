@@ -41,6 +41,14 @@ pub enum SimpArgResult {
     None,
 }
 
+/// Ordered simproc-table operation emitted by `elabSimpArgs` (`Elab/Tactic/Simp.lean:444–471`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SimprocArg {
+    Add { name: Name, post: bool },
+    Erase(Name),
+    Ext(Name),
+}
+
 /// Lean's `MkSimpContextResult`: the call's context and its arguments with what each gives.
 pub struct MkSimpContextResult {
     pub ctx: SimpCtx,
@@ -58,10 +66,10 @@ enum ResolveSimpId {
 impl<C: Core> Elab<C> {
     /// Lean's `elabSimpArgs`: the arguments `items` (`simpStar`, `simpErase`, `simpLemma` syntax) elaborated in
     /// order, a `*` enabling the erasure of hypotheses after it (`eraseLocal` from the start), then applied to `ctx`;
-    /// unless `ignore_star`, a `*` adds the propositional hypotheses not erased (`applyStarArg`). The Lean simp and
-    /// simproc sets the arguments name are pushed on `lean_sets`, their simprocs on `lean_listed`.
+    /// unless `ignore_star`, a `*` adds the propositional hypotheses not erased (`applyStarArg`). The ordered simproc
+    /// additions, erasures, and extension pushes are recorded in `simproc_args`.
     pub(crate) fn elab_simp_args(&mut self, ctx: &mut SimpCtx, items: &[Syntax], erase_local: bool, kind: SimpKind, ignore_star: bool,
-        lean_sets: &mut Vec<Name>, lean_listed: &mut Vec<(Name, bool)>) -> R<Vec<(Syntax, SimpArgResult)>> {
+        simproc_args: &mut Vec<SimprocArg>) -> R<Vec<(Syntax, SimpArgResult)>> {
         // `toZetaDeltaSet`: without `zetaDelta`, the let-variables given as plain arguments, which the arguments'
         // theorems are indexed through (`withTrackingZetaDeltaSet`).
         if !ctx.cfg.zeta_delta {
@@ -87,7 +95,7 @@ impl<C: Core> Elab<C> {
             let delta = self.m.enter_zeta_delta(on, ctx.index_zeta_set.clone());
             Some((tracking, delta))
         };
-        let result = self.elab_simp_args_core(ctx, items, erase_local, kind, ignore_star, lean_sets, lean_listed);
+        let result = self.elab_simp_args_core(ctx, items, erase_local, kind, ignore_star, simproc_args);
         if let Some((tracking, delta)) = zeta {
             self.m.exit_zeta_delta(delta);
             self.m.exit_zeta_tracking(tracking);
@@ -96,7 +104,7 @@ impl<C: Core> Elab<C> {
     }
 
     fn elab_simp_args_core(&mut self, ctx: &mut SimpCtx, items: &[Syntax], erase_local: bool, kind: SimpKind, ignore_star: bool,
-        lean_sets: &mut Vec<Name>, lean_listed: &mut Vec<(Name, bool)>) -> R<Vec<(Syntax, SimpArgResult)>> {
+        simproc_args: &mut Vec<SimprocArg>) -> R<Vec<(Syntax, SimpArgResult)>> {
         let mut star = false;
         let mut args = Vec::with_capacity(items.len());
         for it in items {
@@ -139,7 +147,7 @@ impl<C: Core> Elab<C> {
                     ctx.erased_simprocs.remove(&name);
                     ctx.listed_simprocs.insert(name);
                     ctx.native_phases.insert((name, post));
-                    lean_listed.push((name, post));
+                    simproc_args.push(SimprocArg::Add { name, post });
                 }
                 SimpArgResult::Erase(o) => {
                     // A hypothesis is erased without a check (its theorem is added later, by `*`), and so is
@@ -152,13 +160,14 @@ impl<C: Core> Elab<C> {
                 }
                 &SimpArgResult::EraseSimproc(n) => {
                     ctx.erased_simprocs.insert(n);
+                    simproc_args.push(SimprocArg::Erase(n));
                 }
                 &SimpArgResult::Ext(n) => {
                     if self.m.simp_set(n).is_some() {
                         ctx.sets.push(n);
                         self.add_set_state(ctx, n);
                     }
-                    lean_sets.push(n);
+                    simproc_args.push(SimprocArg::Ext(n));
                 }
                 SimpArgResult::Star | SimpArgResult::None => {}
             }
@@ -232,7 +241,9 @@ impl<C: Core> Elab<C> {
 
     /// The identifier of a term argument's origin (`mkFreshId`).
     fn simp_arg_id(&mut self) -> Name {
-        self.macro_scoped("_simp_arg")
+        let base = self.m.n("_simp_arg");
+        self.simp_arg_ids += 1;
+        self.m.st().names.num(base, self.simp_arg_ids)
     }
 
     /// Lean's `resolveSimpIdTheorem?`: an identifier as a local or constant, a simproc, a builtin simproc or a simp
@@ -459,20 +470,22 @@ impl<C: Core> Elab<C> {
         match e {
             SimpEntry::Thm(thm) => {
                 self.note_added_origin(ctx, &thm.origin);
-                // Lean's `DiscrTree.insertVal` with `BEq SimpTheorem` (`e₁.proof == e₂.proof`, issue #2155):
-                // if this leaf already holds a theorem with the same proof, replace it in place rather than
-                // keeping a duplicate entry with a stale origin (e.g. `simp_all [h]` where `[h]` adds `.stx`
-                // and `SimpAll.initEntries` then replaces it with `.fvar h`).
-                let scope_start = ctx.local_scope_start;
-                if let Some(slot) = ctx.local[scope_start..].iter_mut().find(|prev| {
-                    prev.post == thm.post
-                        && self.local_proof_eq(prev.proof, thm.proof)
-                        && prev.keys == thm.keys
-                }) {
-                    *slot = thm;
+                // Lean's `DiscrTree.insertVal` replaces the first equal proof in this leaf, preserving order.
+                // A contextual scope appends its own entries so that popping it restores the outer origins.
+                let trie = if thm.post { &mut ctx.local_post } else { &mut ctx.local_pre };
+                let slot = trie.edit_leaf(&thm.keys, |leaf| {
+                    for &index in leaf.iter() {
+                        let i = index as usize;
+                        if i >= ctx.local_scope_start && self.local_proof_eq(ctx.local[i].proof, thm.proof) {
+                            return Some(i);
+                        }
+                    }
+                    leaf.push(ctx.local.len() as u32);
+                    None
+                });
+                if let Some(i) = slot {
+                    ctx.local[i] = thm;
                 } else {
-                    let i = ctx.local.len() as u32;
-                    if thm.post { ctx.local_post.insert(&thm.keys, i) } else { ctx.local_pre.insert(&thm.keys, i) }
                     ctx.local.push(thm);
                 }
             }
@@ -521,7 +534,9 @@ impl<C: Core> Elab<C> {
         ctx.lemma_names.remove(&id);
         if let Origin::Decl { name, .. } = *o {
             ctx.unfold.remove(&name);
-            let eqns = ctx.base_set().and_then(|s| self.m.simp_set(s)?.unfold_thms(name).map(<[Name]>::to_vec));
+            let eqns = self.with_simp_scope(|scope| {
+                self.m.simp_set(ctx.base_set()?)?.unfold_thms(name, scope).map(<[Name]>::to_vec)
+            });
             for eqn in eqns.unwrap_or_default() {
                 self.erase_core(ctx, &Origin::Decl { name: eqn, post: true, inv: false });
             }
@@ -533,7 +548,7 @@ impl<C: Core> Elab<C> {
     pub(crate) fn simp_theorems_erase(&mut self, ctx: &mut SimpCtx, o: &Origin, warn: Option<&Syntax>) -> R<()> {
         let known = self.is_lemma(ctx, o) || match *o {
             Origin::Decl { name, .. } => ctx.unfold.contains(&name)
-                || ctx.base_set().is_some_and(|s| self.m.simp_set(s).is_some_and(|s| s.unfold_thms(name).is_some())),
+                || self.with_simp_scope(|scope| ctx.base_set().and_then(|s| self.m.simp_set(s)?.unfold_thms(name, scope)).is_some()),
             _ => false,
         };
         if known {
@@ -554,5 +569,36 @@ impl<C: Core> Elab<C> {
             self.log_at(r, super::log::Severity::Warning, format!("`{key}` does not have the `[simp]` attribute").into())?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{env::{Env, Store}, meta::{Meta, discr::{Key, TrieRead}}};
+
+    #[test]
+    fn local_simp_replaces_equal_proofs_only_in_the_current_leaf_phase_and_scope() {
+        let mut el = Elab::new(Meta::new(Store::empty(), Env::new(Vec::new()), Default::default()));
+        let mut ctx = SimpCtx::new(Vec::new(), Default::default());
+        let mut add = |ctx: &mut SimpCtx, key: Key, post: bool, proof: u32, origin: u32| {
+            el.apply_simp_entry(ctx, SimpEntry::Thm(LocalThm {
+                proof: LocalProof::Const(Name(proof)), post, perm: false, rfl: false, backward_rfl: false,
+                origin: Origin::Fvar(origin), keys: vec![key], prio: 1000,
+            }));
+        };
+        add(&mut ctx, Key::Star, true, 1, 10);
+        add(&mut ctx, Key::Star, true, 2, 20);
+        add(&mut ctx, Key::Other, true, 1, 30);
+        add(&mut ctx, Key::Star, false, 1, 40);
+        add(&mut ctx, Key::Star, true, 1, 11);
+        ctx.local_scope_start = ctx.local.len();
+        add(&mut ctx, Key::Star, true, 1, 50);
+        add(&mut ctx, Key::Star, true, 1, 51);
+        let origins: Vec<_> = ctx.local.iter().map(|t| t.origin.id()).collect();
+        assert_eq!(origins, [11, 20, 30, 40, 51].map(OriginId::Fvar));
+        assert_eq!(ctx.local_post.vals(ctx.local_post.star(0).unwrap()), &[0, 1, 4]);
+        assert_eq!(ctx.local_pre.vals(ctx.local_pre.star(0).unwrap()), &[3]);
+        assert_eq!(ctx.local_post.vals(ctx.local_post.child(0, Key::Other).unwrap()), &[2]);
     }
 }

@@ -16,7 +16,8 @@ impl<C: Core> Elab<C> {
     /// `env.contains`: in an exporting scope of a `module` file, the public environment, without privately imported
     /// modules (`Environment.setExporting`). Private names are `isInaccessiblePrivateName`'s
     /// (`backward.privateInPublic`).
-    pub(super) fn has_constant(&self, n: Name) -> bool {
+    pub(super) fn has_constant(&mut self, n: Name) -> bool {
+        super::lean_meta::proof_worker::resolve_nested(self, n);
         if self.module_file && self.exporting() && !self.m.st_ref().names.is_private(n) {
             self.m.contains_public(n)
         } else {
@@ -50,7 +51,7 @@ impl<C: Core> Elab<C> {
 
     /// `resolveGlobalName`: candidate constants with trailing field names.
     pub fn resolve_global(&mut self, id: Name) -> Vec<(Name, Vec<Name>)> {
-        let ns = self.scope.ns;
+        let ns = self.command.scope.ns;
         self.resolve_global_in(ns, id)
     }
 
@@ -242,7 +243,7 @@ impl<C: Core> Elab<C> {
         let (fbase, fscopes) = self.split_macro_scopes(full);
         let fbase = self.private_to_user(fbase);
         let full = self.review(fbase, fscopes);
-        let ns = self.scope.ns;
+        let ns = self.command.scope.ns;
         if self.m.st_ref().names.is_prefix_of(ns, full) {
             let (lbase, lscopes) = self.split_macro_scopes(local);
             return lscopes == scopes && self.name_is_suffix_of(lbase, base) && scopes == fscopes && self.name_is_suffix_of(base, fbase);
@@ -299,6 +300,10 @@ impl<C: Core> Elab<C> {
     pub(super) fn resolve_id(&mut self, id: &Syntax, kind: &str, with_info: bool) -> R<Option<Expr>> {
         self.with_ref(id, |me| {
             let Some(name) = id.ident_name() else { return err("identifier expected") };
+            // `resolveName`'s `CompletionInfo.id`.
+            if me.info.enabled {
+                me.push_info_leaf(super::info_tree::Info::IdCompletion { stx: id.clone(), id: name, dangling: false, lctx: me.m.lctx(), expected: None });
+            }
             let candidates = me.resolve_name_cands(name, id.pre(), &[]).unwrap_or_default();
             let exact: Vec<_> = candidates.into_iter().filter_map(|(e, projs, _)| projs.is_empty().then_some(e)).collect();
             match exact.as_slice() {
@@ -385,7 +390,7 @@ impl<C: Core> Elab<C> {
     /// (an equation index past the last is reserved but never defined); an action's error is logged and drops it.
     pub(super) fn realize_global_name(&mut self, n: Name) -> R<Vec<(Name, Vec<Name>)>> {
         let mut out = Vec::new();
-        for (c, fs) in self.resolve_global_logged(self.scope.ns, n)? {
+        for (c, fs) in self.resolve_global_logged(self.command.scope.ns, n)? {
             if !self.exists(c) {
                 continue;
             }
@@ -474,7 +479,7 @@ impl<C: Core> Elab<C> {
     pub fn resolve_namespace(&mut self, x: Name) -> R<Vec<Name>> {
         let mut out = Vec::new();
         // The innermost enclosing namespace `ns` with `ns ++ x` a namespace; `_root_.y` is `y`.
-        let mut ns = self.scope.ns;
+        let mut ns = self.command.scope.ns;
         loop {
             if ns.is_anon() {
                 let root = self.m.k().root_prefix;
@@ -492,7 +497,7 @@ impl<C: Core> Elab<C> {
             ns = self.m.st().names.prefix(ns);
         }
         // Lean's `resolveNamespaceUsingOpenDecls`: the simple `open`s whose exceptions leave `x` out, most recent first.
-        let opens = self.scope.opens.clone();
+        let opens = self.command.scope.opens.clone();
         for o in opens.iter().rev() {
             if let OpenDecl::Simple(ns, exs) = o
                 && !exs.contains(&x)
@@ -518,7 +523,7 @@ pub(crate) trait GlobalNames {
     /// `containsDeclOrReserved`.
     fn contains(&mut self, n: Name) -> bool;
     /// A declaration of the environment (`env.contains`).
-    fn has_decl(&self, n: Name) -> bool;
+    fn has_decl(&mut self, n: Name) -> bool;
     fn is_protected(&self, n: Name) -> bool;
     /// The `export` alias targets of `n` (`aliasExtension`).
     fn alias_targets(&self, n: Name) -> Vec<Name>;
@@ -526,7 +531,7 @@ pub(crate) trait GlobalNames {
     /// does not see private names.
     fn private_modules(&self) -> Vec<Name>;
     /// The `open` declarations, oldest first.
-    fn open_decls(&self) -> std::rc::Rc<Vec<OpenDecl>>;
+    fn open_decls(&self) -> std::sync::Arc<Vec<OpenDecl>>;
 }
 
 impl<C: Core> GlobalNames for Elab<C> {
@@ -536,7 +541,7 @@ impl<C: Core> GlobalNames for Elab<C> {
     fn contains(&mut self, n: Name) -> bool {
         self.exists(n)
     }
-    fn has_decl(&self, n: Name) -> bool {
+    fn has_decl(&mut self, n: Name) -> bool {
         self.has_constant(n)
     }
     fn is_protected(&self, n: Name) -> bool {
@@ -555,8 +560,8 @@ impl<C: Core> GlobalNames for Elab<C> {
         }
         ms
     }
-    fn open_decls(&self) -> std::rc::Rc<Vec<OpenDecl>> {
-        self.scope.opens.clone()
+    fn open_decls(&self) -> std::sync::Arc<Vec<OpenDecl>> {
+        self.command.scope.opens.clone()
     }
 }
 
@@ -567,9 +572,11 @@ impl<C: Core> GlobalNames for Elab<C> {
 pub(crate) struct EnvNames<'a> {
     pub names: &'a mut crate::name::Names,
     pub env: &'a crate::env::Env,
+    pub modules: Option<&'a crate::modules::Modules>,
+    pub visible: Option<&'a crate::modules::ModuleSet>,
     pub info: Option<&'a crate::info::Info>,
     pub private_modules: Vec<Name>,
-    pub opens: std::rc::Rc<Vec<OpenDecl>>,
+    pub opens: std::sync::Arc<Vec<OpenDecl>>,
 }
 
 impl GlobalNames for EnvNames<'_> {
@@ -577,10 +584,14 @@ impl GlobalNames for EnvNames<'_> {
         self.names
     }
     fn contains(&mut self, n: Name) -> bool {
-        self.env.contains(n)
+        let Some(i) = self.env.index_of(n) else { return false };
+        match (self.modules, self.visible) {
+            (Some(ms), Some(v)) => ms.seen_as(v, i, || false).is_some(),
+            _ => true,
+        }
     }
-    fn has_decl(&self, n: Name) -> bool {
-        self.env.contains(n)
+    fn has_decl(&mut self, n: Name) -> bool {
+        self.contains(n)
     }
     fn is_protected(&self, n: Name) -> bool {
         self.info.is_some_and(|i| i.protected.contains(&n))
@@ -591,7 +602,7 @@ impl GlobalNames for EnvNames<'_> {
     fn private_modules(&self) -> Vec<Name> {
         self.private_modules.clone()
     }
-    fn open_decls(&self) -> std::rc::Rc<Vec<OpenDecl>> {
+    fn open_decls(&self) -> std::sync::Arc<Vec<OpenDecl>> {
         self.opens.clone()
     }
 }
@@ -757,6 +768,29 @@ mod tests {
     use super::*;
     use crate::env::{Const, Env, Kind, Store};
     use crate::meta::Meta;
+
+    #[test]
+    fn bare_root_requires_a_registered_namespace_and_survives_import() {
+        let empty = || {
+            let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+            let mut modules = crate::modules::Modules::empty();
+            modules.current = Some(modules.add_module(m.st.names.of("Example"), &[], false));
+            m.modules = Some(modules);
+            Elab::new(m)
+        };
+        let mut producer = empty();
+        let root = producer.m.st.names.of("_root_");
+        assert!(producer.resolve_namespace(root).is_err());
+        producer.register_namespace(Name::ANON).unwrap();
+        producer.finish_command().unwrap();
+
+        let mut consumer = empty();
+        for entry in producer.effects.entries.visible_since(0) {
+            consumer.m.install_entry(entry);
+        }
+        let root = consumer.m.st.names.of("_root_");
+        assert_eq!(consumer.resolve_namespace(root).unwrap(), [Name::ANON]);
+    }
 
     fn imported_private() -> (Elab<Meta>, Name, Name) {
         let mut st = Store::empty();

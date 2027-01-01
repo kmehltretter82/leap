@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/zksecurity/leap/main/install.sh | sh -s -- 4.36-0.8
 # A release is a leap toolchain for one Lean version, published as the GitHub Release TAG of zksecurity/leap. The
 # repository's release/tags.txt lists each release and its Lean version (LEAN, e.g. 4.36.0), and release/versions.txt
-# names the latest release, the newest of the active Lean version. It downloads
+# names the latest release, that of the default Lean version. It downloads
 # the release's tarball, checks it against the release's SHA256SUMS, unpacks it into $LEAP_HOME/toolchains/LEAN/TAG, makes
 # it $LEAP_HOME/current when LEAN is the newest line installed, and links its toolchain set where leap reads it
 # (~/.cache/leap/toolchains/leanprover--lean4---vLEAN). It installs the version-free front (leap-launch) as
@@ -17,18 +17,53 @@
 # files at LEAP_DOWNLOAD_URL/TAG (GitHub's release downloads). LEAP_GITHUB_TOKEN, a GitHub token that can read
 # zksecurity/leap, authorizes every request, and the release files then come through GitHub's API: a private
 # repository's releases have no public download URL.
-# leap needs Linux on x86_64 with AVX2 (x86-64-v3), git, a C compiler (`cc`, for projects with C code) and `nm`.
+# leap needs Linux (x86_64 with AVX2 / x86-64-v3, or aarch64) or macOS (Apple silicon), git, a C compiler (`cc`, for projects with C code) and `nm`.
 set -eu
 repo=${LEAP_RELEASE_URL:-https://raw.githubusercontent.com/zksecurity/leap/main}
 download=${LEAP_DOWNLOAD_URL:-https://github.com/zksecurity/leap/releases/download}
 home=${LEAP_HOME:-$HOME/.leap}
 
 fail() { echo "install.sh: $*" >&2; exit 1; }
-[ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || fail "leap runs on Linux x86_64 only"
-grep -qw avx2 /proc/cpuinfo || fail "leap needs a CPU with AVX2 (x86-64-v3)"
-for tool in curl tar sha256sum git cc nm; do
+os=$(uname -s)
+arch=$(uname -m)
+case "$os-$arch" in
+  Linux-x86_64)
+    grep -qw avx2 /proc/cpuinfo || fail "leap needs a CPU with AVX2 (x86-64-v3)"
+    platform=linux-x86_64
+    ;;
+  Linux-aarch64)
+    platform=linux-aarch64
+    ;;
+  Darwin-arm64)
+    platform=darwin-aarch64
+    ;;
+  *)
+    fail "leap runs on Linux (x86_64, aarch64) and macOS (Apple silicon) only, not on $os $arch"
+    ;;
+esac
+for tool in curl tar git cc nm; do
   command -v "$tool" > /dev/null || fail "leap needs $tool; install it first"
 done
+if [ "$os" = Darwin ]; then
+  xcode-select -p > /dev/null 2>&1 || fail "leap needs Xcode Command Line Tools; run \`xcode-select --install\` first"
+fi
+if command -v sha256sum > /dev/null; then
+  hash_tool=sha256sum
+elif command -v shasum > /dev/null; then
+  hash_tool=shasum
+else
+  fail "leap needs sha256sum or shasum; install it first"
+fi
+if [ "$os" = Linux ]; then
+  command -v flock > /dev/null || fail "leap needs flock; install it first"
+fi
+replace() {
+  if [ "$os" = Linux ]; then
+    mv -fT "$1" "$2"
+  else
+    /usr/bin/perl -e 'rename($ARGV[0], $ARGV[1]) or die "$!\n"' "$1" "$2"
+  fi
+}
 
 # get URL FILE CURL_ARGS...: URL into FILE (- for stdout), with LEAP_GITHUB_TOKEN's authorization when it is set (the
 # header goes through stdin, not the command line).
@@ -59,20 +94,88 @@ if [ -n "${1:-}" ]; then
   tag=$1
 else
   versions=$(get "$repo/release/versions.txt" - -sS) || fail "could not read the list of Lean versions, $repo/release/versions.txt"
-  tag=$(printf '%s\n' "$versions" | awk '$3 == "active" {print $2}')
+  tag=$(printf '%s\n' "$versions" | awk '$3 == "default" || $3 == "active" {print $2}')
 fi
 case $tag in v[0-9]* | [0-9]*.*-[0-9]*.*) ;; *) fail "not a release tag: $tag" ;; esac
-lean=$(printf '%s\n' "$tags" | awk -v t="$tag" '$1 == t {print $2; exit}')
-[ -n "$lean" ] || fail "no release $tag in $repo/release/tags.txt"
-toolchain=leanprover--lean4---v$lean
-name=leap-$tag-linux-x86_64
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-echo "Downloading leap $tag"
-asset "$name.tar.gz" "$tmp/$name.tar.gz" --progress-bar
-echo "Verifying and extracting leap $tag..."
+leans=$(printf '%s\n' "$tags" | awk -v t="$tag" '$1 == t {print $2}' | sort -V)
+[ -n "$leans" ] || fail "no release $tag in $repo/release/tags.txt"
+lean=$(printf '%s\n' "$leans" | tail -n 1)
+name=leap-$tag-$platform
+# Stage on the installation filesystem. The temporary directory is private,
+# executable even with a noexec /tmp, and invisible to the toolchain selector.
+mkdir -p "$home"
+tmp=$(mktemp -d "$home/.install.XXXXXXXX")
+link_stage=
+cleanup() {
+  if [ -n "$link_stage" ]; then rm -rf "$link_stage"; fi
+  if [ -d "$tmp/old" ] && [ ! -e "$dir" ]; then
+    replace "$tmp/old" "$dir" || { echo "install.sh: previous release saved in $tmp/old" >&2; return 1; }
+  fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 asset SHA256SUMS "$tmp/SHA256SUMS" -sS
-(cd "$tmp" && sha256sum -c --quiet SHA256SUMS) || fail "the download does not match the release's SHA256SUMS"
+unpack=leap-unpack-$tag-$platform
+# A release offers exactly one archive for this platform. Older releases
+# have gzip alone. A partial zstd listing must never select gzip.
+archive=$(awk -v n="$name" -v u="$unpack" '
+  $2 == n ".tar.gz" { gz++ }
+  $2 == n ".tar.zst" { zst++ }
+  $2 == u { decoder++ }
+  END {
+    if (gz == 1 && !zst && !decoder) print n ".tar.gz"
+    else if (!gz && zst == 1 && decoder == 1) print n ".tar.zst"
+    else exit 1
+  }' "$tmp/SHA256SUMS") || fail "leap $tag has no complete build for $platform"
+
+checked_asset() {
+  awk -v n="$1" '$2 == n && NF == 2 && length($1) == 64 && $1 ~ /^[[:xdigit:]]+$/ {print $1 "  " n}' \
+    "$tmp/SHA256SUMS" > "$tmp/sum"
+  [ -s "$tmp/sum" ] || fail "missing checksum for $1"
+  asset "$1" "$tmp/$1" --progress-bar
+  if [ "$hash_tool" = sha256sum ]; then
+    (cd "$tmp" && sha256sum -c --quiet sum) || fail "$1 does not match the release's SHA256SUMS"
+  else
+    expected=$(awk '{print $1}' "$tmp/sum")
+    actual=$(shasum -a 256 "$tmp/$1" | awk '{print $1}')
+    [ "$actual" = "$expected" ] || fail "$1 does not match the release's SHA256SUMS"
+  fi
+}
+
+echo "Downloading leap $tag"
+checked_asset "$archive"
+mkdir "$tmp/stage"
+case $archive in
+  *.tar.zst)
+    checked_asset "$unpack"
+    chmod 700 "$tmp/$unpack"
+    "$tmp/$unpack" "$tmp/$archive" "$tmp/stage"
+    ;;
+  *.tar.gz) tar -C "$tmp/stage" -xzf "$tmp/$archive" ;;
+esac
+staged=$tmp/stage/$name
+[ -x "$staged/bin/leap" ] && [ -x "$staged/bin/leap-launch" ] && [ -d "$staged/toolchain" ] ||
+  fail "incomplete toolchain in $archive"
+
+# Stage the toolchain link on the cache filesystem, which may be separate
+# from LEAP_HOME. An unwritable cache must fail before any release changes.
+dir=$home/toolchains/$lean/$tag
+links=$HOME/.cache/leap/toolchains
+mkdir -p "$links"
+link_stage=$(mktemp -d "$links/.install.XXXXXXXX")
+for patch in $leans; do
+  ln -s "$home/toolchains/$patch/$tag/toolchain" "$link_stage/$patch"
+done
+
+# Serialize the release choice, replacement and elan registration. The front
+# may hold .toolchain-install.lock while it invokes this installer.
+exec 8>"$home/.install-lock"
+if [ "$os" = Linux ]; then
+  flock -x 8
+else
+  /usr/bin/perl -MFcntl=:flock -e 'open(my $fh, ">&=", 8) or die "$!\n"; flock($fh, LOCK_EX) or die "$!\n";'
+fi
 
 # An earlier install's releases (releases/TAG, before the layout named the Lean version: all Lean 4.35.0) move to
 # toolchains/4.35.0/TAG, with current and the toolchain link following them. Only a whole release moves, and never over
@@ -94,45 +197,92 @@ if [ -d "$home/releases" ]; then
   rm -rf "$home/releases"
 fi
 
-dir=$home/toolchains/$lean/$tag
 mkdir -p "$home/toolchains/$lean" "$home/bin"
-rm -rf "$dir.tmp"
-mkdir "$dir.tmp"
-tar -C "$dir.tmp" -xzf "$tmp/$name.tar.gz"
-# Reinstalling a tag replaces the executable and the artifacts its commands open lazily.
-if [ -d "$dir" ]; then
-  (
-    if ! flock -xn 9; then
-      rm -rf "$dir.tmp"
-      fail "$dir is in use; retry after its commands finish"
-    fi
-    rm -rf "$dir"
-  ) 9< "$dir"
-fi
-mv "$dir.tmp/$name" "$dir"
-rmdir "$dir.tmp"
-# current is the newest line installed: it moves to this release unless that is of an older Lean version.
+# Prepare the launcher and links before changing the installed release.
+# current follows the newest Lean line, even when installing an older one.
 current_lean=$(readlink "$home/current" 2> /dev/null | cut -d/ -f2)
+front=$home/current/bin/leap-launch
 if [ -z "$current_lean" ] || [ "$(printf '%s\n%s\n' "$current_lean" "$lean" | sort -V | tail -n 1)" = "$lean" ]; then
-  ln -sfn "toolchains/$lean/$tag" "$home/current"
+  front=$staged/bin/leap-launch
+  ln -s "toolchains/$lean/$tag" "$tmp/current"
 fi
-mkdir -p "$HOME/.cache/leap/toolchains"
-ln -sfn "$dir/toolchain" "$HOME/.cache/leap/toolchains/$toolchain"
+cp "$front" "$tmp/leap"
+chmod 755 "$tmp/leap"
 
-# The front (`leap-launch`), copied from current beside its place and renamed into it.
-cp "$home/current/bin/leap-launch" "$home/bin/leap.tmp" || fail "missing $home/current/bin/leap-launch"
-chmod 755 "$home/bin/leap.tmp"
-mv -f "$home/bin/leap.tmp" "$home/bin/leap"
+# A reinstall holds the old directory's lock until the replacement is in place.
+if [ -L "$dir" ]; then
+  rm -f "$dir"
+  replace "$staged" "$dir"
+elif [ -d "$dir" ]; then
+  if [ "$os" = Linux ]; then
+    (
+      flock -xn 9 || fail "$dir is in use; retry after its commands finish"
+      replace "$dir" "$tmp/old"
+      replace "$staged" "$dir"
+    ) 9< "$dir"
+  else
+    /usr/bin/perl -MFcntl=:DEFAULT,:flock -e '
+      my ($dir, $old, $staged) = @ARGV;
+      sysopen(my $fh, $dir, O_RDONLY) or die "open $dir: $!\n";
+      flock($fh, LOCK_EX | LOCK_NB) or exit 75;
+      rename($dir, $old) or die "rename $dir -> $old: $!\n";
+      rename($staged, $dir) or die "rename $staged -> $dir: $!\n";
+    ' "$dir" "$tmp/old" "$staged" || {
+      status=$?
+      [ "$status" -eq 75 ] && fail "$dir is in use; retry after its commands finish"
+      exit "$status"
+    }
+  fi
+else
+  replace "$staged" "$dir"
+fi
+# Older patch versions of a multi-patch release link into the newest patch's directory so one unpack serves all of them.
+for patch in $leans; do
+  [ "$patch" = "$lean" ] && continue
+  mkdir -p "$home/toolchains/$patch"
+  link=$home/toolchains/$patch/$tag
+  ln -s "../$lean/$tag" "$tmp/patch-$patch"
+  if [ -d "$link" ] && [ ! -L "$link" ]; then
+    if [ "$os" = Linux ]; then
+      (
+        flock -xn 9 || fail "$link is in use; retry after its commands finish"
+        rm -rf "$link"
+      ) 9< "$link"
+    else
+      /usr/bin/perl -MFcntl=:DEFAULT,:flock -e '
+        sysopen(my $fh, $ARGV[0], O_RDONLY) or die "open $ARGV[0]: $!\n";
+        flock($fh, LOCK_EX | LOCK_NB) or exit 75;
+        if (system("rm", "-rf", "--", $ARGV[0]) != 0) {
+          warn "install.sh: failed to remove $ARGV[0]\n";
+          exit 1;
+        }
+      ' "$link" || {
+        status=$?
+        [ "$status" -eq 75 ] && fail "$link is in use; retry after its commands finish"
+        exit "$status"
+      }
+    fi
+  fi
+  replace "$tmp/patch-$patch" "$link"
+done
+if [ -L "$tmp/current" ]; then
+  replace "$tmp/current" "$home/current"
+fi
+for patch in $leans; do
+  replace "$link_stage/$patch" "$links/leanprover--lean4---v$patch"
+done
+replace "$tmp/leap" "$home/bin/leap"
 mkdir -p "$home/front/bin"
 for command in leap lean lake; do
   ln -sfn ../../bin/leap "$home/front/bin/$command"
 done
 
-# leap's bin on PATH in new shells: a line in each POSIX shell profile the user has (~/.profile only when there is no
-# other profile and no fish), and fish's own conf.d file when fish is the login shell or configured.
+# leap's bin on PATH in new shells: a line in each POSIX shell profile the user has (~/.profile, or ~/.zprofile when
+# SHELL is zsh, only when there is no other profile and no fish), and fish's own conf.d file when fish is the login
+# shell or configured.
 line="export PATH=\"$home/bin:\$PATH\""
 changed=
-for profile in "$HOME/.bash_profile" "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.profile"; do
+for profile in "$HOME/.bash_profile" "$HOME/.bashrc" "$HOME/.zprofile" "$HOME/.zshrc" "$HOME/.profile"; do
   [ -e "$profile" ] || continue
   grep -qxF "$line" "$profile" || printf '\n# leap\n%s\n' "$line" >> "$profile"
   changed="$changed ~/${profile#"$HOME/"}"
@@ -146,8 +296,16 @@ if [ -n "$fish" ]; then
   changed="$changed ~/.config/fish/conf.d/leap.fish"
 fi
 if [ -z "$changed" ]; then
-  printf '\n# leap\n%s\n' "$line" >> "$HOME/.profile"
-  changed=" ~/.profile"
+  case ${SHELL:-} in
+    *zsh)
+      printf '\n# leap\n%s\n' "$line" >> "$HOME/.zprofile"
+      changed=" ~/.zprofile"
+      ;;
+    *)
+      printf '\n# leap\n%s\n' "$line" >> "$HOME/.profile"
+      changed=" ~/.profile"
+      ;;
+  esac
 fi
 case ${SHELL:-} in *fish) now="fish_add_path $home/bin" ;; *) now=$line ;; esac
 
@@ -166,5 +324,6 @@ if [ -n "$elan" ]; then
   "$elan" toolchain link leap "$home/front" > /dev/null
   echo "Linked it as the elan toolchain \`leap\`: \`elan override set leap\` in a project makes its editor use leap."
 fi
+exec 8>&-
 echo "Installed leap $tag in $dir: \`leap build\` in a Lean $lean project builds it."
 echo "Added leap to PATH for new shells in$changed; for this shell, run: $now"

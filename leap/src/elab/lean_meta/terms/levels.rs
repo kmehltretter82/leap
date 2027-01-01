@@ -6,9 +6,40 @@ use lean_rt::view::Array;
 pub(in crate::elab::lean_meta) fn instantiate_frozen_level<C: Core>(
     rt: &mut Rt<H<C>>, mctx: Ref<lean::MetavarContext>, u: Ref<lean::Level>,
 ) -> R<Obj<lean::Level>> {
+    instantiate_frozen_level_compress(rt, mctx, u, None)
+}
+
+pub(in crate::elab::lean_meta) fn instantiate_frozen_level_compress<C: Core>(
+    rt: &mut Rt<H<C>>,
+    mctx: Ref<lean::MetavarContext>,
+    u: Ref<lean::Level>,
+    compress: Option<&mut Vec<(Obj<lean::Name>, Obj<lean::Level>)>>,
+) -> R<Obj<lean::Level>> {
+    instantiate_level_compress_go(rt, mctx, u, compress, None)
+}
+
+pub(in crate::elab::lean_meta) fn instantiate_unsynced_level_compress<C: Core>(
+    rt: &mut Rt<H<C>>,
+    mctx: Ref<lean::MetavarContext>,
+    u: Ref<lean::Level>,
+    compress: Option<&mut Vec<(Obj<lean::Name>, Obj<lean::Level>)>>,
+    needs_sync: &mut bool,
+) -> R<Obj<lean::Level>> {
+    instantiate_level_compress_go(rt, mctx, u, compress, Some(needs_sync))
+}
+
+fn instantiate_level_compress_go<C: Core>(
+    rt: &mut Rt<H<C>>,
+    mctx: Ref<lean::MetavarContext>,
+    u: Ref<lean::Level>,
+    mut compress: Option<&mut Vec<(Obj<lean::Name>, Obj<lean::Level>)>>,
+    mut needs_sync: Option<&mut bool>,
+) -> R<Obj<lean::Level>> {
     fn visit<C: Core>(
         rt: &mut Rt<H<C>>, mctx: Ref<lean::MetavarContext>, u: Ref<lean::Level>,
         cache: &mut FxHashMap<usize, Obj<lean::Level>>,
+        compress: &mut Option<&mut Vec<(Obj<lean::Name>, Obj<lean::Level>)>>,
+        needs_sync: &mut Option<&mut bool>,
     ) -> R<Obj<lean::Level>> {
         if constructors::level_bits(rt, u)? & (1 << 32) == 0 {
             return Ok(u.to_owned());
@@ -16,17 +47,30 @@ pub(in crate::elab::lean_meta) fn instantiate_frozen_level<C: Core>(
         if let Some(value) = cache.get(&u.addr()) { return Ok(value.clone()); }
         let (imax, lhs, rhs) = match u.view(rt)? {
             LevelView::Mvar(v) => {
-                let id = v.field0(rt)?;
+                let id = inspect_level_id(rt, v)?;
                 let value = match crate::elab::lean_meta::phm::id_value(mctx.l_assignment(), id) {
-                    Some(level) => visit(rt, mctx, level, cache)?,
-                    None => u.to_owned(),
+                    Some(level) => {
+                        let new = visit(rt, mctx, level, cache, compress, needs_sync)?;
+                        if !new.borrow().same(level) && let Some(out) = compress.as_deref_mut() {
+                            out.push((id.to_owned(), new.clone()));
+                        }
+                        new
+                    }
+                    None => {
+                        if let Some(flag) = needs_sync.as_deref_mut()
+                            && crate::elab::lean_meta::phm::id_value(mctx.l_decls(), id).is_none()
+                        {
+                            *flag = true;
+                        }
+                        u.to_owned()
+                    }
                 };
                 cache.insert(u.addr(), value.clone());
                 return Ok(value);
             }
             LevelView::Succ(v) => {
                 let old = v.field0(rt)?;
-                let new = visit(rt, mctx, old, cache)?;
+                let new = visit(rt, mctx, old, cache, compress, needs_sync)?;
                 let value = if new.borrow().same(old) { u.to_owned() }
                     else { constructors::mk_level_succ(rt, new)? };
                 cache.insert(u.addr(), value.clone());
@@ -36,14 +80,14 @@ pub(in crate::elab::lean_meta) fn instantiate_frozen_level<C: Core>(
             LevelView::Imax(v) => (true, v.field0(rt)?, v.field1(rt)?),
             LevelView::Zero | LevelView::Param(_) => unreachable!("a level containing a metavariable"),
         };
-        let a = visit(rt, mctx, lhs, cache)?;
-        let b = visit(rt, mctx, rhs, cache)?;
+        let a = visit(rt, mctx, lhs, cache, compress, needs_sync)?;
+        let b = visit(rt, mctx, rhs, cache, compress, needs_sync)?;
         let value = if a.borrow().same(lhs) && b.borrow().same(rhs) { u.to_owned() }
             else if imax { mk_imax(rt, a, b)? } else { mk_max(rt, a, b)? };
         cache.insert(u.addr(), value.clone());
         Ok(value)
     }
-    visit(rt, mctx, u, &mut FxHashMap::default())
+    visit(rt, mctx, u, &mut FxHashMap::default(), &mut compress, &mut needs_sync)
 }
 
 /// `l = base + k`.
@@ -462,7 +506,7 @@ mod tests {
                 roots.push(mk_proj(rt, names[0].clone(), Obj::small(0), roots[last].clone()).unwrap());
                 let ordinary = roots.clone();
                 for e in ordinary {
-                    let native = super::super::super::handles::to_expr(&mut rt.host, e.borrow().erase()).unwrap();
+                    let native = super::super::super::handles::to_expr_closed(&mut rt.host, e.borrow().erase()).unwrap();
                     roots.push(expr(&mut rt.host, native));
                 }
                 for (p, q) in [(0, 1), (1, 2), (0, 0)] {

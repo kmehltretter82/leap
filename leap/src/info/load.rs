@@ -63,8 +63,13 @@ impl Info {
     /// has a private name or not: Lean exports an instance on a private name only at the private level, and a default
     /// instance only when its constant is at the exported level, which an instance is when its name is not private.
     pub fn view(&mut self, names: &Names, sees: impl Fn(u32, bool) -> bool) {
+        self.view_inner(names, sees, false);
+    }
+    fn view_inner(&mut self, names: &Names, sees: impl Fn(u32, bool) -> bool, skip_red: bool) {
+        self.clear_module_scope();
         self.red.clear();
         self.default_instances.clear();
+        self.default_instances_override = None;
         self.custom_eliminators.clear();
         self.ext_theorems.clear();
         self.congr_thms.clear();
@@ -76,6 +81,9 @@ impl Info {
         self.aliases.clear();
         self.namespaces.clear();
         for i in 0..self.added.len() {
+            if skip_red && self.added.is_red(i) {
+                continue;
+            }
             let (m, a) = self.added.get_owned(i);
             let private_name = match &a {
                 Added::DefaultInstance { inst, .. } => names.is_private(*inst),
@@ -96,12 +104,30 @@ impl Info {
     /// Incrementally extend an already full-view [`Info`] (such as one loaded by [`Info::read`]) with
     /// newly appended records `from_added..` and instances `from_inst..` before [`Info::save`].
     pub fn extend_full_view(&mut self, from_added: usize, from_inst: usize) {
+        self.extend_full_view_inner(from_added, from_inst, false);
+    }
+    fn extend_full_view_inner(&mut self, from_added: usize, from_inst: usize, skip_red: bool) {
         for i in from_added..self.added.len() {
+            if skip_red && self.added.is_red(i) {
+                continue;
+            }
             let (m, a) = self.added.get_owned(i);
             self.apply(m, a);
         }
         for index in from_inst..self.instances.len() {
             self.register_instance_in_view(index as u32);
+        }
+    }
+    /// Prepare a full dependency-snapshot view immediately before saving via [`Info::save_snapshot_view`].
+    /// When `self.red.entries` is empty, skips inserting `Added::Red` entries into the temporary
+    /// `im::HashMap` that `save_elab` reconstructs directly from `self.added`.
+    pub(super) fn prepare_snapshot_view(&mut self, names: &Names, from: Option<(usize, usize)>) {
+        match from {
+            Some((fa, fi)) => {
+                let skip_red = self.red.entries.is_empty();
+                self.extend_full_view_inner(fa, fi, skip_red);
+            }
+            None => self.view_inner(names, |_, _| true, true),
         }
     }
     /// Take up an entry module `m` added into the maps a declaration seeing it consults.
@@ -111,7 +137,12 @@ impl Info {
                 self.red.insert(n, r);
             }
             Added::ScopedRed { name, status, scope } => self.red.add_extra(Some(scope), name, status),
-            Added::DefaultInstance { class, inst, prio } => self.default_instances.entry(class).or_default().push((inst, prio, m)),
+            Added::DefaultInstance { class, inst, prio } => {
+                self.default_instances.entry(class).or_default().push((inst, prio, m));
+                if let Some(view) = &mut self.default_instances_override {
+                    std::sync::Arc::make_mut(view).push(class, inst, prio);
+                }
+            }
             Added::CustomEliminator(b) => {
                 let (induction, types, elim) = *b;
                 self.custom_eliminators.entry((induction, types)).or_default().push((m, elim));
@@ -152,7 +183,6 @@ impl Info {
     /// (`SimpSetView::erase_origins`). Lean's `modifyState` changes the state of the current scope alone, which is
     /// not exported: the erasure is in force until the scope at `depth` ends.
     pub(crate) fn erase_simp(&mut self, set: Name, depth: usize, module: u32, origins: Vec<(Name, bool)>) {
-        self.forget_entered_simp();
         let simp_sets = self.simp_sets.clone();
         let flat = simp_sets.get(&set);
         self.update_simp_set(set, Some(depth), origins, |s, os| {
@@ -161,11 +191,19 @@ impl Info {
             }
         });
     }
+    /// Erase `(set, origin, inv)` entries for a temporary caller-environment overlay (restored by
+    /// `restore_simp_state`, without pushing onto `saved_simp`).
+    pub(crate) fn erase_simp_overlay(&mut self, entries: &[(Name, Name, bool)], module: u32) {
+        let simp_sets = self.simp_sets.clone();
+        for &(set, origin, inv) in entries {
+            let flat = simp_sets.get(&set);
+            self.update_simp_set(set, None, (origin, inv), |s, o| s.erase(flat, o, module));
+        }
+    }
     /// Lean's scoped extension applies a permanent entry to every state on the stack. A local
     /// entry reaches the states down to its delimiting scope. Save a set only when a local entry
     /// first changes it at that depth; imported flat sets remain mapped throughout.
     fn update_simp_set<T: Clone>(&mut self, name: Name, depth: Option<usize>, entry: T, mut apply: impl FnMut(&mut SimpSet, T)) {
-        self.forget_entered_simp();
         if let Some(d) = depth {
             let start = self.saved_simp.partition_point(|s| s.depth < d);
             let end = self.saved_simp.partition_point(|s| s.depth <= d);
@@ -190,12 +228,12 @@ impl Info {
 
     /// The simp sets an earlier entry of Lean code's environment made by applying the simp set records `records`
     /// (theorems, declarations to unfold, their equation lemmas) to the module's current ones, taken as the module's:
-    /// what applying them makes ([`Info::simp_entries`]). An entry is kept only where no local simp scope is open.
-    pub(crate) fn entered_simp(&mut self, records: &std::rc::Rc<[Record]>, defeq_tags: &std::rc::Rc<[(bool, Name)]>) -> bool {
+    /// what applying them makes ([`SimpEntries`]). An entry is kept only where no local simp scope is open.
+    pub(crate) fn entered_simp(&mut self, cache: &SimpEntries, records: &std::rc::Rc<[Record]>, defeq_tags: &std::rc::Rc<[(bool, Name)]>) -> bool {
         if !self.saved_simp.is_empty() {
             return false;
         }
-        let made = self.simp_entries.borrow().kept.iter()
+        let made = cache.kept.iter()
             .find(|e| e.from.0.is(&self.simp_data) && e.from.1.is(&self.big_lits) && e.from.2.is(&self.simp_sets)
                 && self.defeq.same_identity(&e.from.3) && self.backward_defeq.same_identity(&e.from.4)
                 && (std::rc::Rc::ptr_eq(&e.records, records) || e.records.as_ref() == records.as_ref())
@@ -219,11 +257,11 @@ impl Info {
     }
 
     /// The module's simp and defeq sets are what an entry applying `records` and `defeq_tags` made of `from`.
-    pub(crate) fn keep_entered_simp(&self, from: SimpIdentity, records: std::rc::Rc<[Record]>, defeq_tags: std::rc::Rc<[(bool, Name)]>) {
+    pub(crate) fn keep_entered_simp(&self, cache: &mut SimpEntries, from: SimpIdentity, records: std::rc::Rc<[Record]>, defeq_tags: std::rc::Rc<[(bool, Name)]>) {
         if !self.saved_simp.is_empty() {
             return;
         }
-        let kept = &mut self.simp_entries.borrow_mut().kept;
+        let kept = &mut cache.kept;
         if kept.len() == SIMP_ENTRIES { kept.remove(0); }
         kept.push(SimpEntry {
             from: from.0, records, defeq_tags,
@@ -261,19 +299,6 @@ impl Info {
         self.added.len()
     }
 
-    /// While `entering`, the simp set changes are an entry's ([`Info::simp_entries`]).
-    pub(crate) fn enter_simp(&self, entering: bool) {
-        self.simp_entries.borrow_mut().entering = entering;
-    }
-
-    /// The module's own change to its simp sets ends the kept entries.
-    pub(super) fn forget_entered_simp(&self) {
-        let mut entries = self.simp_entries.borrow_mut();
-        if !entries.entering {
-            entries.kept.clear();
-        }
-    }
-
     pub fn leave_local_simp_scope(&mut self, depth: usize) {
         while self.saved_simp.last().is_some_and(|s| s.depth >= depth) {
             let saved = self.saved_simp.pop().expect("a saved simp scope");
@@ -294,8 +319,11 @@ impl Info {
     pub(crate) fn instance_record_count(&self) -> usize {
         self.instance_records
     }
-    pub(crate) fn default_instance_record_count(&self) -> usize {
-        self.default_instance_records
+    pub(crate) fn instance_version(&self) -> u64 {
+        self.instance_version
+    }
+    pub(crate) fn class_version(&self) -> u64 {
+        self.class_version
     }
 
     /// The discrimination tree keys of the `i`-th instance (stored for scoped and live-module registrations).
@@ -371,13 +399,14 @@ impl Info {
                 }
                 self.update_simp_set(*set, local_depth, entry, |s, u| s.unfold.push_back(u));
             }
-            Record::SimpUnfoldThms { set, unfold, thms, .. } => {
+            Record::SimpUnfoldThms { set, unfold, thms, scope } => {
+                let source = UnfoldSource::new(module, *scope);
                 // Lean's `registerDeclToUnfoldThms`, resolved by `SimpSetView::unfold_thms`.
                 if local_depth.is_none() && let Some(delta) = &mut self.simp_restage_delta {
-                    delta.push(SimpDelta::UnfoldThms(*set, *unfold, thms.clone(), module));
+                    delta.push(SimpDelta::UnfoldThms(*set, *unfold, thms.clone(), source));
                 }
-                self.update_simp_set(*set, local_depth, (thms.clone(), module), |s, entry| {
-                    s.unfold_thms.entry(*unfold).or_default().push(entry);
+                self.update_simp_set(*set, local_depth, (thms.clone(), source), |s, entry| {
+                    s.unfold_thms.entry_or_default_mut(*unfold).push(entry);
                 });
             }
             Record::Simproc { name, set, post, keys: ks, scope, .. } => {
@@ -387,7 +416,7 @@ impl Info {
             Record::Instance { name, class, priority, synth_order, scope, keys: ks } => {
                 let e = InstEntry {
                     name: *name, class: class.unwrap_or(Name::ANON), prio: priority.clone(),
-                    synth_order: std::rc::Rc::new(synth_order.clone()), scope: *scope, module,
+                    synth_order: std::sync::Arc::new(synth_order.clone()), scope: *scope, module,
                 };
                 let idx = self.instances.len() as u32;
                 let keys = keys(names, &mut self.big_lits, ks);
@@ -400,16 +429,19 @@ impl Info {
                 }
                 self.instances.push(e);
                 self.instance_records += 1;
+                self.instance_version = red_version();
                 if store_keys {
                     self.inst_keys.insert(idx, keys.into_boxed_slice());
                 }
             }
             Record::DefaultInstance { name, class, priority } => {
                 self.default_instance_records += 1;
+                self.class_version = red_version();
                 self.added.push((module, Added::DefaultInstance { class: *class, inst: *name, prio: *priority }));
             }
             Record::Class { name, out_params, out_level_params } => {
-                self.classes.insert(*name, ClassInfo { out_params: out_params.clone(), out_level_params: out_level_params.clone() });
+                self.class_version = red_version();
+                self.classes.insert_in(*name, ClassInfo { out_params: out_params.clone(), out_level_params: out_level_params.clone() }, module);
             }
             Record::Structure { name, field_names, fields, parents, resolution_order } => {
                 let fields = fields.iter().map(|f| FieldInfo {
@@ -424,13 +456,13 @@ impl Info {
                     },
                 }).collect();
                 let parents = parents.iter().map(|p| ParentInfo { struct_name: p.struct_name, subobject: p.subobject, proj_fn: p.proj_fn }).collect();
-                self.structures.insert(*name, StructInfo { field_names: field_names.clone(), fields, parents, resolution_order: resolution_order.clone() });
+                self.structures.insert_in(*name, StructInfo { field_names: field_names.clone(), fields, parents, resolution_order: resolution_order.clone() }, module);
             }
             Record::AuxParentProjection { name, nparams, from_class } => {
-                self.aux_parent_projections.insert(*name, (*nparams, *from_class));
+                self.aux_parent_projections.insert_in(*name, (*nparams, *from_class), module);
             }
             Record::Projection { name, ctor, nparams, i, from_class } => {
-                self.projections.insert(*name, ProjInfo { ctor: *ctor, nparams: *nparams, i: *i, from_class: *from_class });
+                self.projections.insert_in(*name, ProjInfo { ctor: *ctor, nparams: *nparams, i: *i, from_class: *from_class }, module);
             }
             Record::Matcher { name, num_params, num_discrs, alt_num_params, alt_infos, u_elim_pos, discr_infos, overlaps } => {
                 let m = MatcherInfo {
@@ -442,10 +474,10 @@ impl Info {
                     discr_hnames: discr_infos.clone(),
                     overlaps: overlaps.clone(),
                 };
-                self.matchers.insert(*name, m);
+                self.matchers.insert_in(*name, m, module);
             }
             Record::SparseCasesOn { name, ind_name, major_pos, arity, ctors } => {
-                self.sparse_cases_on.insert(*name, SparseCasesOnInfo { ind: *ind_name, major_pos: *major_pos, arity: *arity, ctors: ctors.clone() });
+                self.sparse_cases_on.insert_in(*name, SparseCasesOnInfo { ind: *ind_name, major_pos: *major_pos, arity: *arity, ctors: ctors.clone() }, module);
             }
             Record::CustomEliminator { name, induction, type_names, scope } => {
                 if scope.is_none() {
@@ -480,9 +512,9 @@ impl Info {
             }
             Record::NoIndex { name, inv, keys: kss } => {
                 let keys = kss.iter().map(|ks| keys(names, &mut self.big_lits, ks)).collect();
-                self.no_index_keys.insert((*name, *inv), keys);
+                self.no_index_keys.insert_in((*name, *inv), keys, module);
             }
-            Record::NoConfusion { name, .. } => { self.no_confusion.insert(*name); }
+            Record::NoConfusion { name, .. } => { self.no_confusion.insert_in(*name, module); }
             Record::Coe { name, ty, num_args, coercee, .. } => {
                 let kind = match ty.as_str() {
                     "coeFun" => CoeKind::CoeFun,
@@ -492,30 +524,38 @@ impl Info {
                 self.added.push((module, Added::Coe { name: *name, kind, num_args: *num_args, coercee: *coercee }));
             }
             Record::Alias { name, target } => self.added.push((module, Added::Alias(*name, *target))),
-            Record::ExtraModUse { module: dep, exported, meta } => { self.extra_mod_uses.insert((module, *dep, *exported, *meta), ()); }
+            Record::ExtraModUse { module: dep, exported, meta } => {
+                let key = (module, *dep, *exported, *meta);
+                if self.extra_mod_uses.insert(key, ()).is_none() {
+                    self.extra_mod_use_order.push_back(key);
+                }
+            }
             Record::IndirectModUse { name, kind } => { self.indirect_mod_uses.insert((module, *name, kind.clone()), ()); }
-            Record::StructuralRec { name, rec_arg_pos } => { self.structural_rec.insert(*name, *rec_arg_pos); }
+            Record::StructuralRec { name, rec_arg_pos } => { self.structural_rec.insert_in(*name, *rec_arg_pos, module); }
+            Record::MethodSpecs { name, class, private_specs } => {
+                self.method_specs.insert_in(*name, super::MethodSpecsAttr { class: *class, private_specs: *private_specs }, module);
+            }
             Record::Tag(tag, name) => {
                 let name = *name;
                 match tag {
-                    Tag::Recursive => { self.recursive.insert(name); }
-                    Tag::WfRec => { self.wf_rec.insert(name); }
-                    Tag::PartialFixpoint => { self.partial_fixpoint.insert(name); }
-                    Tag::Defeq => { self.defeq.insert(name); }
-                    Tag::BackwardDefeq => { self.backward_defeq.insert(name); }
+                    Tag::Recursive => { self.recursive.insert_in(name, module); }
+                    Tag::WfRec => { self.wf_rec.insert_in(name, module); }
+                    Tag::PartialFixpoint => { self.partial_fixpoint.insert_in(name, module); }
+                    Tag::Defeq => { self.defeq.insert_in(name, module); }
+                    Tag::BackwardDefeq => { self.backward_defeq.insert_in(name, module); }
                     Tag::MatchPattern => self.added.push((module, Added::MatchPattern(name))),
-                    Tag::AuxRecursor => { self.aux_recursors.insert(name); }
-                    Tag::ElabAsElim => { self.elab_as_elim.insert(name); }
-                    Tag::ElabWithoutExpectedType => { self.elab_without_expected_type.insert(name); }
-                    Tag::CoeDecl => { self.coe_decls.insert(name); }
-                    Tag::Protected => { self.protected.insert(name); }
+                    Tag::AuxRecursor => { self.aux_recursors.insert_in(name, module); }
+                    Tag::ElabAsElim => { self.elab_as_elim.insert_in(name, module); }
+                    Tag::ElabWithoutExpectedType => { self.elab_without_expected_type.insert_in(name, module); }
+                    Tag::CoeDecl => { self.coe_decls.insert_in(name, module); }
+                    Tag::Protected => { self.protected.insert_in(name, module); }
                     Tag::Namespace => self.added.push((module, Added::Namespace(name))),
                     Tag::Meta | Tag::Noncomputable | Tag::CtorElim | Tag::MatcherLike | Tag::CompletionBlackList => {}
                 }
             }
             Record::CongrKinds { name, kinds } => {
                 let kinds = kinds.iter().map(|k| CongrArgKind::parse(k).expect("congruence argument kind")).collect();
-                self.congr_kinds.insert(*name, kinds);
+                self.congr_kinds.insert_in(*name, kinds, module);
             }
             Record::FunIndInfo { .. } | Record::Macro { .. }
             | Record::TermElab { .. } | Record::DeprecatedArg { .. } | Record::GrindSymbolPrio { .. } | Record::GrindEmatch { .. }
@@ -846,28 +886,26 @@ mod tests {
         let records: std::rc::Rc<[Record]> = std::rc::Rc::from([Record::SimpUnfold { set, unfold: Name(8), scope: None }]);
         let saved = info.clone();
         let from = info.simp_identity();
-        info.enter_simp(true);
+        let mut cache = SimpEntries::default();
         let mut second = thm(keys.clone(), true, 20);
         second.proof = Name(6);
         let mut fresh = saved.clone();
         fresh.update_simp_set(set, None, second.clone(), add);
         info.update_simp_set(set, None, second, add);
         let no_defeq: std::rc::Rc<[(bool, Name)]> = std::rc::Rc::from([]);
-        info.keep_entered_simp(from, records.clone(), no_defeq.clone());
-        info.enter_simp(false);
+        info.keep_entered_simp(&mut cache, from, records.clone(), no_defeq.clone());
         let made = info.simp_data.clone();
         info.restore(saved.clone());
-        assert!(info.entered_simp(&records, &no_defeq));
+        assert!(info.entered_simp(&cache, &records, &no_defeq));
         assert!(crate::shared::Shared::ptr_eq(&info.simp_data, &made));
         assert_eq!(leaf(&info, set, &keys, &Sees(vec![0])), leaf(&fresh, set, &keys, &Sees(vec![0])));
         drop(fresh);
         // Other records, or sets the module changed since, are entered anew.
         info.restore(saved.clone());
-        assert!(!info.entered_simp(&std::rc::Rc::from([Record::SimpUnfold { set, unfold: Name(9), scope: None }]), &no_defeq));
+        assert!(!info.entered_simp(&cache, &std::rc::Rc::from([Record::SimpUnfold { set, unfold: Name(9), scope: None }]), &no_defeq));
         drop(saved);
         info.update_simp_set(set, None, thm(keys.clone(), true, 30), add);
-        assert!(info.simp_entries.borrow().kept.is_empty(), "the module's own addition drops the kept entries");
-        assert!(!info.entered_simp(&records, &no_defeq));
+        assert!(!info.entered_simp(&cache, &records, &no_defeq));
     }
 
     #[test]
@@ -877,11 +915,11 @@ mod tests {
         let d = Name(8);
         let push = |s: &mut SimpSet, u| s.unfold.push_back(u);
         info.update_simp_set(set, None, UnfoldEntry { name: d, scope: None, module: 1, erase: false }, push);
-        info.update_simp_set(set, None, (vec![Name(9)], 1), |s, e| s.unfold_thms.entry(d).or_default().push(e));
-        info.update_simp_set(set, None, (vec![Name(10)], 2), |s, e| s.unfold_thms.entry(d).or_default().push(e));
+        info.update_simp_set(set, None, (vec![Name(9)], UnfoldSource::new(1, None)), |s, e| s.unfold_thms.entry_or_default_mut(d).push(e));
+        info.update_simp_set(set, None, (vec![Name(10)], UnfoldSource::new(2, None)), |s, e| s.unfold_thms.entry_or_default_mut(d).push(e));
         let (one, two) = (Sees(vec![1]), Sees(vec![1, 2]));
-        assert_eq!(info.simp_set(set, &one).unwrap().unfold_thms(d), Some(&[Name(9)][..]));
-        assert_eq!(info.simp_set(set, &two).unwrap().unfold_thms(d), Some(&[Name(10)][..]));
+        assert_eq!(info.simp_set(set, &one).unwrap().unfold_thms(d, &NO_SCOPE), Some(&[Name(9)][..]));
+        assert_eq!(info.simp_set(set, &two).unwrap().unfold_thms(d, &NO_SCOPE), Some(&[Name(10)][..]));
         assert_eq!(info.simp_set(set, &Sees(vec![])).unwrap().unfold().count(), 0);
         let origins = info.simp_set(set, &two).unwrap().erase_origins(d, &NO_SCOPE).expect("a declaration to unfold");
         assert_eq!(origins, vec![(d, false), (Name(10), false)]);
@@ -912,7 +950,7 @@ mod tests {
         add(&mut info, mk(101, 200, false, 900, true, keys_a.clone(), 2));
         add(&mut info, mk(102, 202, false, 1000, false, keys_b.clone(), 1));
         info.update_simp_set(set, None, UnfoldEntry { name: Name(300), scope: None, module: 1, erase: false }, |s, u| s.unfold.push_back(u));
-        info.update_simp_set(set, None, (vec![Name(301)], 1), |s, e| s.unfold_thms.entry(Name(300)).or_default().push(e));
+        info.update_simp_set(set, None, (vec![Name(301)], UnfoldSource::new(1, None)), |s, e| s.unfold_thms.entry_or_default_mut(Name(300)).push(e));
 
         let dir = std::env::temp_dir().join(format!("leap-restage-simp-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
@@ -926,7 +964,7 @@ mod tests {
         // Round 2: extend the mapped chain (same proof 200 at keys_a), add backward direction for 102, and add unfold_thms.
         add(&mut info, mk(103, 200, false, 800, true, keys_a.clone(), 3));
         add(&mut info, mk(102, 203, true, 1000, false, keys_b.clone(), 3));
-        info.update_simp_set(set, None, (vec![Name(302)], 3), |s, e| s.unfold_thms.entry(Name(300)).or_default().push(e));
+        info.update_simp_set(set, None, (vec![Name(302)], UnfoldSource::new(3, None)), |s, e| s.unfold_thms.entry_or_default_mut(Name(300)).push(e));
 
         let sees123 = Sees(vec![1, 2, 3]);
         let sees1 = Sees(vec![1]);
@@ -934,8 +972,8 @@ mod tests {
         let before_chain_1 = leaf(&info, set, &keys_a, &sees1);
         let before_fwd = info.simp_set(set, &sees123).unwrap().has_lemma(Name(102), false, &NO_SCOPE);
         let before_bwd = info.simp_set(set, &sees123).unwrap().has_lemma(Name(102), true, &NO_SCOPE);
-        let before_ut_1 = info.simp_set(set, &sees1).unwrap().unfold_thms(Name(300)).unwrap().to_vec();
-        let before_ut_123 = info.simp_set(set, &sees123).unwrap().unfold_thms(Name(300)).unwrap().to_vec();
+        let before_ut_1 = info.simp_set(set, &sees1).unwrap().unfold_thms(Name(300), &NO_SCOPE).unwrap().to_vec();
+        let before_ut_123 = info.simp_set(set, &sees123).unwrap().unfold_thms(Name(300), &NO_SCOPE).unwrap().to_vec();
 
         let flushed2 = info.restage_simp(&p2).expect("second restage");
         assert_eq!(flushed2, 2);
@@ -945,8 +983,8 @@ mod tests {
         assert_eq!(leaf(&info, set, &keys_a, &sees1), before_chain_1);
         assert_eq!(info.simp_set(set, &sees123).unwrap().has_lemma(Name(102), false, &NO_SCOPE), before_fwd);
         assert_eq!(info.simp_set(set, &sees123).unwrap().has_lemma(Name(102), true, &NO_SCOPE), before_bwd);
-        assert_eq!(info.simp_set(set, &sees1).unwrap().unfold_thms(Name(300)).unwrap(), before_ut_1.as_slice());
-        assert_eq!(info.simp_set(set, &sees123).unwrap().unfold_thms(Name(300)).unwrap(), before_ut_123.as_slice());
+        assert_eq!(info.simp_set(set, &sees1).unwrap().unfold_thms(Name(300), &NO_SCOPE).unwrap(), before_ut_1.as_slice());
+        assert_eq!(info.simp_set(set, &sees123).unwrap().unfold_thms(Name(300), &NO_SCOPE).unwrap(), before_ut_123.as_slice());
         assert_eq!(info.simp_set(set, &sees123).unwrap().unfold().collect::<Vec<_>>(), vec![(Name(300), None)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1025,29 +1063,29 @@ mod tests {
                     unfold.extend(s.unfold.iter().map(|u| UnfoldRec { name: u.name, scope: u.scope.map_or(u32::MAX, |s| s.0), module: u.module }));
                 }
                 let ut_start = unfold_thms.len() as u32;
-                let mut ut_entries: Vec<(Name, Vec<(&[Name], u32)>)> = Vec::new();
+                let mut ut_entries: Vec<(Name, Vec<(&[Name], UnfoldSource)>)> = Vec::new();
                 if let Some(f) = flat {
                     for x in f.unfold_thms {
                         let slice = &f.unfold_names[x.start as usize..(x.start + x.len) as usize];
                         if let Some(last) = ut_entries.last_mut().filter(|(n, _)| *n == x.name) {
-                            last.1.push((slice, x.module));
+                            last.1.push((slice, x.source));
                         } else {
-                            ut_entries.push((x.name, vec![(slice, x.module)]));
+                            ut_entries.push((x.name, vec![(slice, x.source)]));
                         }
                     }
                 }
                 if let Some(s) = added && !s.unfold_thms.is_empty() {
-                    let mut ut_map: FxHashMap<Name, Vec<(&[Name], u32)>> = ut_entries.into_iter().collect();
-                    for (&n, regs) in &s.unfold_thms {
+                    let mut ut_map: FxHashMap<Name, Vec<(&[Name], UnfoldSource)>> = ut_entries.into_iter().collect();
+                    for (&n, regs) in s.unfold_thms.iter() {
                         let list = ut_map.entry(n).or_default();
-                        for (ns, module) in regs { list.push((ns.as_slice(), *module)); }
+                        for (ns, source) in regs { list.push((ns.as_slice(), *source)); }
                     }
                     ut_entries = ut_map.into_iter().collect();
                     ut_entries.sort_unstable_by_key(|(n, _)| *n);
                 }
                 for (n, regs) in ut_entries {
-                    for (ns, module) in regs {
-                        unfold_thms.push(UnfoldThms { name: n, start: unfold_names.len() as u32, len: ns.len() as u32, module });
+                    for (ns, source) in regs {
+                        unfold_thms.push(UnfoldThms { name: n, start: unfold_names.len() as u32, len: ns.len() as u32, source });
                         unfold_names.extend_from_slice(ns);
                     }
                 }
@@ -1066,7 +1104,7 @@ mod tests {
                     }
                 }
                 if let Some(s) = added {
-                    for (&origin, es) in &s.events { ev_list.push((origin, es.as_slice())); }
+                    for (&origin, es) in s.events.iter() { ev_list.push((origin, es.as_slice())); }
                 }
                 ev_list.sort_unstable_by_key(|(n, _)| *n);
                 for (origin, es) in ev_list {
@@ -1133,9 +1171,9 @@ mod tests {
         add(&mut info, set_merged, mk(105, 405, true, 1000, true, vec![Key::Star, Key::Lit(5)], 2));
         add(&mut info, set_merged, mk(106, 406, true, 1000, true, vec![Key::Star, Key::Lit(6)], 2));
         info.update_simp_set(set_merged, None, UnfoldEntry { name: Name(700), scope: None, module: 1, erase: false }, |s, u| s.unfold.push_back(u));
-        info.update_simp_set(set_merged, None, (vec![Name(701)], 1), |s, e| s.unfold_thms.entry(Name(700)).or_default().push(e));
-        info.update_simp_set(set_merged, None, (vec![Name(702), Name(703)], 2), |s, e| s.unfold_thms.entry(Name(700)).or_default().push(e));
-        info.update_simp_set(set_merged, None, (vec![Name(711)], 2), |s, e| s.unfold_thms.entry(Name(710)).or_default().push(e));
+        info.update_simp_set(set_merged, None, (vec![Name(701)], UnfoldSource::new(1, None)), |s, e| s.unfold_thms.entry_or_default_mut(Name(700)).push(e));
+        info.update_simp_set(set_merged, None, (vec![Name(702), Name(703)], UnfoldSource::new(2, Some(Name(8)))), |s, e| s.unfold_thms.entry_or_default_mut(Name(700)).push(e));
+        info.update_simp_set(set_merged, None, (vec![Name(711)], UnfoldSource::new(2, None)), |s, e| s.unfold_thms.entry_or_default_mut(Name(710)).push(e));
 
         let expected1 = ref_save_merged_bytes(None, &info.simp_data, 77);
         SimpSets::save_merged(None, &info.simp_data, &p1, 77).unwrap();
@@ -1150,9 +1188,9 @@ mod tests {
         add(&mut info, set_merged, mk(106, 416, false, 1000, true, vec![Key::Star, Key::Lit(6)], 4));
         add(&mut info, set_merged, mk(104, 414, true, 1000, true, vec![Key::Star, Key::Lit(4)], 4));
         info.update_simp_set(set_merged, None, UnfoldEntry { name: Name(705), scope: Some(Name(9)), module: 3, erase: false }, |s, u| s.unfold.push_back(u));
-        info.update_simp_set(set_merged, None, (vec![Name(691)], 3), |s, e| s.unfold_thms.entry(Name(690)).or_default().push(e));
-        info.update_simp_set(set_merged, None, (vec![Name(704)], 3), |s, e| s.unfold_thms.entry(Name(700)).or_default().push(e));
-        info.update_simp_set(set_merged, None, (vec![Name(721)], 4), |s, e| s.unfold_thms.entry(Name(720)).or_default().push(e));
+        info.update_simp_set(set_merged, None, (vec![Name(691)], UnfoldSource::new(3, None)), |s, e| s.unfold_thms.entry_or_default_mut(Name(690)).push(e));
+        info.update_simp_set(set_merged, None, (vec![Name(704)], UnfoldSource::new(3, Some(Name(9)))), |s, e| s.unfold_thms.entry_or_default_mut(Name(700)).push(e));
+        info.update_simp_set(set_merged, None, (vec![Name(721)], UnfoldSource::new(4, None)), |s, e| s.unfold_thms.entry_or_default_mut(Name(720)).push(e));
         add(&mut info, set_added_only, mk(800, 801, false, 1000, false, vec![Key::Const(Name(800), 0)], 4));
 
         let expected2 = ref_save_merged_bytes(Some(&info.simp_sets), &info.simp_data, 77);
@@ -1160,6 +1198,35 @@ mod tests {
         assert_eq!(std::fs::read(&p2).unwrap(), expected2);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn erasing_scoped_definitions_uses_only_active_equations_across_restage() {
+        let mut info = Info::default();
+        let mut names = Names::default();
+        let (set, ns, d, e) = (Name(5), Name(6), Name(7), Name(8));
+        let active = SimpScope { active: &|n| n == ns, current: None };
+        let sees = Sees(vec![1, 2]);
+        let check = |info: &Info, n, eqn| {
+            let view = info.simp_set(set, &sees).unwrap();
+            assert_eq!(view.erase_origins(n, &NO_SCOPE), None);
+            assert_eq!(view.erase_origins(n, &active), Some(vec![(n, false), (eqn, false)]));
+        };
+        let add = |info: &mut Info, names: &mut Names, unfold, eqn, module| {
+            info.add_record(names, &Record::SimpUnfold { set, unfold, scope: Some(ns) }, module);
+            info.add_record(names, &Record::SimpUnfoldThms { set, unfold, thms: vec![eqn], scope: Some(ns) }, module);
+        };
+        info.update_simp_set(set, None, thm(vec![Key::Star], true, 10), |s, t| s.add_thm(None, t));
+        add(&mut info, &mut names, d, Name(9), 1);
+        check(&info, d, Name(9));
+        let path = std::env::temp_dir().join(format!("leap-scoped-unfold-{}.bin", std::process::id()));
+        info.begin_async_restage_simp();
+        assert_eq!(info.write_restage_simp(&path).unwrap(), 1);
+        add(&mut info, &mut names, e, Name(10), 2);
+        info.finish_async_restage_simp(&path);
+        check(&info, d, Name(9));
+        check(&info, e, Name(10));
+        std::fs::remove_file(path).unwrap();
     }
 }
 
@@ -1171,7 +1238,6 @@ impl Clone for Info {
             simp_sets: self.simp_sets.clone(),
             simp_data: self.simp_data.clone(),
             saved_simp: self.saved_simp.clone(),
-            simp_entries: self.simp_entries.clone(),
             simp_restage_delta: None,
             inst_restage_delta: None,
             simprocs: self.simprocs.clone(),
@@ -1179,6 +1245,8 @@ impl Clone for Info {
             instances: self.instances.clone(),
             instance_records: self.instance_records,
             default_instance_records: self.default_instance_records,
+            instance_version: self.instance_version,
+            class_version: self.class_version,
             inst_keys: self.inst_keys.clone(),
             added: self.added.clone(),
             namespace_flat: self.namespace_flat.clone(),
@@ -1191,6 +1259,7 @@ impl Clone for Info {
             inst_private: self.inst_private.clone(),
             scoped_instances: self.scoped_instances.clone(),
             default_instances: self.default_instances.clone(),
+            default_instances_override: self.default_instances_override.clone(),
             classes: self.classes.clone(),
             structures: self.structures.clone(),
             aux_parent_projections: self.aux_parent_projections.clone(),
@@ -1211,6 +1280,7 @@ impl Clone for Info {
             recursive: self.recursive.clone(),
             structural_rec: self.structural_rec.clone(),
             extra_mod_uses: self.extra_mod_uses.clone(),
+            extra_mod_use_order: self.extra_mod_use_order.clone(),
             indirect_mod_uses: self.indirect_mod_uses.clone(),
             custom_eliminators: self.custom_eliminators.clone(),
             entry_rank: self.entry_rank.clone(),
@@ -1224,6 +1294,7 @@ impl Clone for Info {
             backward_defeq: self.backward_defeq.clone(),
             wf_rec: self.wf_rec.clone(),
             partial_fixpoint: self.partial_fixpoint.clone(),
+            method_specs: self.method_specs.clone(),
             // The memo of module views belongs to the run, not to a saved environment.
             views: Default::default(),
             in_lane: self.in_lane,
@@ -1266,9 +1337,10 @@ impl Info {
     /// constructed. The memo belongs to the run, rather than to any saved environment.
     pub(crate) fn clone_module_view(&mut self, names: &Names, modules: &crate::modules::Modules,
         visible: &crate::modules::ModuleSet, instances: usize) -> Self {
+        let views = std::mem::take(&mut self.views);
         let mut info = self.clone();
         if info.instances.len() > instances { info.instances.truncate(instances); }
-        info.views = std::mem::take(&mut self.views);
+        info.views = views;
         info.module_view(names, modules, visible);
         self.views = std::mem::take(&mut info.views);
         info

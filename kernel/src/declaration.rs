@@ -193,7 +193,7 @@ impl Signature {
 
 impl Input {
     pub(crate) fn valid_name(&self, name: Name) -> Result<()> {
-        if self.env.names().try_get(name as usize).is_none() {
+        if (name as usize) >= self.env.names().len() {
             return Err("unknown name handle".into());
         }
         Ok(())
@@ -340,7 +340,7 @@ impl Input {
 
 #[path = "declaration/identical.rs"]
 mod identical;
-pub(crate) use identical::fingerprint_of;
+pub(crate) use identical::{fingerprint_of, same_replay_type};
 pub(crate) use identical::Fingerprints;
 
 #[cfg(test)]

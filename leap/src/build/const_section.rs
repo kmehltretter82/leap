@@ -4,9 +4,11 @@
 //!   the directory header and name table prefix without touching constant bodies or expression nodes.
 //! - Expression nodes are partitioned with all non-proof nodes first (`0..num_non_proof_nodes`) and theorem-proof-only
 //!   nodes second (`num_non_proof_nodes..num_total_nodes`), so decoding types and definitions never faults in proof pages.
+//!   A node is two words ([`pack_node`]), with what does not fit them in pairs of words: those of the non-proof nodes before
+//!   the nodes, those of the proof nodes after them, at the section's end.
 //! - Each constant, `WfEqnInfo`, and `StructuralEqnInfo` has an O(1) offset for on-demand decoding in a lane.
 use crate::env::{Block, Const, Env, Hints, Kind, LazyExpr, RecRule, Store, StructuralEqnInfo, WfEqnInfo};
-use crate::expr::{E, Expr, KV, KVal, Node, ProjIndex};
+use crate::expr::{E, Expr, KV, KVal, Node, ProjIndex, T_APP, T_LAM, T_LET, T_PI};
 use crate::level::{LNode, Level, LevelStore, Levels};
 use crate::name::{Name, Part};
 use bytemuck::{Pod, Zeroable};
@@ -17,8 +19,67 @@ use rustc_hash::FxHashMap;
 pub(crate) const UNDECODED_TYPE: Expr = Expr(u32::MAX);
 
 pub(crate) const MAGIC: &[u8; 8] = b"leapcst\0";
-const VERSION: u32 = 1;
-const HEADER_LEN: usize = 128;
+pub(crate) const VERSION: u32 = 2;
+const HEADER_WORDS: usize = 33;
+const HEADER_LEN: usize = 8 + 4 * HEADER_WORDS;
+
+/// A node in the section, or a pair that belongs to one.
+type Words = [u32; 2];
+/// The bits of a node's first word, or a pair's, below its kind or binder information.
+const LOW: u32 = (1 << 28) - 1;
+/// The kind of a node whose fields fit no other form.
+const WHOLE: u32 = 15;
+
+/// The node `n` in two words, the first of its kind above 28 bits, pushing on `pairs` what they do not hold:
+/// - a function or function type: its pair's place | its body, and the pair (name, binder information above it | type);
+/// - a `let`: its first pair's place | its body, and the pairs (name, flag above it | type), (value | 0);
+/// - a node of at most two fields, the first below 2^28: them;
+/// - any other ([`WHOLE`]): its first pair's place | its tag, and its four fields.
+#[inline]
+fn pack_node(n: &Node, pairs: &mut Vec<Words>) -> Words {
+    let (kind, info) = (n.tag & 0xff, n.tag >> 8);
+    // Where the pairs that the node gets begin.
+    let at = pairs.len();
+    let place = || u32::try_from(at).ok().filter(|&at| at <= LOW).expect("a module's functions, function types and lets, and the pairs that hold them, under 2^28");
+    let binder = n.a <= LOW && info < 16;
+    match kind {
+        T_APP => if n.a <= LOW && info == 0 { return [kind << 28 | n.a, n.b]; },
+        T_LAM | T_PI => if binder && n.d == 0 {
+            pairs.push([info << 28 | n.a, n.b]);
+            return [kind << 28 | place(), n.c];
+        },
+        T_LET => if binder {
+            pairs.extend([[info << 28 | n.a, n.b], [n.c, 0]]);
+            return [kind << 28 | place(), n.d];
+        },
+        _ => if n.tag < WHOLE && n.a <= LOW && n.c == 0 && n.d == 0 { return [kind << 28 | n.a, n.b]; },
+    }
+    let (c, d) = if kind == T_APP { (0, 0) } else { (n.c, n.d) };
+    pairs.extend([[n.a, n.b], [c, d]]);
+    [WHOLE << 28 | place(), n.tag]
+}
+
+/// The node that [`pack_node`] made `words` of, `pair` reading the pair at a place, or why it has none: the one reading of a node, of
+/// a build's own artifacts as of files nothing is known of.
+#[inline(always)]
+fn unpack_node<E>([head, b]: Words, pair: impl Fn(u32) -> Result<Words, E>) -> Result<Node, E> {
+    let (kind, x) = (head >> 28, head & LOW);
+    Ok(match kind {
+        T_LAM | T_PI => {
+            let [name, ty] = pair(x)?;
+            Node { tag: kind | (name >> 28) << 8, a: name & LOW, b: ty, c: b, d: 0 }
+        }
+        T_LET => {
+            let ([name, ty], [value, _]) = (pair(x)?, pair(x + 1)?);
+            Node { tag: kind | (name >> 28) << 8, a: name & LOW, b: ty, c: value, d: b }
+        }
+        WHOLE => {
+            let ([a, b1], [c, d]) = (pair(x)?, pair(x + 1)?);
+            Node { tag: b, a, b: b1, c, d }
+        }
+        _ => Node { tag: kind, a: x, b, c: 0, d: 0 },
+    })
+}
 
 #[inline]
 pub(crate) fn is_const_section(bytes: &[u8]) -> bool {
@@ -135,8 +196,7 @@ struct Writer<'a> {
     bignat_bytes: Vec<u8>,
 
     str_map: FxHashMap<u32, u32>,
-    str_offsets: Vec<u32>,
-    str_bytes: Vec<u8>,
+    strings: Vec<&'a [u8]>,
 
     kv_map: FxHashMap<KV, u32>,
     kv_offsets: Vec<u32>,
@@ -169,8 +229,7 @@ impl<'a> Writer<'a> {
             bignat_offsets: Vec::new(),
             bignat_bytes: Vec::new(),
             str_map: FxHashMap::default(),
-            str_offsets: Vec::new(),
-            str_bytes: Vec::new(),
+            strings: Vec::new(),
             kv_map: FxHashMap::default(),
             kv_offsets: Vec::new(),
             kv_bytes: Vec::new(),
@@ -301,12 +360,8 @@ impl<'a> Writer<'a> {
         if let Some(&local) = self.str_map.get(&i) {
             return local;
         }
-        let bytes = self.st.ex.strs[i as usize].as_bytes();
-        let off = u32::try_from(self.str_bytes.len()).expect("str bytes");
-        self.str_bytes.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-        self.str_bytes.extend_from_slice(bytes);
-        let local = u32::try_from(self.str_offsets.len()).expect("local str count");
-        self.str_offsets.push(off);
+        let local = u32::try_from(self.strings.len()).expect("local str count");
+        self.strings.push(self.st.ex.strs[i as usize].as_bytes());
         self.str_map.insert(i, local);
         local
     }
@@ -473,6 +528,11 @@ fn pad(out: &mut Vec<u8>, align: usize) {
 
 /// Encode a module's constants, `wf`, and `structural` equation sources into the random-access binary layout.
 pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
+    write_in(st, cs, env, None)
+}
+
+/// Like [`write`], scoped to `wf` and `structural` equation entries owned by `module` when provided.
+pub(crate) fn write_in(st: &Store, cs: &[&Const], env: &Env, module: Option<u32>) -> Vec<u8> {
     let mut w = Writer::new(st, cs.len());
 
     // Pass 0: intern declaration, wf, and structural names first so `Zygote::install` touches only the name prefix.
@@ -480,10 +540,10 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
     let mut wf_entries: Vec<(u32, &WfEqnInfo)> = Vec::new();
     let mut structural_entries: Vec<(u32, &StructuralEqnInfo)> = Vec::new();
     for c in cs {
-        if let Some(info) = env.wf_get(st, c.name) {
+        if let Some(info) = env.wf_get_in(st, c.name, module) {
             wf_entries.push((w.name(c.name), info));
         }
-        if let Some(info) = env.structural_get(st, c.name) {
+        if let Some(info) = env.structural_get_in(st, c.name, module) {
             structural_entries.push((w.name(c.name), info));
         }
     }
@@ -526,7 +586,7 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
                 value: w.expr(*value), hints: *hints, all: block_names(&mut w, all), partial: *partial,
             },
             Kind::Thm { value, all } => PreKind::Thm {
-                value_expr: env.thm_value(st, value), all: block_names(&mut w, all),
+                value_expr: env.thm_value(st, value).expect("completed theorem in artifact"), all: block_names(&mut w, all),
             },
             Kind::Opaque { value, all } => PreKind::Opaque {
                 value: w.expr(*value), all: block_names(&mut w, all),
@@ -617,7 +677,7 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
                 push_u32s(&mut const_records, &all);
             }
             PreKind::Thm { all, .. } => {
-                push_u32(&mut const_records, 2 | unsafe_bit);
+                push_u32(&mut const_records, 2);
                 push_u32(&mut const_records, thm_val.unwrap());
                 push_u32s(&mut const_records, &all);
             }
@@ -627,7 +687,7 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
                 push_u32s(&mut const_records, &all);
             }
             PreKind::Quot(k) => {
-                push_u32(&mut const_records, 4 | unsafe_bit | (u32::from(k) << 16));
+                push_u32(&mut const_records, 4 | (u32::from(k) << 16));
             }
             PreKind::Induct { nparams, nindices, all, ctors, is_rec, reflexive, nnested } => {
                 push_u32(&mut const_records, 5 | unsafe_bit | (u32::from(is_rec) << 9) | (u32::from(reflexive) << 10));
@@ -661,6 +721,8 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
         }
     }
 
+    // No more expressions to intern. Release the index before allocating the output copy of the nodes.
+    drop(w.expr_map);
     let mut out = vec![0u8; HEADER_LEN];
     let emit = |out: &mut Vec<u8>, align: usize, data: &[u8]| -> u32 {
         pad(out, align);
@@ -686,25 +748,46 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
     let off_level_lists = emit(&mut out, 4, bytemuck::cast_slice(&w.level_lists));
     let off_level_list_data = emit(&mut out, 4, bytemuck::cast_slice(&w.level_list_data));
 
-    // Pools blob: bignat_offsets, bignat_bytes, str_offsets, str_bytes, kv_offsets, kv_bytes with a 24-byte subheader.
-    let mut pools = Vec::new();
+    // Pool offsets are relative to the six-word subheader. Write straight into the section so
+    // large literals stay borrowed from the store until their final copy.
+    let off_pools = emit(&mut out, 4, &[0; 24]);
+    let pool = |out: &mut Vec<u8>, data: &[u8]| emit(out, 4, data) - off_pools;
     let mut psub = [0u32; 6];
-    pools.resize(24, 0);
-    psub[0] = emit(&mut pools, 4, bytemuck::cast_slice(&w.bignat_offsets));
-    psub[1] = emit(&mut pools, 4, &w.bignat_bytes);
-    psub[2] = emit(&mut pools, 4, bytemuck::cast_slice(&w.str_offsets));
-    psub[3] = emit(&mut pools, 4, &w.str_bytes);
-    psub[4] = emit(&mut pools, 4, bytemuck::cast_slice(&w.kv_offsets));
-    psub[5] = emit(&mut pools, 4, &w.kv_bytes);
-    pools[..24].copy_from_slice(bytemuck::cast_slice(&psub));
-    let off_pools = emit(&mut out, 4, &pools);
+    psub[0] = pool(&mut out, bytemuck::cast_slice(&w.bignat_offsets));
+    psub[1] = pool(&mut out, &w.bignat_bytes);
+    psub[2] = pool(&mut out, &[]);
+    let mut len = 0usize;
+    for bytes in &w.strings {
+        push_u32(&mut out, u32::try_from(len).expect("str bytes"));
+        len += 4 + bytes.len();
+    }
+    psub[3] = pool(&mut out, &[]);
+    out.reserve_exact(len.next_multiple_of(4) + 4 * w.kv_offsets.len() + w.kv_bytes.len().next_multiple_of(4) + size_of::<Words>() * w.nodes.len());
+    for bytes in &w.strings {
+        push_u32(&mut out, u32::try_from(bytes.len()).expect("literal under 4 GiB"));
+        out.extend_from_slice(bytes);
+    }
+    psub[4] = pool(&mut out, bytemuck::cast_slice(&w.kv_offsets));
+    psub[5] = pool(&mut out, &w.kv_bytes);
+    let start = off_pools as usize;
+    out[start..start + 24].copy_from_slice(bytemuck::cast_slice(&psub));
 
-    let off_nodes = emit(&mut out, 4, bytemuck::cast_slice(&w.nodes));
-    pad(&mut out, 4);
+    let (non_proof, proof) = w.nodes.split_at(num_non_proof_nodes as usize);
+    let mut pairs = Vec::new();
+    let mut nodes: Vec<Words> = Vec::with_capacity(w.nodes.len());
+    nodes.extend(non_proof.iter().map(|n| pack_node(n, &mut pairs)));
+    let num_non_proof_pairs = pairs.len();
+    nodes.extend(proof.iter().map(|n| pack_node(n, &mut pairs)));
+    drop(std::mem::take(&mut w.nodes));
+    let num_nodes = nodes.len() as u32;
+    let off_pairs = emit(&mut out, 4, bytemuck::cast_slice(&pairs[..num_non_proof_pairs]));
+    let off_packed_nodes = emit(&mut out, 4, bytemuck::cast_slice(&nodes));
+    // Where the proof nodes' pairs lie follows from the nodes.
+    out.extend_from_slice(bytemuck::cast_slice(&pairs[num_non_proof_pairs..]));
 
-    // Fill 128-byte header.
+    // Fill the header.
     out[0..8].copy_from_slice(MAGIC);
-    let header_words: [u32; 30] = [
+    let header_words: [u32; HEADER_WORDS] = [
         VERSION,
         const_meta.len() as u32,
         wf_names.len() as u32,
@@ -715,10 +798,10 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
         w.level_lists.len() as u32,
         w.level_list_data.len() as u32,
         w.bignat_offsets.len() as u32,
-        w.str_offsets.len() as u32,
+        w.strings.len() as u32,
         w.kv_offsets.len() as u32,
         num_non_proof_nodes,
-        w.nodes.len() as u32,
+        num_nodes,
         off_const_names,
         off_wf_names,
         off_structural_names,
@@ -734,7 +817,10 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
         off_level_lists,
         off_level_list_data,
         off_pools,
-        off_nodes,
+        off_packed_nodes,
+        num_non_proof_pairs as u32,
+        pairs.len() as u32,
+        off_pairs,
     ];
     out[8..HEADER_LEN].copy_from_slice(bytemuck::cast_slice(&header_words));
     out
@@ -771,17 +857,35 @@ pub(crate) struct ConstSectionLayout {
     off_level_lists: usize,
     off_level_list_data: usize,
     off_pools: usize,
-    off_nodes: usize,
+    off_packed_nodes: usize,
+    num_non_proof_pairs: usize,
+    num_total_pairs: usize,
+    off_pairs: usize,
 }
 
 impl ConstSectionLayout {
+    pub(crate) fn const_count(&self) -> usize { self.num_consts }
+
     /// Where in a Constants section of `len` bytes, of which `bytes` is a prefix holding its tables, its theorem-proof
     /// nodes begin, which end it.
     pub(crate) fn proof_nodes_at(bytes: &[u8], len: usize) -> Result<usize, String> {
         let s = Self::parse_in(bytes, len)?;
-        let end = s.num_total_nodes.checked_mul(size_of::<Node>()).and_then(|n| s.off_nodes.checked_add(n)).ok_or("nodes: overflow")?;
+        s.ends_at(len)?;
+        Ok(s.proofs())
+    }
+
+    /// Where the first theorem-proof node lies.
+    fn proofs(&self) -> usize { self.off_packed_nodes + self.num_non_proof_nodes * size_of::<Words>() }
+
+    /// Where the theorem-proof nodes' pairs lie: after the nodes, at the section's end.
+    #[inline]
+    fn off_proof_pairs(&self) -> usize { self.off_packed_nodes + self.num_total_nodes * size_of::<Words>() }
+
+    /// Whether the nodes and the theorem-proof nodes' pairs end the section, of `len` bytes.
+    fn ends_at(&self, len: usize) -> Result<(), String> {
+        let end = self.off_proof_pairs() + (self.num_total_pairs - self.num_non_proof_pairs) * size_of::<Words>();
         if end != len { return Err(format!("nodes end at {end}, the section at {len}")); }
-        Ok(s.off_nodes + s.num_non_proof_nodes * size_of::<Node>())
+        Ok(())
     }
 
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
@@ -797,12 +901,9 @@ impl ConstSectionLayout {
     /// at the section's first theorem-proof node.
     pub(crate) fn parse_prefix(bytes: &[u8], declared_len: usize) -> Result<Self, String> {
         let s = Self::parse_in(bytes, declared_len)?;
-        let at = |n: usize| n.checked_mul(size_of::<Node>()).and_then(|n| s.off_nodes.checked_add(n)).ok_or("nodes: overflow");
-        if at(s.num_total_nodes)? != declared_len {
-            return Err(format!("nodes end at {}, the section at {declared_len}", at(s.num_total_nodes)?));
-        }
-        if at(s.num_non_proof_nodes)? != bytes.len() {
-            return Err(format!("the prefix ends at {}, not at the first proof node {}", bytes.len(), at(s.num_non_proof_nodes)?));
+        s.ends_at(declared_len)?;
+        if s.proofs() != bytes.len() {
+            return Err(format!("the prefix ends at {}, not at the first proof node {}", bytes.len(), s.proofs()));
         }
         Ok(s)
     }
@@ -813,7 +914,7 @@ impl ConstSectionLayout {
         if bytes.len() < HEADER_LEN || &bytes[..8] != MAGIC {
             return Err("not a random-access constants section".into());
         }
-        let mut w = [0u32; 30];
+        let mut w = [0u32; HEADER_WORDS];
         for (i, slot) in w.iter_mut().enumerate() {
             let off = 8 + i * 4;
             *slot = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
@@ -850,7 +951,10 @@ impl ConstSectionLayout {
             off_level_lists: w[26] as usize,
             off_level_list_data: w[27] as usize,
             off_pools: w[28] as usize,
-            off_nodes: w[29] as usize,
+            off_packed_nodes: w[29] as usize,
+            num_non_proof_pairs: w[30] as usize,
+            num_total_pairs: w[31] as usize,
+            off_pairs: w[32] as usize,
         };
         let within = |limit: usize| move |off: usize, count: usize, elem: usize, what: &str| -> Result<(), String> {
             let end = count.checked_mul(elem).and_then(|n| off.checked_add(n)).ok_or_else(|| format!("{what}: overflow"))?;
@@ -870,10 +974,13 @@ impl ConstSectionLayout {
         check(s.off_level_lists, s.num_level_lists, 8, "level_lists")?;
         check(s.off_level_list_data, s.num_level_list_data, 4, "level_list_data")?;
         check(s.off_pools, 6, 4, "pools")?;
-        within(len)(s.off_nodes, s.num_total_nodes, size_of::<Node>(), "nodes")?;
+        check(s.off_pairs, s.num_non_proof_pairs, size_of::<Words>(), "node pairs")?;
+        within(len)(s.off_packed_nodes, s.num_total_nodes, size_of::<Words>(), "nodes")?;
         if s.num_non_proof_nodes > s.num_total_nodes {
             return Err("non_proof_nodes exceeds total_nodes".into());
         }
+        let proof_pairs = s.num_total_pairs.checked_sub(s.num_non_proof_pairs).ok_or("non_proof_pairs exceeds total_pairs")?;
+        within(len)(s.off_proof_pairs(), proof_pairs, size_of::<Words>(), "proof node pairs")?;
         Ok(s)
     }
 }
@@ -891,6 +998,26 @@ impl std::ops::Deref for ConstSection<'_> {
     fn deref(&self) -> &ConstSectionLayout {
         &self.layout
     }
+}
+
+/// Uninterned constant record decoded from `Section::Constants` without touching `Store` or proof expression nodes.
+pub(crate) struct RawConstRecord {
+    pub(crate) name: u32,
+    pub(crate) lparams: Vec<u32>,
+    pub(crate) ty: u32,
+    pub(crate) unsafe_: bool,
+    pub(crate) kind: RawConstKind,
+}
+
+pub(crate) enum RawConstKind {
+    Axiom,
+    Def { value: u32, hints: Hints, all: Vec<u32>, partial: bool },
+    Thm { value: u32, all: Vec<u32> },
+    Opaque { value: u32, all: Vec<u32> },
+    Quot(u8),
+    Induct { nparams: u32, nindices: u32, nnested: u32, all: Vec<u32>, ctors: Vec<u32>, is_rec: bool, reflexive: bool },
+    Ctor { induct: u32, cidx: u32, nparams: u32, nfields: u32 },
+    Rec { all: Vec<u32>, nparams: u32, nindices: u32, nmotives: u32, nminors: u32, rules: Vec<(u32, u32, u32)>, k: bool },
 }
 
 struct Cursor<'a>(&'a [u8], usize);
@@ -958,6 +1085,297 @@ impl<'a> ConstSection<'a> {
     pub(crate) fn structural_count(&self) -> usize { self.num_structural }
     pub(crate) fn non_proof_node_count(&self) -> usize { self.num_non_proof_nodes }
     pub(crate) fn total_node_count(&self) -> usize { self.num_total_nodes }
+    pub(crate) fn name_count(&self) -> usize { self.num_names }
+    pub(crate) fn level_count(&self) -> usize { self.num_levels }
+
+    pub(crate) fn raw_name(&self, id: u32) -> Result<(u32, bool, u64), String> {
+        if (id as usize) >= self.num_names {
+            return Err(format!("constants section: name id {id} out of range {}", self.num_names));
+        }
+        let ln = self.name_node(id);
+        Ok((ln.pre, ln.num != 0, ln.val))
+    }
+
+    pub(crate) fn raw_sym(&self, sym_id: u32) -> Result<&'a str, String> {
+        if (sym_id as usize) >= self.num_syms {
+            return Err(format!("constants section: symbol id {sym_id} out of range {}", self.num_syms));
+        }
+        let start = if sym_id == 0 { 0 } else { self.u32_at(self.off_sym_ends, sym_id as usize - 1) as usize };
+        let end = self.u32_at(self.off_sym_ends, sym_id as usize) as usize;
+        let lo = self.off_sym_bytes.checked_add(start).ok_or("symbol offset overflow")?;
+        let hi = self.off_sym_bytes.checked_add(end).ok_or("symbol offset overflow")?;
+        if start > end || hi > self.bytes.len() {
+            return Err(format!("constants section: symbol {sym_id} slice {lo}..{hi} out of bounds"));
+        }
+        std::str::from_utf8(&self.bytes[lo..hi]).map_err(|e| format!("constants section: invalid UTF-8 symbol: {e}"))
+    }
+
+    pub(crate) fn raw_level(&self, id: u32) -> Result<(u32, u32, u32), String> {
+        if (id as usize) >= self.num_levels {
+            return Err(format!("constants section: level id {id} out of range {}", self.num_levels));
+        }
+        let ll = self.level_node(id);
+        Ok((ll.tag, ll.a, ll.b))
+    }
+
+    pub(crate) fn raw_level_list_ids(&self, id: u32, out: &mut smallvec::SmallVec<[u32; 8]>) -> Result<(), String> {
+        out.clear();
+        if id == 0 {
+            return Ok(());
+        }
+        if (id as usize) >= self.num_level_lists {
+            return Err(format!("constants section: level list id {id} out of range {}", self.num_level_lists));
+        }
+        let p = self.off_level_lists + (id as usize) * 8;
+        let start = u32::from_le_bytes(self.bytes[p..p + 4].try_into().unwrap()) as usize;
+        let len = u32::from_le_bytes(self.bytes[p + 4..p + 8].try_into().unwrap()) as usize;
+        let end = start.checked_add(len).ok_or("level list overflow")?;
+        if end > self.num_level_list_data {
+            return Err(format!("constants section: level list {start}..{end} out of range {}", self.num_level_list_data));
+        }
+        for i in start..end {
+            out.push(self.u32_at(self.off_level_list_data, i));
+        }
+        Ok(())
+    }
+
+    /// Term `id`'s node, with the numbers of its parts as the section has them, or why there is none ([`ConstSection::node`]).
+    pub(crate) fn raw_expr_node(&self, id: u32) -> Result<E, String> {
+        self.node(id).map(|n| n.view()).map_err(|why| format!("constants section: term {id}: {why}"))
+    }
+
+    fn checked_u32_at(&self, off: usize, i: usize) -> Result<u32, String> {
+        let p = off.checked_add(i.checked_mul(4).ok_or("u32 offset overflow")?).ok_or("u32 offset overflow")?;
+        let end = p.checked_add(4).ok_or("u32 offset overflow")?;
+        if end > self.bytes.len() {
+            return Err("constants section: u32 out of bounds".into());
+        }
+        Ok(u32::from_le_bytes(self.bytes[p..end].try_into().unwrap()))
+    }
+
+    pub(crate) fn raw_bignat(&self, id: u32) -> Result<BigUint, String> {
+        if (id as usize) >= self.num_bignats {
+            return Err(format!("constants section: bignat id {id} out of range {}", self.num_bignats));
+        }
+        let off = self.checked_u32_at(self.pool_base(0), id as usize)? as usize;
+        let base = self.pool_base(1).checked_add(off).ok_or("bignat offset overflow")?;
+        let len = self.checked_u32_at(base, 0)? as usize;
+        let lo = base + 4;
+        let hi = lo.checked_add(len).ok_or("bignat len overflow")?;
+        if hi > self.bytes.len() {
+            return Err("constants section: bignat out of bounds".into());
+        }
+        Ok(BigUint::from_bytes_le(&self.bytes[lo..hi]))
+    }
+
+    pub(crate) fn raw_str_lit(&self, id: u32) -> Result<&'a str, String> {
+        if (id as usize) >= self.num_strs {
+            return Err(format!("constants section: string literal id {id} out of range {}", self.num_strs));
+        }
+        let off = self.checked_u32_at(self.pool_base(2), id as usize)? as usize;
+        let base = self.pool_base(3).checked_add(off).ok_or("str lit offset overflow")?;
+        let len = self.checked_u32_at(base, 0)? as usize;
+        let lo = base + 4;
+        let hi = lo.checked_add(len).ok_or("str lit len overflow")?;
+        if hi > self.bytes.len() {
+            return Err("constants section: string literal out of bounds".into());
+        }
+        std::str::from_utf8(&self.bytes[lo..hi]).map_err(|e| format!("constants section: invalid UTF-8 literal: {e}"))
+    }
+
+    pub(crate) fn raw_const_record(&self, idx: usize) -> Result<RawConstRecord, String> {
+        if idx >= self.num_consts {
+            return Err(format!("constants section: const index {idx} out of range {}", self.num_consts));
+        }
+        let off = self.u32_at(self.off_const_offsets, idx) as usize;
+        let mut at = self.off_const_records.checked_add(off).ok_or("const record offset overflow")?;
+        let read_u32 = |at: &mut usize| -> Result<u32, String> {
+            let end = at.checked_add(4).ok_or("record cursor overflow")?;
+            if end > self.bytes.len() {
+                return Err("constants section: truncated constant record".into());
+            }
+            let x = u32::from_le_bytes(self.bytes[*at..end].try_into().unwrap());
+            *at = end;
+            Ok(x)
+        };
+        let read_u32s = |at: &mut usize| -> Result<Vec<u32>, String> {
+            let n = read_u32(at)? as usize;
+            let bytes_need = n.checked_mul(4).ok_or("u32 vec overflow")?;
+            if at.checked_add(bytes_need).is_none_or(|e| e > self.bytes.len()) {
+                return Err("constants section: truncated u32 list".into());
+            }
+            let mut v = Vec::with_capacity(n);
+            for _ in 0..n {
+                v.push(read_u32(at)?);
+            }
+            Ok(v)
+        };
+        let name = read_u32(&mut at)?;
+        let lparams = read_u32s(&mut at)?;
+        let ty = read_u32(&mut at)?;
+        let flags = read_u32(&mut at)?;
+        let kind_tag = flags & 0xff;
+        let unsafe_ = (flags & (1 << 8)) != 0;
+        let kind = match kind_tag {
+            0 => RawConstKind::Axiom,
+            1 => {
+                let partial = (flags & (1 << 9)) != 0;
+                let hkind = (flags >> 10) & 3;
+                let value = read_u32(&mut at)?;
+                let hints = match hkind {
+                    0 => Hints::Opaque,
+                    1 => Hints::Abbrev,
+                    _ => Hints::Regular(read_u32(&mut at)?),
+                };
+                let all = read_u32s(&mut at)?;
+                RawConstKind::Def { value, hints, all, partial }
+            }
+            2 => {
+                if unsafe_ {
+                    return Err(
+                        "constants section: theorem record carries unsupported unsafe flag (rebuild with a current Leap)".into(),
+                    );
+                }
+                let value = read_u32(&mut at)?;
+                let all = read_u32s(&mut at)?;
+                RawConstKind::Thm { value, all }
+            }
+            3 => {
+                let value = read_u32(&mut at)?;
+                let all = read_u32s(&mut at)?;
+                RawConstKind::Opaque { value, all }
+            }
+            4 => {
+                if unsafe_ {
+                    return Err(
+                        "constants section: quotient record carries unsupported unsafe flag (rebuild with a current Leap)".into(),
+                    );
+                }
+                RawConstKind::Quot(((flags >> 16) & 0xff) as u8)
+            }
+            5 => {
+                let is_rec = (flags & (1 << 9)) != 0;
+                let reflexive = (flags & (1 << 10)) != 0;
+                let nparams = read_u32(&mut at)?;
+                let nindices = read_u32(&mut at)?;
+                let nnested = read_u32(&mut at)?;
+                let all = read_u32s(&mut at)?;
+                let ctors = read_u32s(&mut at)?;
+                RawConstKind::Induct { nparams, nindices, nnested, all, ctors, is_rec, reflexive }
+            }
+            6 => {
+                let induct = read_u32(&mut at)?;
+                let cidx = read_u32(&mut at)?;
+                let nparams = read_u32(&mut at)?;
+                let nfields = read_u32(&mut at)?;
+                RawConstKind::Ctor { induct, cidx, nparams, nfields }
+            }
+            7 => {
+                let k = (flags & (1 << 9)) != 0;
+                let nparams = read_u32(&mut at)?;
+                let nindices = read_u32(&mut at)?;
+                let nmotives = read_u32(&mut at)?;
+                let nminors = read_u32(&mut at)?;
+                let all = read_u32s(&mut at)?;
+                let nrules = read_u32(&mut at)? as usize;
+                let bytes_need = nrules.checked_mul(12).ok_or("recursor rules overflow")?;
+                if at.checked_add(bytes_need).is_none_or(|e| e > self.bytes.len()) {
+                    return Err("constants section: truncated recursor rules".into());
+                }
+                let mut rules = Vec::with_capacity(nrules);
+                for _ in 0..nrules {
+                    let ctor = read_u32(&mut at)?;
+                    let nfields = read_u32(&mut at)?;
+                    let rhs = read_u32(&mut at)?;
+                    rules.push((ctor, nfields, rhs));
+                }
+                RawConstKind::Rec { all, nparams, nindices, nmotives, nminors, rules, k }
+            }
+            t => return Err(format!("constants section: unknown constant kind tag {t}")),
+        };
+        Ok(RawConstRecord { name, lparams, ty, unsafe_, kind })
+    }
+
+    /// Zero-allocation summary of constant `idx` for fast cone indexing: skips unsafe and partial definitions and
+    /// returns `(name_id, is_thm, group_head)` without decoding `lparams`, `ty`, `value`, `ctors`, or `rules`.
+    /// `group_head`: `None` = standalone, `Some(u32::MAX)` = `Quot` family, `Some(id)` = inductive/mutual head name ID.
+    pub(crate) fn raw_const_index_entry(&self, idx: usize) -> Result<Option<(u32, bool, Option<u32>)>, String> {
+        if idx >= self.num_consts {
+            return Err(format!("constants section: const index {idx} out of range {}", self.num_consts));
+        }
+        let off = self.u32_at(self.off_const_offsets, idx) as usize;
+        let mut at = self.off_const_records.checked_add(off).ok_or("const record offset overflow")?;
+        let read_u32 = |at: &mut usize| -> Result<u32, String> {
+            let end = at.checked_add(4).ok_or("record cursor overflow")?;
+            if end > self.bytes.len() {
+                return Err("constants section: truncated constant record".into());
+            }
+            let x = u32::from_le_bytes(self.bytes[*at..end].try_into().unwrap());
+            *at = end;
+            Ok(x)
+        };
+        let skip_u32s = |at: &mut usize, count: usize| -> Result<(), String> {
+            let bytes_need = count.checked_mul(4).ok_or("u32 skip overflow")?;
+            let end = at.checked_add(bytes_need).ok_or("u32 skip overflow")?;
+            if end > self.bytes.len() {
+                return Err("constants section: truncated u32 list".into());
+            }
+            *at = end;
+            Ok(())
+        };
+        let name = read_u32(&mut at)?;
+        let n_lparams = read_u32(&mut at)? as usize;
+        skip_u32s(&mut at, n_lparams + 1)?; // lparams + ty
+        let flags = read_u32(&mut at)?;
+        let kind_tag = flags & 0xff;
+        let unsafe_ = (flags & (1 << 8)) != 0;
+        if unsafe_ && matches!(kind_tag, 2 | 4) {
+            return Err(format!(
+                "constants section: record kind {kind_tag} carries unsupported unsafe flag (rebuild with a current Leap)"
+            ));
+        }
+        if unsafe_ {
+            return Ok(None);
+        }
+        match kind_tag {
+            0 => Ok(Some((name, false, None))),
+            1 => {
+                if (flags & (1 << 9)) != 0 {
+                    return Ok(None); // partial
+                }
+                let hkind = (flags >> 10) & 3;
+                skip_u32s(&mut at, if hkind >= 2 { 2 } else { 1 })?; // value (+ regular height)
+                let n_all = read_u32(&mut at)?;
+                let gk = if n_all > 1 { Some(read_u32(&mut at)?) } else { None };
+                Ok(Some((name, false, gk)))
+            }
+            2 => Ok(Some((name, true, None))),
+            3 => {
+                skip_u32s(&mut at, 1)?; // value
+                let n_all = read_u32(&mut at)?;
+                let gk = if n_all > 1 { Some(read_u32(&mut at)?) } else { None };
+                Ok(Some((name, false, gk)))
+            }
+            4 => Ok(Some((name, false, Some(u32::MAX)))),
+            5 => {
+                skip_u32s(&mut at, 3)?; // nparams, nindices, nnested
+                let n_all = read_u32(&mut at)?;
+                let head = if n_all > 0 { read_u32(&mut at)? } else { name };
+                Ok(Some((name, false, Some(head))))
+            }
+            6 => {
+                let induct = read_u32(&mut at)?;
+                Ok(Some((name, false, Some(induct))))
+            }
+            7 => {
+                skip_u32s(&mut at, 4)?; // nparams, nindices, nmotives, nminors
+                let n_all = read_u32(&mut at)?;
+                let head = if n_all > 0 { read_u32(&mut at)? } else { name };
+                Ok(Some((name, false, Some(head))))
+            }
+            t => Err(format!("constants section: unknown constant kind tag {t}")),
+        }
+    }
 
     /// Prefault only the name-table and declaration-name prefix pages of this section without touching constant bodies
     /// or expression nodes (for parallel cold-disk indexing in `deps_snapshot`).
@@ -1017,10 +1435,38 @@ impl<'a> ConstSection<'a> {
         bytemuck::pod_read_unaligned(&self.bytes[p..p + size_of::<LocalLevel>()])
     }
 
+    /// Where node `id` lies.
+    #[inline]
+    fn node_at(&self, id: u32) -> usize { self.off_packed_nodes + (id as usize) * size_of::<Words>() }
+
+    /// Where pair `pair` of the nodes lies.
+    #[inline]
+    fn pair_at(&self, pair: u32) -> usize {
+        match (pair as usize).checked_sub(self.num_non_proof_pairs) {
+            None => self.off_pairs + (pair as usize) * size_of::<Words>(),
+            Some(of_proofs) => self.off_proof_pairs() + of_proofs * size_of::<Words>(),
+        }
+    }
+
+    /// Node `id`, or why there is none: past the section's nodes, with pairs that are not of its part of them (the non-proof nodes', the
+    /// proof nodes'), or past the bytes that there are.
+    #[inline]
+    fn node(&self, id: u32) -> Result<Node, &'static str> {
+        let words = |p: usize| -> Result<Words, &'static str> {
+            self.bytes.get(p..p + size_of::<Words>()).map(bytemuck::pod_read_unaligned).ok_or("past the bytes that there are")
+        };
+        if id as usize >= self.num_total_nodes { return Err("past the section's terms"); }
+        let pairs = if (id as usize) < self.num_non_proof_nodes { 0..self.num_non_proof_pairs } else { self.num_non_proof_pairs..self.num_total_pairs };
+        unpack_node(words(self.node_at(id))?, |pair| if pairs.contains(&(pair as usize)) { words(self.pair_at(pair)) } else { Err("a pair of words that is not its part's") })
+    }
+
+    /// Node `id` of a section that is trusted to have it.
     #[inline]
     fn expr_node(&self, id: u32) -> Node {
-        let p = self.off_nodes + (id as usize) * size_of::<Node>();
-        bytemuck::pod_read_unaligned(&self.bytes[p..p + size_of::<Node>()])
+        #[cold]
+        #[inline(never)]
+        fn refused(id: u32, why: &str) -> ! { panic!("constants section: term {id}: {why}") }
+        self.node(id).unwrap_or_else(|why| refused(id, why))
     }
 
     pub(crate) fn decode_name(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Name {
@@ -1028,11 +1474,12 @@ impl<'a> ConstSection<'a> {
         if let Some(&n) = memo.names.get(&id) { return n; }
         let mut chain = smallvec::SmallVec::<[u32; 8]>::new();
         let mut cur = id;
-        while cur != 0 && !memo.names.contains_key(&cur) {
+        let mut pre = loop {
             chain.push(cur);
             cur = self.name_node(cur).pre;
-        }
-        let mut pre = if cur == 0 { Name::ANON } else { memo.names[&cur] };
+            if cur == 0 { break Name::ANON; }
+            if let Some(&n) = memo.names.get(&cur) { break n; }
+        };
         for cur in chain.into_iter().rev() {
             let ln = self.name_node(cur);
             pre = if ln.num == 0 {
@@ -1050,7 +1497,7 @@ impl<'a> ConstSection<'a> {
         sink.rename_decl(n)
     }
 
-    fn decode_level(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Level {
+    pub(crate) fn decode_level(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Level {
         if id == 0 { return LevelStore::ZERO; }
         if let Some(&l) = memo.levels.get(&id) { return l; }
         let mut stack = vec![(id, false)];
@@ -1080,7 +1527,7 @@ impl<'a> ConstSection<'a> {
         memo.levels[&id]
     }
 
-    fn decode_level_list(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Levels {
+    pub(crate) fn decode_level_list(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Levels {
         if id == 0 { return Levels(0); }
         if let Some(&us) = memo.level_lists.get(&id) { return us; }
         let p = self.off_level_lists + (id as usize) * 8;
@@ -1096,23 +1543,17 @@ impl<'a> ConstSection<'a> {
         self.off_pools + self.u32_at(self.off_pools, slot) as usize
     }
 
-    fn decode_bignat(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> u32 {
+    pub(crate) fn decode_bignat(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> u32 {
         if let Some(&i) = memo.bignats.get(&id) { return i; }
-        let off = self.u32_at(self.pool_base(0), id as usize) as usize;
-        let mut c = Cursor(self.bytes, self.pool_base(1) + off);
-        let len = c.u32() as usize;
-        let n = BigUint::from_bytes_le(c.take(len));
+        let n = BigUint::from_bytes_le(self.bignat(id));
         let i = sink.intern_bignat(n);
         memo.bignats.insert(id, i);
         i
     }
 
-    fn decode_str_lit(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> u32 {
+    pub(crate) fn decode_str_lit(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> u32 {
         if let Some(&i) = memo.strs.get(&id) { return i; }
-        let off = self.u32_at(self.pool_base(2), id as usize) as usize;
-        let mut c = Cursor(self.bytes, self.pool_base(3) + off);
-        let len = c.u32() as usize;
-        let s: Box<str> = std::str::from_utf8(c.take(len)).expect("UTF-8 literal").into();
+        let s: Box<str> = std::str::from_utf8(self.str_lit(id)).expect("UTF-8 literal").into();
         let i = sink.intern_str(s);
         memo.strs.insert(id, i);
         i
@@ -1163,6 +1604,7 @@ impl<'a> ConstSection<'a> {
         let mut out = Vec::new();
         let mut stack = vec![root];
         while let Some(i) = stack.pop() {
+            crate::units::unit(crate::units::Path::Traverse);
             if !nodes.insert(i) { continue; }
             let n = match self.expr_node(i).view() {
                 E::Const(n, _) => n,
@@ -1183,21 +1625,46 @@ impl<'a> ConstSection<'a> {
     }
 
     pub(crate) fn decode_expr(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Expr {
-        if let Some(&e) = memo.exprs.get(&id) { return e; }
-        let mut stack = vec![(id, false)];
+        // Postorder traversal of the section DAG. A visit supplies one result, either
+        // from the memo or from interning the node after all its children. Carry those
+        // results to the parent so finishing it needs no further memo lookups. A node is
+        // unpacked once: those whose children are under way wait in `open`, the last on top.
+        let mut stack = smallvec::SmallVec::<[(u32, bool); 16]>::new();
+        let mut open = smallvec::SmallVec::<[Node; 16]>::new();
+        let mut values = smallvec::SmallVec::<[Expr; 8]>::new();
+        stack.push((id, false));
         while let Some((x, ready)) = stack.pop() {
-            if memo.exprs.contains_key(&x) { continue; }
-            let node = self.expr_node(x).view();
+            if !ready && let Some(&e) = memo.exprs.get(&x) {
+                values.push(e);
+                continue;
+            }
+            let read = if ready { open.pop().expect("a node whose children are done") } else { self.expr_node(x) };
+            let node = read.view();
             if !ready {
-                stack.push((x, true));
                 match node {
-                    E::App(f, a) => { stack.push((a.0, false)); stack.push((f.0, false)); }
-                    E::Lam(_, _, t, b) | E::Pi(_, _, t, b) => { stack.push((b.0, false)); stack.push((t.0, false)); }
-                    E::Let(_, t, v, b, _) => { stack.push((b.0, false)); stack.push((v.0, false)); stack.push((t.0, false)); }
-                    E::Proj(_, _, y) | E::MData(_, y) => stack.push((y.0, false)),
+                    E::App(f, a) | E::Lam(_, _, f, a) | E::Pi(_, _, f, a) => {
+                        open.push(read);
+                        stack.push((x, true));
+                        stack.push((a.0, false));
+                        stack.push((f.0, false));
+                        continue;
+                    }
+                    E::Let(_, t, v, b, _) => {
+                        open.push(read);
+                        stack.push((x, true));
+                        stack.push((b.0, false));
+                        stack.push((v.0, false));
+                        stack.push((t.0, false));
+                        continue;
+                    }
+                    E::Proj(_, _, y) | E::MData(_, y) => {
+                        open.push(read);
+                        stack.push((x, true));
+                        stack.push((y.0, false));
+                        continue;
+                    }
                     _ => {}
                 }
-                continue;
             }
             let e = match node {
                 E::BVar(i) => E::BVar(i),
@@ -1206,25 +1673,40 @@ impl<'a> ConstSection<'a> {
                 E::Str(i) => E::Str(self.decode_str_lit(i, sink, memo)),
                 E::Sort(l) => E::Sort(self.decode_level(l.0, sink, memo)),
                 E::Const(n, us) => E::Const(self.decode_decl_name(n.0, sink, memo), self.decode_level_list(us.0, sink, memo)),
-                E::App(f, a) => E::App(memo.exprs[&f.0], memo.exprs[&a.0]),
-                E::Lam(n, bi, t, b) => E::Lam(self.decode_name(n.0, sink, memo), bi, memo.exprs[&t.0], memo.exprs[&b.0]),
-                E::Pi(n, bi, t, b) => E::Pi(self.decode_name(n.0, sink, memo), bi, memo.exprs[&t.0], memo.exprs[&b.0]),
-                E::Let(n, t, v, b, nd) => E::Let(self.decode_name(n.0, sink, memo), memo.exprs[&t.0], memo.exprs[&v.0], memo.exprs[&b.0], nd),
-                E::Proj(s, idx, y) => {
+                E::App(_, _) => {
+                    let a = values.pop().unwrap();
+                    E::App(values.pop().unwrap(), a)
+                }
+                E::Lam(n, bi, _, _) => {
+                    let b = values.pop().unwrap();
+                    E::Lam(self.decode_name(n.0, sink, memo), bi, values.pop().unwrap(), b)
+                }
+                E::Pi(n, bi, _, _) => {
+                    let b = values.pop().unwrap();
+                    E::Pi(self.decode_name(n.0, sink, memo), bi, values.pop().unwrap(), b)
+                }
+                E::Let(n, _, _, _, nd) => {
+                    let b = values.pop().unwrap();
+                    let v = values.pop().unwrap();
+                    E::Let(self.decode_name(n.0, sink, memo), values.pop().unwrap(), v, b, nd)
+                }
+                E::Proj(s, idx, _) => {
                     let s = self.decode_decl_name(s.0, sink, memo);
                     let idx = match idx {
                         ProjIndex::Small(i) => ProjIndex::Small(i),
                         ProjIndex::Big(i) => ProjIndex::Big(self.decode_bignat(i, sink, memo)),
                     };
-                    E::Proj(s, idx, memo.exprs[&y.0])
+                    E::Proj(s, idx, values.pop().unwrap())
                 }
-                E::MData(kv, y) => E::MData(self.decode_kv(kv.0, sink, memo), memo.exprs[&y.0]),
+                E::MData(kv, _) => E::MData(self.decode_kv(kv.0, sink, memo), values.pop().unwrap()),
                 E::FVar(_) | E::MVar(_) => unreachable!("no fvars or mvars in constants section"),
             };
             let expr = sink.intern_node(Node::of(e));
             memo.exprs.insert(x, expr);
+            values.push(expr);
         }
-        memo.exprs[&id]
+        debug_assert_eq!(values.len(), 1);
+        values.pop().unwrap()
     }
 
     /// Constant `idx`'s kind as [`ConstSection::decode_const`] reads it ([`Kind::tag`]), without decoding its names or
@@ -1242,10 +1724,188 @@ impl<'a> ConstSection<'a> {
         c.u32s().into_iter().map(|id| self.decode_decl_name(id, sink, memo)).collect()
     }
 
+    /// The nodes of constant `idx`'s own terms besides its type: a definition's, theorem's or opaque constant's value, or
+    /// the right-hand sides of a recursor's rules, in their order.
+    pub(crate) fn value_nodes(&self, idx: usize) -> Vec<u32> {
+        let RecordHead { flags, rest: mut c, .. } = self.record_head(idx);
+        match flags & 0xff {
+            1..=3 => vec![c.u32()],
+            7 => {
+                // nparams, nindices, nmotives, nminors
+                for _ in 0..4 { c.u32(); }
+                c.u32s();
+                // Each rule: its constructor, number of fields and right-hand side.
+                (0..c.u32()).map(|_| { c.u32(); c.u32(); c.u32() }).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Constant `idx`'s undecoded type node id and flags word, without decoding its names or terms.
     pub(crate) fn const_type_and_flags(&self, idx: usize) -> (u32, u32) {
         let head = self.record_head(idx);
         (head.ty, head.flags)
+    }
+
+    /// Body node of a safe, non-partial definition, in this section's numbering.
+    pub(crate) fn definition_node(&self, idx: usize) -> Option<u32> {
+        let mut h = self.record_head(idx);
+        (h.flags & 0x3ff == 1).then(|| h.rest.u32())
+    }
+
+    /// Whether constant `idx` is a non-partial definition (`Kind::Def` with `!partial`).
+    #[inline]
+    pub(crate) fn is_non_partial_def(&self, idx: usize) -> bool {
+        let flags = self.record_head(idx).flags;
+        (flags & 0xff) == 1 && (flags & (1 << 9)) == 0
+    }
+
+    pub(crate) fn layout(&self) -> ConstSectionLayout { self.layout }
+
+    /// Level node `id`, its operands and name as nodes of the section.
+    pub(crate) fn level_view(&self, id: u32) -> LNode {
+        if id == 0 { return LNode::Zero; }
+        let LocalLevel { tag, a, b } = self.level_node(id);
+        match tag {
+            1 => LNode::Succ(Level(a)),
+            2 => LNode::Max(Level(a), Level(b)),
+            3 => LNode::IMax(Level(a), Level(b)),
+            4 => LNode::Param(Name(a)),
+            t => panic!("unknown local level tag {t}"),
+        }
+    }
+
+    /// The level nodes of the list `id`.
+    pub(crate) fn level_list(&self, id: u32) -> impl ExactSizeIterator<Item = u32> + use<'a> {
+        let section = *self;
+        let (start, len) = if id == 0 { (0, 0) } else {
+            let entry = self.off_level_lists + id as usize * 8;
+            (self.u32_at(entry, 0) as usize, self.u32_at(entry, 1) as usize)
+        };
+        (start..start + len).map(move |i| section.u32_at(section.off_level_list_data, i))
+    }
+
+    /// The bytes of the big number `id`, from the lowest.
+    pub(crate) fn bignat(&self, id: u32) -> &'a [u8] { self.pooled(0, id) }
+
+    /// The bytes of the string literal `id`.
+    pub(crate) fn str_lit(&self, id: u32) -> &'a [u8] { self.pooled(2, id) }
+
+    /// Entry `id` of the pool whose offsets are at `slot` and whose bytes follow them.
+    fn pooled(&self, slot: usize, id: u32) -> &'a [u8] {
+        let offset = self.u32_at(self.pool_base(slot), id as usize) as usize;
+        let mut c = Cursor(self.bytes, self.pool_base(slot + 1) + offset);
+        let len = c.u32() as usize;
+        c.take(len)
+    }
+
+    /// The node of theorem `idx`'s proof.
+    pub(crate) fn proof(&self, idx: usize) -> Option<u32> {
+        let RecordHead { flags, rest: mut c, .. } = self.record_head(idx);
+        (flags & 0xff == 2).then(|| c.u32())
+    }
+
+    /// The nodes of constant `idx`'s terms, but for a theorem's proof, a rule's constructor by its name's node.
+    pub(crate) fn terms(&self, idx: usize) -> crate::kernel::recorded::Terms<u32> {
+        let RecordHead { ty, flags, rest: mut c, .. } = self.record_head(idx);
+        let mut terms = crate::kernel::recorded::Terms { ty, value: None, rules: Vec::new() };
+        match flags & 0xff {
+            1 | 3 => terms.value = Some(c.u32()),
+            7 => {
+                c.take(4 * 4);
+                c.u32s();
+                terms.rules = (0..c.u32()).map(|_| {
+                    let constructor = c.u32();
+                    c.u32();
+                    (constructor, c.u32())
+                }).collect();
+            }
+            _ => {}
+        }
+        terms
+    }
+
+    /// Name node `id`'s prefix, a node before it, and its last component. Node 0 is the anonymous name.
+    pub(crate) fn name_part(&self, id: u32) -> (u32, crate::kernel::recorded::Part<'a>) {
+        let node = self.name_node(id);
+        (node.pre, if node.num == 0 { crate::kernel::recorded::Part::Str(self.sym_str(node.val as u32)) } else { crate::kernel::recorded::Part::Num(node.val) })
+    }
+
+    /// The name and the number of universe parameters in constant `idx`'s record, which its entry in the index repeats.
+    pub(crate) fn record_name_and_lparams(&self, idx: usize) -> (u32, u32) {
+        let mut head = self.record_head(idx);
+        (head.name, head.lparams.u32())
+    }
+
+    /// Where constant `idx`'s flags word is in the section.
+    pub(crate) fn flags_at(&self, idx: usize) -> usize {
+        self.record_head(idx).rest.1 - 4
+    }
+
+    /// What the section records of constant `idx` but its terms and its block, its names' nodes as `name` numbers them.
+    pub(crate) fn recorded(&self, idx: usize, mut name: impl FnMut(u32, crate::kernel::recorded::Role) -> u32) -> crate::kernel::recorded::Recorded {
+        use crate::kernel::recorded::{Kind, Recorded, Role::{Declaration, Parameter}};
+        let RecordHead { mut lparams, flags, rest: mut c, .. } = self.record_head(idx);
+        let lparams = lparams.u32s().into_iter().map(|id| name(id, Parameter)).collect();
+        let kind = match flags & 0xff {
+            0 => Kind::Axiom,
+            1 => {
+                c.u32();
+                let hints = match (flags >> 10) & 3 {
+                    0 => Hints::Opaque,
+                    1 => Hints::Abbrev,
+                    _ => Hints::Regular(c.u32()),
+                };
+                Kind::Definition { partial: flags & (1 << 9) != 0, hints }
+            }
+            2 => Kind::Theorem,
+            3 => Kind::Opaque,
+            4 => Kind::Quotient(((flags >> 16) & 0xff) as u8),
+            5 => {
+                let (params, indices, nested) = (c.u32(), c.u32(), c.u32());
+                let all = c.u32s().into_iter().map(|id| name(id, Declaration)).collect();
+                let constructors = c.u32s().into_iter().map(|id| name(id, Declaration)).collect();
+                Kind::Inductive { params, indices, nested, recursive: flags & (1 << 9) != 0, reflexive: flags & (1 << 10) != 0, all, constructors }
+            }
+            6 => Kind::Constructor { induct: name(c.u32(), Declaration), index: c.u32(), params: c.u32(), fields: c.u32() },
+            7 => {
+                let (params, indices, motives, minors) = (c.u32(), c.u32(), c.u32(), c.u32());
+                c.u32s();
+                let rules = (0..c.u32()).map(|_| {
+                    let rule = (name(c.u32(), Declaration), c.u32());
+                    c.u32();
+                    rule
+                }).collect();
+                Kind::Recursor { params, indices, motives, minors, k: flags & (1 << 9) != 0, rules }
+            }
+            t => panic!("unknown constant kind tag {t}"),
+        };
+        Recorded { lparams, unsafe_: flags & (1 << 8) != 0, kind }
+    }
+
+    /// Decode name node `id` into a [`crate::kernel::worker::WireName`] without interning into `Names`.
+    fn decode_wire_name(&self, id: u32) -> crate::kernel::worker::WireName {
+        let mut chain = Vec::new();
+        let mut cur = id;
+        while cur != 0 {
+            let ln = self.name_node(cur);
+            if ln.num == 0 {
+                chain.push(crate::kernel::worker::Component::Str(self.sym_str(ln.val as u32).to_owned()));
+            } else {
+                chain.push(crate::kernel::worker::Component::Num(ln.val));
+            }
+            cur = ln.pre;
+        }
+        chain.reverse();
+        chain
+    }
+
+    /// Structural names of non-partial definitions in this section that appear in `visibility["axioms"]`,
+    /// reading only constant record headers (no types, bodies, or proofs decoded).
+    pub(crate) fn unexposed_defs(&self, visibility: &serde_json::Value) -> Vec<crate::kernel::worker::WireName> {
+        super::artifacts::unexposed_names(visibility, (0..self.num_consts)
+            .filter(|&idx| self.is_non_partial_def(idx))
+            .map(|idx| self.decode_wire_name(self.record_head(idx).name)))
     }
 
     /// View expression node `id` in place without decoding into a [`Store`].
@@ -1258,6 +1918,36 @@ impl<'a> ConstSection<'a> {
     #[inline]
     pub(crate) fn level_maybe_zero(&self, id: u32) -> bool {
         id == 0 || matches!(self.level_node(id).tag, 2 | 3)
+    }
+
+    /// Whether level node `id` is syntactically `Level.succ _`, hence strictly positive under every
+    /// universe instantiation.
+    #[inline]
+    pub(crate) fn level_is_succ(&self, id: u32) -> bool {
+        id != 0 && self.level_node(id).tag == 1
+    }
+
+    /// Whether level node `id` satisfies `Level.isAlwaysZero` (`Zero`, `Max` of two always-zero
+    /// levels, or `IMax` whose second argument is always zero).
+    #[inline]
+    pub(crate) fn level_is_always_zero(&self, id: u32) -> bool {
+        self.level_is_always_zero_depth(id, 0)
+    }
+
+    fn level_is_always_zero_depth(&self, id: u32, depth: u8) -> bool {
+        if id == 0 {
+            return true;
+        }
+        if depth >= 16 {
+            return true;
+        }
+        let n = self.level_node(id);
+        match n.tag {
+            0 => true,
+            2 => self.level_is_always_zero_depth(n.a, depth + 1) && self.level_is_always_zero_depth(n.b, depth + 1),
+            3 => self.level_is_always_zero_depth(n.b, depth + 1),
+            _ => false,
+        }
     }
 
     /// Canonical structural key of name `id` for duplicate-name detection without interning into `Names`.
@@ -1545,6 +2235,12 @@ impl InternSink for SharedStoreSink<'_> {
     }
 }
 
+/// Of each constant of a `Section::Constants` payload, the node of its proof, if it is a theorem.
+pub(crate) fn proof_nodes(bytes: &[u8]) -> Vec<Option<u32>> {
+    let sec = ConstSection::parse(bytes).expect("random-access constants section");
+    (0..sec.const_count()).map(|i| sec.record_head(i)).map(|mut head| (head.flags & 0xff == 2).then(|| head.rest.u32())).collect()
+}
+
 /// Decode all constants, `wf` and `structural` entries from a random-access `Section::Constants` payload.
 pub(crate) fn read_all(
     st: &mut Store,
@@ -1576,6 +2272,32 @@ pub(crate) fn read_all(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::expr::T_MDATA;
+
+    #[test]
+    fn string_pool_offsets_count_bytes_and_include_each_length_prefix() {
+        let mut st = Store::empty();
+        let texts = ["", "α", "a\0b", "α", "z"];
+        let consts: Vec<_> = texts.iter().enumerate().map(|(i, s)| {
+            let id = st.ex.strs.intern((*s).into());
+            Const {
+                name: st.names.of(&format!("s{i}")), lparams: vec![], ty: st.mk(E::Str(id)),
+                kind: Kind::Axiom, unsafe_: false,
+            }
+        }).collect();
+        let bytes = write(&st, &consts.iter().collect::<Vec<_>>(), &Env::new(Vec::new()));
+        let sec = ConstSection::parse(&bytes).unwrap();
+        let offsets = &bytes[sec.pool_base(2)..sec.pool_base(3)];
+        assert_eq!(offsets, bytemuck::cast_slice::<u32, u8>(&[0, 4, 10, 17]));
+        assert_eq!(sec.pool_base(4) - sec.pool_base(3), 24); // 22 bytes and two padding bytes
+        let reader = Store::empty();
+        let mut memo = DecodeMemo::default();
+        for (i, expected) in texts.into_iter().enumerate() {
+            let c = sec.decode_const(i, None, &mut SharedStoreSink { st: &reader }, &mut memo);
+            let E::Str(id) = reader.ex.get(c.ty) else { panic!("expected a string literal") };
+            assert_eq!(reader.ex.strs[id as usize].as_ref(), expected);
+        }
+    }
 
     #[test]
     fn mapped_fold_visits_projection_then_child_and_deduplicates_names_and_nodes() {
@@ -1602,8 +2324,138 @@ mod tests {
         let Kind::Thm { value, .. } = sec.decode_const(0, Some(0), &mut sink, &mut memo).kind else { unreachable!() };
         let root = value.source().unwrap().1;
         let before = reader.ex.persisted_len();
-        assert_eq!(sec.used_constants(root, &mut sink, &mut memo), expected);
+        // Six distinct nodes and one hit on the shared projection, on both cold and warm name tables.
+        for _ in 0..2 {
+            let visits = || crate::units::by_path()[crate::units::Path::Traverse as usize];
+            let start = visits();
+            assert_eq!(sec.used_constants(root, &mut sink, &mut memo), expected);
+            assert_eq!(visits() - start, 7);
+        }
         assert_eq!(reader.ex.persisted_len(), before);
+    }
+
+    #[test]
+    fn decode_shared_terms_across_a_frozen_memo_preserves_operand_order() {
+        use crate::expr::BI;
+
+        fn terms(st: &mut Store) -> (Expr, Expr) {
+            let name = st.names.of("M.shared");
+            let ty = st.cnst(name, &[]);
+            let n = st.names.of("M.x");
+            let shared = st.proj(name, 1, ty);
+            let mut body = st.nat_lit(37);
+            for _ in 0..1024 {
+                body = st.app(shared, body);
+            }
+            let annotated = st.mark_borrowed(body);
+            let binding = st.mk(E::Let(n, ty, shared, annotated, false));
+            let lam = st.lam(n, BI::Implicit, ty, binding);
+            (shared, st.pi(n, BI::Default, ty, lam))
+        }
+
+        let mut st = Store::empty();
+        let (ty, value) = terms(&mut st);
+        let c = Const {
+            name: st.names.of("M.t"), lparams: vec![], ty,
+            kind: Kind::Thm { value: LazyExpr::ready(value), all: Block::Alone }, unsafe_: false,
+        };
+        let bytes = write(&st, &[&c], &Env::new(Vec::new()));
+        let sec = ConstSection::parse(&bytes).unwrap();
+        let mut reader = Store::empty();
+        let mut memo = DecodeMemo::default();
+        let mut sink = MutStoreSink { st: &mut reader, persist: false, renamed: &FxHashMap::default() };
+        let c = sec.decode_const(0, Some(0), &mut sink, &mut memo);
+        let Kind::Thm { value, .. } = c.kind else { unreachable!() };
+        let root = value.source().unwrap().1;
+        memo.freeze_for_lane();
+        let result = sec.decode_expr(root, &mut sink, &mut memo);
+        assert_eq!(sec.decode_expr(root, &mut sink, &mut memo), result);
+        assert_eq!((c.ty, result), terms(&mut reader));
+    }
+
+    /// Every form of a node, with fields at the bounds of its form and past them, is read as it was packed.
+    #[test]
+    fn packed_nodes_unpack_as_they_were() {
+        let edge = [0, 1, LOW, LOW + 1, u32::MAX];
+        let mut nodes = Vec::new();
+        // Kinds that a term may get one day have to survive too, those that the forms' own number, `WHOLE`, or four bits leave no room for.
+        for kind in (0..=T_MDATA).chain([T_MDATA + 1, WHOLE, WHOLE + 1, 0xff]) {
+            for info in [0, 1, 15, 16, 200] {
+                for a in edge { for b in edge { for c in edge { for d in edge {
+                    let (c, d) = if kind == T_APP { (0, 0) } else { (c, d) };
+                    nodes.push(Node { tag: kind | info << 8, a, b, c, d });
+                } } } }
+            }
+        }
+        let mut pairs = Vec::new();
+        let packed: Vec<Words> = nodes.iter().map(|n| pack_node(n, &mut pairs)).collect();
+        for (n, words) in nodes.iter().zip(packed) {
+            assert_eq!(unpack_node(words, |i| pairs.get(i as usize).copied().ok_or(())), Ok(*n));
+        }
+        // A pair that is not there is an error, whatever form names it.
+        for kind in [T_LAM, T_PI, T_LET, WHOLE] {
+            assert_eq!(unpack_node([kind << 28 | 7, 0], |i| if i == 7 && matches!(kind, T_LET | WHOLE) { Ok([0, 0]) } else { Err(i) }),
+                Err(if matches!(kind, T_LET | WHOLE) { 8 } else { 7 }));
+        }
+        // The forms that terms have take two words and a pair at most, but for `let`.
+        for (n, len) in [(Node { tag: T_APP, a: 5, b: 6, c: 0, d: 0 }, 0), (Node { tag: T_LAM | 1 << 8, a: 5, b: 6, c: 7, d: 0 }, 1),
+            (Node { tag: T_LET, a: 5, b: 6, c: 7, d: 8 }, 2)] {
+            let mut pairs = Vec::new();
+            pack_node(&n, &mut pairs);
+            assert_eq!(pairs.len(), len);
+        }
+    }
+
+    /// A definition's and a proof's functions and `let`s: whole, and in the prefix that a partial artifact has, where the proof's are past the
+    /// cut. A damaged node or number names a pair of the other part, or one past all, and is refused the same in both, never read as another.
+    #[test]
+    fn nodes_and_pairs_are_read_within_their_part_of_the_section() {
+        use crate::expr::BI;
+        fn values(st: &mut Store) -> (Expr, [Expr; 2]) {
+            let nat = st.names.of("Nat");
+            let nat = st.cnst(nat, &[]);
+            (nat, [("x", 1), ("y", 2)].map(|(name, lit)| {
+                let (name, lit, var) = (st.names.of(name), st.nat_lit(lit), st.bvar(0));
+                let body = st.mk(E::Let(name, nat, lit, var, true));
+                st.lam(name, BI::Implicit, nat, body)
+            }))
+        }
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let (nat, [of_def, of_proof]) = values(&mut st);
+        let def = Const { name: st.names.of("M.d"), lparams: vec![], ty: nat, unsafe_: false,
+            kind: Kind::Def { value: of_def, hints: Hints::Regular(1), all: Block::Alone, partial: false } };
+        let thm = Const { name: st.names.of("M.t"), lparams: vec![], ty: prop, unsafe_: false, kind: Kind::Thm { value: LazyExpr::ready(of_proof), all: Block::Alone } };
+        let bytes = write(&st, &[&def, &thm], &Env::new(Vec::new()));
+        let layout = ConstSectionLayout::parse(&bytes).unwrap();
+        let (own, total) = (layout.num_non_proof_nodes as u32, layout.num_total_nodes as u32);
+        assert_eq!((layout.num_non_proof_pairs, layout.num_total_pairs), (3, 6), "a function has one pair, a `let` two");
+        let cut = ConstSectionLayout::proof_nodes_at(&bytes, bytes.len()).unwrap();
+        let whole = |bytes: &[u8], id: u32| ConstSection::from_layout(bytes, ConstSectionLayout::parse(bytes).unwrap()).node(id);
+        let prefix = |bytes: &[u8], id: u32| ConstSection::from_layout(&bytes[..cut], ConstSectionLayout::parse_prefix(&bytes[..cut], bytes.len()).unwrap()).node(id);
+        for id in 0..own { assert_eq!(prefix(&bytes, id), Ok(whole(&bytes, id).unwrap())); }
+        for id in own..total { assert_eq!((whole(&bytes, id).is_ok(), prefix(&bytes, id)), (true, Err("past the bytes that there are"))); }
+        // The number after the last node's is where the proofs' first pair lies.
+        for id in [total, total + 1, u32::MAX] { assert_eq!([whole(&bytes, id), prefix(&bytes, id)], [Err("past the section's terms"); 2]); }
+        // Each part's function and `let`, their pairs put where the other part has its own, half there, past all, and at the end of the numbers.
+        for id in 0..total {
+            let at = layout.off_packed_nodes + id as usize * size_of::<Words>();
+            let [head, _]: Words = bytemuck::pod_read_unaligned(&bytes[at..at + size_of::<Words>()]);
+            let len = match head >> 28 { T_LAM => 1, T_LET => 2, _ => continue };
+            let part = if id < own { 0..3 } else { 3..6 };
+            for place in [0, 1, 2, 3, 4, 5, 6, 7, LOW - 1, LOW] {
+                let mut damaged = bytes.clone();
+                damaged[at..at + 4].copy_from_slice(&((head & !LOW) | place).to_le_bytes());
+                assert_eq!(whole(&damaged, id).is_ok(), part.start <= place && place + len <= part.end, "term {id}, pairs {place}..+{len}");
+                assert_eq!(prefix(&damaged, id), if id < own { whole(&damaged, id) } else { Err("past the bytes that there are") });
+            }
+        }
+        // The terms that are read are those that were written.
+        let sec = ConstSection::parse(&bytes).unwrap();
+        let mut reader = Store::empty();
+        let mut memo = DecodeMemo::default();
+        let decoded = [0, 1].map(|i| sec.decode_expr(sec.value_nodes(i)[0], &mut SharedStoreSink { st: &reader }, &mut memo));
+        assert_eq!(decoded, values(&mut reader).1);
     }
 
     #[test]
@@ -1756,5 +2608,34 @@ mod tests {
             }
         }
         assert_eq!(st2.names.display(sec.decode_const(2, Some(0), &mut SharedStoreSink { st: &st2 }, &mut memo).name), "_private.M.0.d");
+    }
+
+    #[test]
+    fn write_never_sets_unsafe_bit_on_theorem_or_quotient() {
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let thm = Const {
+            name: st.names.of("M.thm"),
+            lparams: vec![],
+            ty: prop,
+            kind: Kind::Thm { value: LazyExpr::ready(prop), all: Block::Alone },
+            unsafe_: true,
+        };
+        let quot = Const {
+            name: st.names.of("Quot"),
+            lparams: vec![],
+            ty: prop,
+            kind: Kind::Quot(0),
+            unsafe_: true,
+        };
+        let bytes = write(&st, &[&thm, &quot], &Env::new(Vec::new()));
+        let sec = ConstSection::parse(&bytes).unwrap();
+        let st2 = Store::empty();
+        let mut memo = DecodeMemo::default();
+        let mut sink = SharedStoreSink { st: &st2 };
+        let dec_thm = sec.decode_const(0, None, &mut sink, &mut memo);
+        let dec_quot = sec.decode_const(1, None, &mut sink, &mut memo);
+        assert!(!dec_thm.unsafe_, "theorem record must not carry unsafe bit");
+        assert!(!dec_quot.unsafe_, "quotient record must not carry unsafe bit");
     }
 }

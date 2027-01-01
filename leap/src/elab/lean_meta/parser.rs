@@ -9,6 +9,7 @@
 //! enclosing parse and the cacheable fields from the context supplied by Lean.
 #![forbid(unsafe_code)]
 use super::lend::Lend;
+use std::sync::Arc;
 use super::syntax::{lean_name_ref, native_name_ref};
 use super::{Meta, MetaHost};
 use crate::core::Core;
@@ -21,7 +22,7 @@ use crate::parse::tokens::TokenTable;
 use lean_rt::interp::{Host, R, Rt, Trap, trap};
 use lean_rt::obj::*;
 use lean_rt::typed::Erased;
-use lean_rt::view::{Array, List, Nat, Opt, Prod, Str};
+use lean_rt::view::{Array, IoResult, List, Nat, Opt, Prod, Str};
 use lean_rt::views::{self as lean, FirstTokensView};
 use std::rc::Rc;
 
@@ -47,11 +48,41 @@ pub struct Parsing<C: Core + 'static> {
     ctxs: Vec<(Obj<lean::DataTrie<Str>>, Ctx)>,
     tokens: Option<(TokenTable, Obj<lean::DataTrie<Str>>)>,
     aliases: Option<Obj<lean::TreeImpl<lean::Name, Any>>>,
+    /// Reusable Lean string objects for the current source file and file name across `run_go` calls.
+    input_cache: Option<(Obj<Str>, Obj<Str>)>,
+    /// Last `FileMap.ofString` result, keyed by the owned `Obj<Str>` heap address (which cannot be
+    /// recycled while this cache holds an owned reference).
+    pub(super) file_map_cache: Option<(Obj<Str>, Obj<lean::FileMap>)>,
+    /// Last successful header in this task's command. A hit consumes fewer heartbeats, so
+    /// switching tasks must preserve the caller's entry and start each child with an empty one.
+    pub(super) parsed_header: Option<(Obj<Str>, usize, Obj<lean::ModuleHeader>)>,
+    /// Cached `KeyedDeclsAttribute` handles and `(state_addr, kind) -> is_standard` checks for native
+    /// `ppCategory` / `parenthesizeCategory` / `formatCategory`.
+    pub(super) pp_attrs: super::syntax::PrettyAttrCache,
 }
 
 impl<C: Core + 'static> Default for Parsing<C> {
     fn default() -> Self {
-        Parsing { native: Rc::default(), ctxs: Vec::new(), tokens: None, aliases: None }
+        Parsing {
+            native: Rc::default(),
+            ctxs: Vec::new(),
+            tokens: None,
+            aliases: None,
+            input_cache: None,
+            file_map_cache: None,
+            parsed_header: None,
+            pp_attrs: Default::default(),
+        }
+    }
+}
+
+impl<C: Core + 'static> Parsing<C> {
+    /// Drop cached source strings, `FileMap`, and parsed header when leaving a module.
+    pub(super) fn clear_input_cache(&mut self) {
+        self.input_cache = None;
+        self.file_map_cache = None;
+        self.parsed_header = None;
+        self.pp_attrs.clear();
     }
 }
 
@@ -62,8 +93,55 @@ lean_rt::prim! {
     }
 }
 
+lean_rt::prim! {
+    /// `Lean.parseImports'` uses the same header grammar as workspace resolution. Build Lean names
+    /// directly from the components, preserving escapes and import modifiers.
+    fn parse_imports[C: Core](rt: H<C>) for lean_rt::overrides::ParseImports => (input, file, _w) -> Obj<IoResult<lean::ModuleHeader>> {
+        rt.observe_str(input.borrow().addr());
+        // The file name participates only in diagnostics. Reuse an immutable header for equal
+        // header prefixes, including text from a fresh read, and construct errors with the current file.
+        if let Some((text, examined, header)) = &rt.host.parsing.parsed_header
+            && crate::build::plan::same_header_input(text.borrow().bytes(), input.borrow().bytes(), *examined)
+        {
+            return Ok(Obj::<IoResult<lean::ModuleHeader>>::ok(header.clone()));
+        }
+        rt.host.parsing.parsed_header = None;
+        // Adjacent imports often share a namespace. Keep just the last path and extend its
+        // common prefix, so each new import only allocates names for the differing suffix.
+        let mut path = smallvec::SmallVec::<[(&str, Obj<lean::Name>); 8]>::new();
+        let parsed = crate::build::plan::parse_header(input.borrow().as_str(), |parts, all, exported, meta| {
+            let common = path.iter().zip(parts).take_while(|((a, _), b)| a == *b).count();
+            path.truncate(common);
+            let mut name = path.last().map_or_else(Obj::<lean::Name>::anonymous_impl, |(_, n)| n.clone());
+            for &part in &parts[common..] {
+                name = lean_rt::name::mk_str(name, part);
+                path.push((part, name.clone()));
+            }
+            Obj::<lean::Import>::new(name, all, exported, meta)
+        });
+        drop(path);
+        match parsed {
+            Ok((is_module, imports, examined)) => {
+                let header = Obj::<lean::ModuleHeader>::new(Obj::array_of(imports.into_iter()), is_module);
+                if rt.host.command {
+                    rt.host.parsing.parsed_header = Some((input, examined, header.clone()));
+                }
+                Ok(Obj::<IoResult<lean::ModuleHeader>>::ok(header))
+            }
+            Err((pos, msg)) => {
+                rt.observe_str(file.borrow().addr());
+                let (line, col) = crate::build::plan::line_col(input.borrow().as_str(), pos);
+                let message = format!("{}:{line}:{col}: {msg}", file.borrow().as_str());
+                let error = lean_rt::calls::io_user_error(rt, Obj::<Str>::string_of(&message))?;
+                Ok(Obj::<IoResult<lean::ModuleHeader>>::error(error))
+            }
+        }
+    }
+}
+
 pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(native_parser_fn::<C>());
+    rt.over_sig(parse_imports::<C>());
 }
 
 /// The meta layer, working for `e`.
@@ -164,28 +242,39 @@ pub fn registered_aliases<C: Core>(e: &mut Elab<C>) -> Result<Vec<(Name, AliasIn
     Ok(result)
 }
 
-/// Keep the Lean parser produced by a declaration or alias applied to the supplied parsers.
-pub fn eval_parser<C: Core>(e: &mut Elab<C>, parser: LeanParser, args: &[Obj]) -> Result<(u32, PInfo), String> {
-    let mut m = meta(e)?;
-    let rt = &mut m.rt;
-    let obj = match parser {
-        LeanParser::Declaration(decl) => {
-            let n = lean_name_ref(&mut rt.host, decl);
-            let f = rt.fun_id_of(n);
-            if rt.arity(f).is_none() && !H::<C>::resolve(rt, f).map_err(msg)? {
-                return Err(format!("no IR for parser {}", lean_rt::name::to_string(n)));
-            }
-            rt.call_objs(f, args.to_vec()).map_err(msg)?
-        }
-        LeanParser::Alias(name) => {
-            let name = super::syntax::lean_name_owned(&mut rt.host, name);
-            let args = Obj::<Array<Any>>::array_of(args.iter().cloned());
-            let out = lean_rt::calls::apply_parser_alias(rt, name, args.borrow(), Erased).map_err(msg)?;
-            super::io_value(rt, out, "applying a parser alias").map_err(msg)?
-        }
+/// A parser behind a native parser handle.
+pub(super) enum LeanParserSlot {
+    /// Evaluated when its handle was made, with its whole info.
+    Ready(Obj),
+    /// An imported declaration, evaluated when something needs it (`Lean.Parser.ParserExtension.mkLazyImportedParser`).
+    Imported(Name, Option<Obj>),
+}
+
+/// The parser of handle `h`.
+fn handle_parser<C: Core>(rt: &mut Rt<H<C>>, h: u32) -> Result<Obj, String> {
+    let decl = match &rt.host.lean_parsers[h as usize] {
+        LeanParserSlot::Ready(obj) | LeanParserSlot::Imported(_, Some(obj)) => return Ok(obj.clone()),
+        LeanParserSlot::Imported(decl, None) => *decl,
     };
+    let obj = declared_parser(rt, decl, Vec::new())?;
     obj.mark_persistent();
-    let parts = lean_rt::calls::parser_info_parts(rt, obj.clone()).map_err(msg)?;
+    rt.host.lean_parsers[h as usize] = LeanParserSlot::Imported(decl, Some(obj.clone()));
+    Ok(obj)
+}
+
+/// The declaration `decl` applied to `args`.
+fn declared_parser<C: Core>(rt: &mut Rt<H<C>>, decl: Name, args: Vec<Obj>) -> Result<Obj, String> {
+    let n = lean_name_ref(&mut rt.host, decl);
+    let f = rt.fun_id_of(n);
+    if rt.arity(f).is_none() && !H::<C>::resolve(rt, f).map_err(msg)? {
+        return Err(format!("no IR for parser {}", lean_rt::name::to_string(n)));
+    }
+    rt.call_objs(f, args).map_err(msg)
+}
+
+/// The info of the parser `obj`.
+fn parser_info<C: Core>(rt: &mut Rt<H<C>>, obj: Obj) -> Result<PInfo, String> {
+    let parts = lean_rt::calls::parser_info_parts(rt, obj).map_err(msg)?;
     let parts = parts.borrow();
     let names = |l: Ref<'_, List<Str>>| l.iter().map(|t| crate::parse::tokens::TokenStr::new(t.as_str())).collect::<Vec<_>>();
     let first = match parts.fst().view() {
@@ -196,26 +285,58 @@ pub fn eval_parser<C: Core>(e: &mut Elab<C>, parser: LeanParser, args: &[Obj]) -
     };
     let tokens = names(parts.snd().fst());
     let kinds = parts.snd().snd().iter().map(|k| native_name_ref(&mut rt.host, k)).collect();
-    let info = PInfo { first, tokens, kinds };
-    rt.host.lean_parsers.push(obj);
+    Ok(PInfo { first, tokens, kinds })
+}
+
+/// The whole info of the parser of handle `h`, when it is an imported one: [`eval_parser`] gave its first tokens alone.
+pub fn imported_info<C: Core>(e: &mut Elab<C>, h: u32) -> Result<Option<PInfo>, String> {
+    let mut m = meta(e)?;
+    let rt = &mut m.rt;
+    if !matches!(rt.host.lean_parsers[h as usize], LeanParserSlot::Imported(..)) { return Ok(None); }
+    let obj = handle_parser(rt, h)?;
+    parser_info(rt, obj).map(Some)
+}
+
+/// Keep the Lean parser produced by a declaration or alias applied to the supplied parsers.
+pub fn eval_parser<C: Core>(e: &mut Elab<C>, parser: LeanParser, args: &[Obj]) -> Result<(u32, PInfo), String> {
+    let mut m = meta(e)?;
+    let rt = &mut m.rt;
+    if args.is_empty()
+        && let LeanParser::Declaration(decl, _) = parser
+        && let Some(first) = super::env::imported_parser_first_tokens(rt, decl).map_err(msg)?
+    {
+        let info = PInfo { first, tokens: Vec::new(), kinds: Vec::new() };
+        rt.host.lean_parsers.push(LeanParserSlot::Imported(decl, None));
+        return Ok(((rt.host.lean_parsers.len() - 1) as u32, info));
+    }
+    let obj = match parser {
+        LeanParser::Declaration(decl, _) => declared_parser(rt, decl, args.to_vec())?,
+        LeanParser::Alias(name) => {
+            let name = super::syntax::lean_name_owned(&mut rt.host, name);
+            let args = Obj::<Array<Any>>::array_of(args.iter().cloned());
+            let out = lean_rt::calls::apply_parser_alias(rt, name, args.borrow(), Erased).map_err(msg)?;
+            super::io_value(rt, out, "applying a parser alias").map_err(msg)?
+        }
+    };
+    obj.mark_persistent();
+    let info = parser_info(rt, obj.clone())?;
+    rt.host.lean_parsers.push(LeanParserSlot::Ready(obj));
     Ok(((rt.host.lean_parsers.len() - 1) as u32, info))
 }
 
 /// The `Parser` whose function runs native parser `id`.
-pub fn native_parser<C: Core>(e: &mut Elab<C>, id: u32, info: Option<&PInfo>) -> Result<Obj, String> {
+pub fn native_parser<C: Core>(e: &mut Elab<C>, id: u32, info: &PInfo) -> Result<Obj, String> {
     let mut m = meta(e)?;
     let rt = &mut m.rt;
-    let parts = info.map_or_else(Obj::none, |info| {
-        let strings = |tokens: &[crate::parse::tokens::TokenStr]| Obj::<List<Str>>::list_of(tokens.iter().map(|t| Obj::string_of(t)));
-        let first = match &info.first {
-            First::Epsilon => Obj::<lean::FirstTokens>::epsilon(),
-            First::Unknown => Obj::<lean::FirstTokens>::unknown(),
-            First::Tokens(tokens) => Obj::<lean::FirstTokens>::tokens(strings(tokens)),
-            First::Opt(tokens) => Obj::<lean::FirstTokens>::opt_tokens(strings(tokens)),
-        };
-        let kinds = Obj::<Array<lean::Name>>::array_of(info.kinds.iter().map(|&kind| super::syntax::lean_name_owned(&mut rt.host, kind)).collect::<Vec<_>>().into_iter());
-        Obj::some(Obj::pair(first, Obj::pair(strings(&info.tokens), kinds)))
-    });
+    let strings = |tokens: &[crate::parse::tokens::TokenStr]| Obj::<List<Str>>::list_of(tokens.iter().map(|t| Obj::string_of(t)));
+    let first = match &info.first {
+        First::Epsilon => Obj::<lean::FirstTokens>::epsilon(),
+        First::Unknown => Obj::<lean::FirstTokens>::unknown(),
+        First::Tokens(tokens) => Obj::<lean::FirstTokens>::tokens(strings(tokens)),
+        First::Opt(tokens) => Obj::<lean::FirstTokens>::opt_tokens(strings(tokens)),
+    };
+    let kinds = Obj::<Array<lean::Name>>::array_of(info.kinds.iter().map(|&kind| super::syntax::lean_name_owned(&mut rt.host, kind)).collect::<Vec<_>>().into_iter());
+    let parts = Obj::some(Obj::pair(first, Obj::pair(strings(&info.tokens), kinds)));
     lean_rt::calls::native_parser(rt, Obj::small(id as usize), parts).map_err(msg)
 }
 
@@ -224,7 +345,7 @@ pub fn native_parser<C: Core>(e: &mut Elab<C>, id: u32, info: Option<&PInfo>) ->
 pub fn run_parser_fn<C: Core>(e: &mut Elab<C>, h: u32, input: &str, file: &str, ctx: &Ctx, st: &mut St, native: &mut dyn NativeParsers<C>) -> Result<(), String> {
     let mut m = meta(e)?;
     let rt = &mut m.rt;
-    let p = rt.host.lean_parsers[h as usize].clone();
+    let p = handle_parser(rt, h)?;
     // The native parsers are lent to the Lean code's callbacks (`native_parser_fn`) for the run.
     let slot = rt.host.parsing.native.clone();
     let r = slot.lend(native, || tokens(rt, &ctx.scope.tokens).and_then(|tokens| {
@@ -239,16 +360,29 @@ pub fn run_parser_fn<C: Core>(e: &mut Elab<C>, h: u32, input: &str, file: &str, 
 fn run_go<C: Core>(rt: &mut Rt<H<C>>, p: Ref<'_>, input: &str, file: &str, ctx: &Ctx, tokens: Obj<lean::DataTrie<Str>>, st: &mut St) -> R<()> {
     // `Parser { info, fn }`.
     let f = p.field(1).to_owned();
-    let inp = Obj::<Str>::string_of(input);
+    let (inp, file_obj) = match &rt.host.parsing.input_cache {
+        Some((cached_inp, cached_file))
+            if cached_inp.borrow().as_str() == input && cached_file.borrow().as_str() == file =>
+        {
+            (cached_inp.clone(), cached_file.clone())
+        }
+        _ => {
+            let inp = Obj::<Str>::string_of(input);
+            let file_obj = Obj::<Str>::string_of(file);
+            rt.host.parsing.input_cache = Some((inp.clone(), file_obj.clone()));
+            (inp, file_obj)
+        }
+    };
     let cc = cacheable(rt, ctx)?;
     let s = encode_state(rt, inp.borrow(), st)?;
     let module = rt.elab().module;
     let env = super::env::environment(rt, module)?.ref_handle().to_owned();
     let opts = super::options::caller(rt)?;
-    let ns = rt.elab().scope.ns;
+    let ns = rt.elab().command.scope.ns;
     let ns = super::syntax::lean_name_owned(&mut rt.host, ns);
-    let r = lean_rt::calls::run_parser_fn(rt, f, inp, Obj::string_of(file), env, opts, ns, tokens, cc, s)?;
-    decode_state(rt, r.borrow(), st)
+    let inp_addr = inp.borrow().addr();
+    let r = lean_rt::calls::run_parser_fn(rt, f, inp, file_obj, env, opts, ns, tokens, cc, s)?;
+    decode_state(rt, r.borrow(), st, inp_addr)
 }
 
 /// Share the interpreted trie across parser invocations until the token scope changes.
@@ -294,28 +428,28 @@ fn encode_state<C: Core>(rt: &mut Rt<H<C>>, inp: Ref<'_, Str>, st: &St) -> R<Obj
 }
 
 /// A stack's syntax and how many of it is dropped.
-fn decode_stack<C: Core>(h: &mut H<C>, s: Ref<'_, lean::SyntaxStack>) -> R<(Vec<Stx>, usize)> {
-    Ok((s.raw_().iter().map(|x| stx_of(h, x)).collect::<R<_>>()?, small(s.drop())?))
+fn decode_stack<C: Core>(h: &mut H<C>, s: Ref<'_, lean::SyntaxStack>, inp_addr: usize) -> R<(Vec<Stx>, usize)> {
+    Ok((s.raw_().iter().map(|x| stx_of(h, x, inp_addr)).collect::<R<_>>()?, small(s.drop())?))
 }
 
 /// Read `ParserState` `s` into `st`: its stack, precedence, position and errors.
-fn decode_state<C: Core>(rt: &mut Rt<H<C>>, s: Ref<'_>, st: &mut St) -> R<()> {
+fn decode_state<C: Core>(rt: &mut Rt<H<C>>, s: Ref<'_>, st: &mut St, inp_addr: usize) -> R<()> {
     let parts = lean_rt::calls::parser_state_parts(rt, s)?;
     let p = parts.borrow();
     let (stack, rest) = (p.fst(), p.snd());
     let (lhs, rest) = (rest.fst(), rest.snd());
     let (pos, rest) = (rest.fst(), rest.snd());
     let (err, recovered) = (rest.fst(), rest.snd());
-    (st.stack, st.drop) = decode_stack(&mut rt.host, stack)?;
+    (st.stack, st.drop) = decode_stack(&mut rt.host, stack, inp_addr)?;
     st.lhs_prec = small(lhs)?;
     st.pos = small(pos)?;
-    st.err = err.get().map(|e| decode_error(&mut rt.host, e)).transpose()?;
+    st.err = err.get().map(|e| decode_error(&mut rt.host, e, inp_addr)).transpose()?;
     st.recovered = recovered.iter()
         .map(|r| {
             // The stack's `lastTrailing`, which is all `mkErrorMessage` reads of it.
             let mut at = St::new(0, 0);
-            (at.stack, at.drop) = decode_stack(&mut rt.host, r.snd().fst())?;
-            Ok((small(r.fst())?, at.last_trailing(), decode_error(&mut rt.host, r.snd().snd())?))
+            (at.stack, at.drop) = decode_stack(&mut rt.host, r.snd().fst(), inp_addr)?;
+            Ok((small(r.fst())?, at.last_trailing(), decode_error(&mut rt.host, r.snd().snd(), inp_addr)?))
         })
         .collect::<R<_>>()?;
     Ok(())
@@ -326,6 +460,7 @@ fn native_parser_fn_in<C: Core>(rt: &mut Rt<H<C>>, id: Ref<'_, Nat>, c: Ref<'_>,
     let id = small(id)?;
     let parts = lean_rt::calls::parser_context_parts(rt, c)?;
     let p = parts.borrow();
+    let inp_addr = p.fst().addr();
     let (input, file) = (p.fst().as_str().to_string(), p.snd().fst().as_str().to_string());
     let (cc, tokens) = (p.snd().snd().fst(), p.snd().snd().snd());
     let Some((_, ctx)) = rt.host.parsing.ctxs.iter().rev().find(|(trie, _)| trie.borrow().addr() == tokens.addr()) else {
@@ -339,10 +474,10 @@ fn native_parser_fn_in<C: Core>(rt: &mut Rt<H<C>>, id: Ref<'_, Nat>, c: Ref<'_>,
     ctx.quot_depth = small(r1.fst())?;
     ctx.suppress_inside_quot = r2.fst().unbox() != 0;
     ctx.saved_pos = r3.fst().get().map(small).transpose()?;
-    ctx.forbidden = Rc::new(r3.snd().iter().map(|t| Rc::from(t.as_str())).collect());
+    ctx.forbidden = Rc::new(r3.snd().iter().map(|t| Arc::from(t.as_str())).collect());
     drop(parts);
     let mut st = St::new(input.len(), 0);
-    decode_state(rt, s, &mut st)?;
+    decode_state(rt, s, &mut st, inp_addr)?;
     // The native parser runs in the elaborator this primitive lends: Lean parsers it runs in turn enter the layer
     // through the lend.
     let slot = rt.host.parsing.native.clone();
@@ -369,10 +504,10 @@ fn error<C: Core>(h: &mut H<C>, inp: Ref<'_, Str>, e: &Error) -> Obj<lean::Parse
     Obj::<lean::ParserError>::new(encode_stx(h, inp, &e.unexpected_tk), Obj::string_of(&e.unexpected), expected)
 }
 /// `Parser.Error { unexpectedTk, unexpected, expected }` `o`.
-fn decode_error<C: Core>(h: &mut H<C>, o: Ref<'_, lean::ParserError>) -> R<Error> {
-    let unexpected_tk = stx_of(h, o.unexpected_tk())?;
-    let expected = o.expected().iter().map(|t| Rc::from(t.as_str())).collect();
-    Ok(Error { unexpected_tk, unexpected: Rc::from(o.unexpected().as_str()), expected })
+fn decode_error<C: Core>(h: &mut H<C>, o: Ref<'_, lean::ParserError>, inp_addr: usize) -> R<Error> {
+    let unexpected_tk = stx_of(h, o.unexpected_tk(), inp_addr)?;
+    let expected = o.expected().iter().map(|t| Arc::from(t.as_str())).collect();
+    Ok(Error { unexpected_tk, unexpected: Arc::from(o.unexpected().as_str()), expected })
 }
 
 /// `Substring.Raw` of input `inp` from `a` to `b`.
@@ -398,9 +533,15 @@ pub(super) fn encode_stx<C: Core>(h: &mut H<C>, inp: Ref<'_, Str>, s: &Stx) -> O
             Obj::<lean::Syntax>::node(encode_info(inp, *i), super::syntax::lean_name_owned(h, *k), Obj::array_of(xs.into_iter()))
         }
         Stx::Atom(i, v) => Obj::<lean::Syntax>::atom(encode_info(inp, *i), Obj::string_of(v)),
-        Stx::Ident(i, (a, b), n, pre) => {
+        Stx::Ident(i, raw, n, pre) => {
             let val = super::syntax::lean_name_owned(h, *n);
-            Obj::<lean::Syntax>::ident(encode_info(inp, *i), substring(inp, *a, *b), val, encode_preresolved(h, pre))
+            let sub = match raw {
+                crate::parse::stx::IdentRaw::Span(a, b) => substring(inp, *a, *b),
+                crate::parse::stx::IdentRaw::Text(t) => {
+                    Obj::<lean::SubstringRaw>::new(Obj::string_of(t), Obj::small(0), Obj::small(t.len()))
+                }
+            };
+            Obj::<lean::Syntax>::ident(encode_info(inp, *i), sub, val, encode_preresolved(h, pre))
         }
     }
 }
@@ -415,25 +556,35 @@ pub(super) fn encode_preresolved<C: Core>(h: &mut H<C>, pre: &[crate::syntax::Pr
     }).collect();
     Obj::list_of(xs.into_iter())
 }
-pub(super) fn stx_of<C: Core>(h: &mut H<C>, s: Ref<'_, lean::Syntax>) -> R<Stx> {
-    use super::syntax::info_of;
+pub(super) fn stx_of<C: Core>(h: &mut H<C>, s: Ref<'_, lean::Syntax>, inp_addr: usize) -> R<Stx> {
+    use super::syntax::{decode_ident_raw, info_of};
+    use crate::parse::stx::IdentRaw;
     use lean::{PreresolvedView, SyntaxView};
     Ok(match s.view() {
         SyntaxView::Missing => Stx::Missing,
         SyntaxView::Node(n) => {
             let info = info_of(n.info())?;
-            let xs = n.args().iter().map(|x| stx_of(h, x)).collect::<R<Vec<_>>>()?;
+            let xs = n.args().iter().map(|x| stx_of(h, x, inp_addr)).collect::<R<Vec<_>>>()?;
             Stx::Node(info, native_name_ref(h, n.kind()), xs.into())
         }
-        SyntaxView::Atom(a) => Stx::Atom(info_of(a.info())?, Rc::from(a.val().as_str())),
+        SyntaxView::Atom(a) => Stx::Atom(info_of(a.info())?, Arc::from(a.val().as_str())),
         SyntaxView::Ident(x) => {
             let info = info_of(x.info())?;
             let pre = x.preresolved().iter().map(|p| match p.view() {
                 PreresolvedView::Namespace(ns) => crate::syntax::Pre::Namespace(native_name_ref(h, ns.ns())),
-                PreresolvedView::Decl(d) => crate::syntax::Pre::Decl(native_name_ref(h, d.n()), d.fields().iter().map(|f| Rc::from(f.as_str())).collect()),
+                PreresolvedView::Decl(d) => crate::syntax::Pre::Decl(native_name_ref(h, d.n()), d.fields().iter().map(|f| Arc::from(f.as_str())).collect()),
             }).collect();
+            let val = native_name_ref(h, x.val());
             let raw = x.raw_val();
-            Stx::Ident(info, (small(raw.start_pos())?, small(raw.stop_pos())?), native_name_ref(h, x.val()), pre)
+            let ident_raw = if let Some(text) = decode_ident_raw(h, info, raw, val, inp_addr)? {
+                IdentRaw::Text(text)
+            } else if raw.str().addr() == inp_addr {
+                IdentRaw::Span(small(raw.start_pos())?, small(raw.stop_pos())?)
+            } else {
+                IdentRaw::EMPTY
+            };
+            Stx::Ident(info, ident_raw, val, pre)
         }
     })
 }
+

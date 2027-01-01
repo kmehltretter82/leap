@@ -362,7 +362,7 @@ pub struct Input {
     /// The native verdicts of the operations of the frozen base this input was thawed from (`snapshot::thaw`), and
     /// the engine-known names they were checked with: no rollback reaches below the base, so they hold for the
     /// input's life wherever it resolves those names alike, and every store it makes starts with them.
-    pub(crate) base_verdicts: (crate::nbe::Known, rustc_hash::FxHashMap<Name, bool>),
+    pub(crate) base_verdicts: crate::nbe::NativeSeed,
     /// The spelling context of what is declared now (`synthetic`), kept current eagerly on every spelling, view,
     /// mask or rollback change.
     context: std::sync::Arc<crate::synthetic::Context>,
@@ -715,8 +715,8 @@ impl Input {
             large_checking_release: false,
             stores: Vec::new(),
             package_verdicts: (crate::nbe::Known::NONE, rustc_hash::FxHashMap::default()),
-            base_verdicts: (crate::nbe::Known::NONE, rustc_hash::FxHashMap::default()),
-            context: std::sync::Arc::new(crate::synthetic::Context::new(1, [None; crate::synthetic::SPELLINGS.len()])),
+            base_verdicts: std::sync::Arc::new((crate::nbe::Known::NONE, rustc_hash::FxHashMap::default())),
+            context: std::sync::Arc::new(crate::synthetic::Context::new(1, [None; crate::synthetic::SPELLINGS.len()], None)),
             generations: 1,
             dependencies: NodeMemo::default(),
             dep_todo: Vec::new(),
@@ -1724,10 +1724,10 @@ impl Input {
     pub(crate) fn declaration(&mut self, d: Decl, value: Option<Expr>, theorem: bool) -> Result<()> {
         self.install(d, value, theorem, false)
     }
-    /// Install a theorem declared through the typed interface: its value's
-    /// fingerprint stands for the value in redeclaration checks.
+    /// Module artifacts need the theorem's fingerprint. Outside a module,
+    /// redeclarations can compare the proof directly with the retained body.
     pub(crate) fn typed_theorem(&mut self, d: Decl, value: Expr) -> Result<()> {
-        self.install(d, Some(value), true, true)
+        self.install(d, Some(value), true, self.in_module())
     }
     fn install(
         &mut self,
@@ -2176,7 +2176,7 @@ impl Input {
                     }
                 }
                 crate::term::NodeView::Const(name, empty) => {
-                    if self.env.names().try_get(name as usize).is_none() {
+                    if (name as usize) >= self.env.names().len() {
                         return Err("unknown name handle".into());
                     }
                     let arity = match scope.iter().find(|(n, _)| *n == name) {
@@ -2219,7 +2219,7 @@ impl Input {
                     todo.push(c);
                 }
                 crate::term::NodeView::Proj(name, _, argument) => {
-                    if self.env.names().try_get(name as usize).is_none() {
+                    if (name as usize) >= self.env.names().len() {
                         return Err("unknown name handle".into());
                     }
                     let owner = self.get_dependency(name)?;
@@ -2550,7 +2550,9 @@ impl Input {
                 if coverage_ok && covered_count == job_count && seen.iter().all(|&s| s) {
                     Ok(())
                 } else {
-                    Err("batch coverage mismatch: not every queued declaration was verified exactly once".into())
+                    Err(crate::error::Error::Internal(
+                        "batch coverage mismatch: not every queued declaration was verified exactly once".into(),
+                    ))
                 }
             }
             (None, Some((err_idx, err))) => Err(if batch.reordered && err_idx > 0 {
@@ -2584,7 +2586,7 @@ impl Input {
                 self.stores.push(store);
                 found.map(|(_, err)| err)
             }
-            Err(()) => Some("worker panic".into()),
+            Err(()) => Some(crate::error::Error::Internal("worker panic".into())),
         };
         // `recheck_run` returned or its unwind was caught: its fork is gone.
         self.t.retire(lease);
@@ -2614,10 +2616,7 @@ impl Input {
     }
     /// A pooled checking store, or a new one with the base's native verdicts.
     fn pooled_store(&mut self) -> Store {
-        match self.stores.pop() {
-            Some(store) => store,
-            None => Store::with_verdicts(self.base_verdicts.0, self.base_verdicts.1.clone()),
-        }
+        Store::pooled(self.stores.pop(), self.base_verdicts.clone())
     }
     /// The native verdicts the input knows for the engine-known names `known`: the base's and its pooled stores'.
     pub(crate) fn pooled_verdicts(&self, known: crate::nbe::Known) -> rustc_hash::FxHashMap<Name, bool> {
@@ -2779,7 +2778,7 @@ impl Input {
             Ok(dispatched) => dispatched,
             Err(e) => {
                 self.release_batch(batch);
-                return Err(e.into());
+                return Err(crate::error::Error::Internal(format!("cannot create checker thread: {e}").into()));
             }
         };
         Ok((dispatched, batch))
@@ -3325,7 +3324,7 @@ fn settle_worker_outcome(
 ) -> (Option<(usize, crate::error::Error)>, Option<Store>, bool, bool, Coverage) {
     match received {
         Some((r, store, large_release, panicked, covered)) => (r.err(), Some(store), large_release, panicked, covered),
-        None => (Some((0, "worker panic".into())), None, false, true, Vec::new()),
+        None => (Some((0, crate::error::Error::Internal("worker panic".into()))), None, false, true, Vec::new()),
     }
 }
 
@@ -3553,7 +3552,7 @@ fn worker_entry(
     match catch_worker(state, &mut progress, worker_run) {
         Ok((r, store, covered)) => ((r, store, progress.budget.large_release, false, covered), true),
         Err(()) => {
-            let failure = Err((progress.at, "worker panic".into()));
+            let failure = Err((progress.at, crate::error::Error::Internal("worker panic".into())));
             ((failure, Store::default(), progress.budget.large_release, true, Vec::new()), false)
         }
     }
@@ -3598,7 +3597,7 @@ fn check_one(
 ) -> (Terms, Store, Result<()>) {
     let live_before = store.live_size();
     let (mut t, mut store, r) = check_job(t, env, store, job);
-    let cap_size = store.size();
+    let cap_size = store.finish_job_size();
     let live_size = store.live_size();
     let action = budget.decide(live_before, live_size, cap_size);
     if let Err(e) = r {

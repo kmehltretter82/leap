@@ -74,10 +74,10 @@ theorem Kernel.nbe.region.Engine.stamp_region_whnf_on_exit.names_kept :
     obtain ⟨ht, he, hp, hx, hs, hf⟩ := kept
     exact ⟨ht, he, hp, hx, ⟨hs.1, SlotNamesIn.update hs.2 idx rfl⟩, hf⟩
   · cases Result.ok_injective call; exact kept
-derive_names_frame Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0
-helper_names_type Kernel.nbe.region.Engine.reinstall_plan_loop1
-theorem Kernel.nbe.region.Engine.reinstall_plan_loop1.names_kept :
-    Kernel.nbe.region.Engine.reinstall_plan_loop1.NamesFrame := by
+derive_names_frame Kernel.nbe.region.Engine.reinstall_plan_loop0_loop1
+helper_names_type Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0
+theorem Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0.names_kept :
+    Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0.NamesFrame := by
   intro c vs iter e out call ht hk kept
   exact RegionBounds.stamps (P := fun en => KeepsNames.keeps c (en : nbe.Engine))
     (fun e v w out h => nbe.region.Engine.set_whnf.names_kept c e v w out h ht hk)
@@ -177,6 +177,17 @@ theorem Kernel.nbe.Engine.sparse_key_loop1.names_kept : Kernel.nbe.Engine.sparse
   exact ⟨hout.symm ▸ hen, trivial, fun _ _ => trivial⟩
 
 derive_names_frame Kernel.nbe.Engine.sparse_key
+derive_names_frame Kernel.nbe.Engine.project_wide
+derive_names_frame Kernel.nbe.Engine.wide_step
+derive_names_frame Kernel.nbe.Engine.scan_step
+derive_names_frame Kernel.nbe.Engine.scan_word_loop
+derive_names_frame Kernel.nbe.Engine.scan_word
+derive_names_frame Kernel.nbe.Engine.read_word
+derive_names_frame Kernel.nbe.Engine.wide_suffix_loop0_loop0
+derive_names_frame Kernel.nbe.Engine.wide_suffix_loop0
+derive_names_frame Kernel.nbe.Engine.wide_suffix
+derive_names_frame Kernel.nbe.Engine.wide_key_loop
+derive_names_frame Kernel.nbe.Engine.wide_key
 derive_names_frame Kernel.nbe.Engine.fast_key_env_slow
 derive_names_frame Kernel.nbe.Engine.fast_key_env_inline
 derive_names_frame Kernel.nbe.reduction.Engine.scoped_whnf_loop

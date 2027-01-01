@@ -434,6 +434,75 @@ theorem name_native_module_failed_twin {s s' : parse.Input} {modIdx : U32} {modN
   obtain ⟨hr, hs⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok h).1)
   exact ⟨⟨e, hr.symm⟩, hs.symm⟩
 
+section Registration
+open NameNativeModuleProof
+
+/-- Visibility registration can only update the three registry fields, even when the
+lookup uses a mapped page. A failed transaction refuses before reading the registry. -/
+theorem register_unexposed_defs_twin_sim
+    {s s' : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
+    {idx : U32} {names : Slice U32} {q rest : Cursor pureSignature}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (inv : if k.failed then RepMFailed s k g ctr else RepM s k g ctr)
+    (run : (Twin.Body.Kernel.parse.views.Input.register_unexposed_defs s idx names).eval
+      (Twin.Body.Kernel.parse.views.Input.register_unexposed_defs s idx names).entry q =
+        .ok ((r, s'), rest)) :
+    ArenasExtend s s' ∧ ArenasExtend s' s ∧
+      (if k.failed then RepMFailed s' k g ctr else RepM s' k g ctr) := by
+  rw [Twin.Body.Kernel.parse.views.Input.register_unexposed_defs.eq_body] at run
+  obtain ⟨ready, guardRun, run⟩ := body_bind_lift_ok run
+  cases ready with
+  | Err _ =>
+    cases (Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)).2
+    exact ⟨ArenasExtend.refl _, ArenasExtend.refl _, inv⟩
+  | Ok _ =>
+    split at inv
+    · unfold parse.transaction.Input.transaction_ready at guardRun
+      simp only [inv.failed.1, ↓reduceIte] at guardRun
+      obtain ⟨_, _, guardRun⟩ := bind_eq_ok guardRun
+      cases Result.ok_injective guardRun
+    next healthy =>
+      rw [ite_eq_right healthy]
+      suffices frame : s' = registered s s'.views by
+        rw [frame]
+        exact ⟨arenas_extend_of_views, arenas_extend_of_views_rev,
+          registered_rep inv _⟩
+      by_cases active : core.option.Option.is_some s.views.current = true
+      · have result := (body_lift_ok ((body_dite_pos active).symm.trans run)).1
+        unwind result
+        cases (Prod.mk.inj (Result.ok_injective result)).2
+        rfl
+      replace run := (body_dite_neg active).symm.trans run
+      obtain ⟨empty, _, run⟩ := body_bind_lift_ok run
+      by_cases drained : empty = true
+      case neg =>
+        have result := (body_lift_ok ((body_dite_neg drained).symm.trans run)).1
+        obtain ⟨_, _, result⟩ := bind_eq_ok result
+        cases (Prod.mk.inj (Result.ok_injective result)).2
+        rfl
+      replace run := (body_dite_pos drained).symm.trans run
+      obtain ⟨noneGiven, _, run⟩ := body_bind_lift_ok run
+      by_cases noNames : noneGiven = true
+      · have result := (body_lift_ok ((body_dite_pos noNames).symm.trans run)).1
+        cases (Prod.mk.inj (Result.ok_injective result)).2
+        rfl
+      replace run := (body_dite_neg noNames).symm.trans run
+      obtain ⟨resolved, _, _, run⟩ := body_bind_ok run
+      cases resolved with
+      | Err _ =>
+        cases (Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)).2
+        rfl
+      | Ok entry =>
+        obtain ⟨tag, rows, maxName⟩ := entry
+        have result := (body_lift_ok run).1
+        obtain ⟨⟨_, _⟩, _, result⟩ := bind_eq_ok result
+        iterate 2 obtain ⟨_, _, result⟩ := bind_eq_ok result
+        obtain ⟨⟨_, _, _⟩, _, result⟩ := bind_eq_ok result
+        cases (Prod.mk.inj (Result.ok_injective result)).2
+        rfl
+
+end Registration
+
 private theorem native_module_name_twin_src {own : Option InputId}
     {s : parse.Input} {modIdx : U32} {q rest : Cursor pureSignature} {o : Option Str}
     (hq : AllReplies (LegalReply pureClosures own) q)
@@ -692,18 +761,18 @@ local macro "replay_arena_truncate_packed" kind:term " using " equation:ident : 
 private theorem base_append_level_src {base : storage.Base level_ast.Univ}
     {tail : alloc.vec.Vec level_ast.Univ} {q rest : Cursor pureSignature}
     {out : storage.Base level_ast.Univ × alloc.vec.Vec level_ast.Univ}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i2962644282.LeapRefinement.Host.Twin.Bodies.L000_11 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i2962644282.LeapRefinement.Host.Twin.Bodies.L000_10 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append_packed .level using Twin.Body.Kernel.storage.Base.append.i2962644282.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body
+  replay_base_append_packed .level using Twin.Body.Kernel.storage.Base.append.i2962644282.LeapRefinement.Host.Twin.Bodies.L000_10.eq_body
 
 private theorem arena_freeze_level_src {o : Option InputId} {a : verified_arena.Arena level_ast.Univ}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena level_ast.Univ}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i2547216067.LeapRefinement.Host.Twin.Bodies.L000_11 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i2547216067.LeapRefinement.Host.Twin.Bodies.L000_10 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze_packed .levelBase with base_append_level_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i2547216067.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body
+  replay_arena_freeze_packed .levelBase with base_append_level_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i2547216067.LeapRefinement.Host.Twin.Bodies.L000_10.eq_body
 
 private theorem universes_freeze_packed_src {o : Option InputId} {q rest : Cursor pureSignature}
     {u out : term.Universes}
@@ -730,10 +799,10 @@ private theorem universes_freeze_packed_src {o : Option InputId} {q rest : Curso
 private theorem base_append_name_src {base : storage.Base (alloc.sync.Arc Str)}
     {tail : alloc.vec.Vec (alloc.sync.Arc Str)} {q rest : Cursor pureSignature}
     {out : storage.Base (alloc.sync.Arc Str) × alloc.vec.Vec (alloc.sync.Arc Str)}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i1241205410.LeapRefinement.Host.Twin.Bodies.L000_0 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i1241205410.LeapRefinement.Host.Twin.Bodies.L000_1 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append_packed .name using Twin.Body.Kernel.storage.Base.append.i1241205410.LeapRefinement.Host.Twin.Bodies.L000_0.eq_body
+  replay_base_append_packed .name using Twin.Body.Kernel.storage.Base.append.i1241205410.LeapRefinement.Host.Twin.Bodies.L000_1.eq_body
 
 private theorem arena_freeze_name_src {o : Option InputId} {a : verified_arena.Arena (alloc.sync.Arc Str)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (alloc.sync.Arc Str)}
@@ -754,10 +823,10 @@ private theorem base_append_name_key_src {base : storage.Base env.NameKey}
 private theorem arena_freeze_name_key_src {o : Option InputId} {a : verified_arena.Arena env.NameKey}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena env.NameKey}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i1578364354.LeapRefinement.Host.Twin.Bodies.L000_0 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i1578364354.LeapRefinement.Host.Twin.Bodies.L000_1 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze_packed .nameKeyBase with base_append_name_key_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i1578364354.LeapRefinement.Host.Twin.Bodies.L000_0.eq_body
+  replay_arena_freeze_packed .nameKeyBase with base_append_name_key_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i1578364354.LeapRefinement.Host.Twin.Bodies.L000_1.eq_body
 
 private theorem truncate_rollback_names_src {s : verified_arena.Arena (alloc.sync.Arc Str)}
     {out : Bool × verified_arena.Arena (alloc.sync.Arc Str)} {n : Usize} {o : Option InputId}
@@ -854,7 +923,9 @@ private theorem rollback_idle_views_src {q rest : Cursor pureSignature}
   iterate 12
     obtain ⟨_, ran, run⟩ := body_bind_lift_ok run
     rw [ran, bind_ok]
-  obtain ⟨⟨imports, partials⟩, lists, run⟩ := body_bind_lift_ok run
+  obtain ⟨⟨owners, natives, undo⟩, journal, run⟩ := body_bind_lift_ok run
+  simp only [journal, bind_ok, Aeneas.Std.uncurry_apply_pair]
+  obtain ⟨⟨imports, partials, visibility⟩, lists, run⟩ := body_bind_lift_ok run
   simp only [lists, bind_ok, Aeneas.Std.uncurry_apply_pair]
   obtain ⟨cleared, clear, run⟩ := body_bind_lift_ok run
   have current : cleared.current = none := by
@@ -912,7 +983,7 @@ private theorem views_rollback_idle_closures_local
   have hcEq : c' = saved.closures := base_truncate_restore hext (hlen ▸ hc')
   subst hcEq
   iterate 5 obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
-  obtain ⟨⟨_, _⟩, _, hcall⟩ := bind_eq_ok hcall
+  iterate 2 obtain ⟨⟨_, _, _⟩, _, hcall⟩ := bind_eq_ok hcall
   obtain ⟨cl, hcl, hcall⟩ := bind_eq_ok hcall
   have hclInfo := clear_view_closures_local hcl
   have hno : ¬ core.option.Option.is_some cl.current = true := by
@@ -1260,7 +1331,8 @@ theorem rollback_views_maps_journaled {views out : parse.views.ModuleViews}
   obtain ⟨bPar, hbPar, hcall⟩ := bind_eq_ok hcall
   obtain ⟨bRep, hbRep, hcall⟩ := bind_eq_ok hcall
   obtain ⟨vBlk, hvBlk, hcall⟩ := bind_eq_ok hcall
-  obtain ⟨⟨vDir, vPart⟩, hlists, hcall⟩ := bind_eq_ok hcall
+  obtain ⟨⟨_, _, _⟩, _, hcall⟩ := bind_eq_ok hcall
+  obtain ⟨⟨vDir, vPart, _⟩, hlists, hcall⟩ := bind_eq_ok hcall
   obtain ⟨cl, hcl, hcall⟩ := bind_eq_ok hcall
   have hclFields0 : cl.modules = mMod ∧ cl.ordinals_by_name = mOrd ∧ cl.artifacts = mArt ∧
       cl.owners = mOwn ∧ cl.copies = mCop ∧ cl.copy_of = mCof ∧
@@ -1375,7 +1447,8 @@ theorem rollback_views_maps_journaled {views out : parse.views.ModuleViews}
         rw [hvm.2.2.2.1]
         cases hc : sm.inpC.views.current <;> simp [hc, core.option.Option.is_none] at hact ⊢
       rw [ite_eq_right hnotNone] at hlists
-      obtain ⟨hdirEq, hpartEq⟩ := Prod.mk.inj (Result.ok_injective hlists)
+      obtain ⟨hdirEq, hp⟩ := Prod.mk.inj (Result.ok_injective hlists)
+      have hpartEq := (Prod.mk.inj hp).1
       rw [hclFields.2.2.2.2.2.2.2.2.2.2.2.2.1.1, hclFields.2.2.2.2.2.2.2.2.2.2.2.2.1.2,
         ← hdirEq, ← hpartEq]
       exact hvp.active hact⟩
@@ -1873,70 +1946,6 @@ private theorem prop_cheap_packed_src {t : term.Terms} {ev : env.Environment} {t
   | Proj _ _ _ => exact (body_lift_ok h).1
   | Nat => exact (body_lift_ok h).1
   | Str => exact (body_lift_ok h).1
-
-private theorem subsumes_packed_src {t : term.Terms} {ev : env.Environment} {a b : U32}
-    {own : Option InputId} {q rest : Cursor pureSignature} {res : Bool}
-    (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
-    (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
-    (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
-      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
-    (hnames : ArenaWF ev.names)
-    (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Twin.Body.Kernel.parse.views.subsumes t ev a b).eval
-      (Twin.Body.Kernel.parse.views.subsumes t ev a b).entry q = .ok (res, rest)) :
-    parse.views.subsumes t ev a b = .ok res := by
-  rw [Twin.Body.Kernel.parse.views.subsumes.eq_body] at h
-  unfold parse.views.subsumes
-  obtain ⟨r, mid1, hg1, h⟩ := body_bind_ok h
-  have hg1' := Leap.Host.Transfer.env.Environment.get_src hfmD hnames hq hg1
-  have hq1 := cursor_after hq hg1
-  obtain ⟨r1, mid2, hg2, h⟩ := body_bind_ok h
-  have hg2' := Leap.Host.Transfer.env.Environment.get_src hfmD hnames hq1 hg2
-  have hq2 := cursor_after hq1 hg2
-  rw [hg1', bind_ok, hg2', bind_ok]
-  cases r with
-  | Err _ => exact (body_lift_ok h).1
-  | Ok a1 =>
-    cases r1 with
-    | Err _ => exact (body_lift_ok h).1
-    | Ok b1 =>
-      dsimp only at h ⊢
-      obtain ⟨b2, hb2, h⟩ := body_bind_lift_ok h
-      rw [hb2, bind_ok]
-      by_cases h2 : b2 = true
-      · replace h := (body_dite_pos h2).symm.trans h
-        rw [ite_eq_left h2]; exact (body_lift_ok h).1
-      · replace h := (body_dite_neg h2).symm.trans h
-        rw [ite_eq_right h2]
-        obtain ⟨b3, mid3, hss, h⟩ := body_bind_ok h
-        have hss' := Leap.Host.Transfer.term.Terms.same_structure_src hwP hwE hwLA hwN hwS hq2 hss
-        have hq3 := cursor_after hq2 hss
-        rw [hss', bind_ok]
-        by_cases h3 : b3 = true
-        · replace h := (body_dite_pos h3).symm.trans h
-          rw [ite_eq_left h3]
-          obtain ⟨b4, hb4, h⟩ := body_bind_lift_ok h
-          rw [hb4, bind_ok]
-          by_cases h4 : b4 = true
-          · replace h := (body_dite_pos h4).symm.trans h
-            rw [ite_eq_left h4]; exact (body_lift_ok h).1
-          · replace h := (body_dite_neg h4).symm.trans h
-            rw [ite_eq_right h4]
-            obtain ⟨b5, hb5, h⟩ := body_bind_lift_ok h
-            rw [hb5, bind_ok]
-            by_cases h5 : b5 = true
-            · replace h := (body_dite_pos h5).symm.trans h
-              rw [ite_eq_left h5]
-              by_cases hu : a1.unsafe_ = b1.unsafe_
-              · replace h := (body_dite_pos hu).symm.trans h
-                rw [ite_eq_left hu]
-                exact prop_cheap_packed_src hwP hwE hfmD hnames hq3 h
-              · replace h := (body_dite_neg hu).symm.trans h
-                rw [ite_eq_right hu]; exact (body_lift_ok h).1
-            · replace h := (body_dite_neg h5).symm.trans h
-              rw [ite_eq_right h5]; exact (body_lift_ok h).1
-        · replace h := (body_dite_neg h3).symm.trans h
-          rw [ite_eq_right h3]; exact (body_lift_ok h).1
 
 private theorem name_precedes_congr_names {mv mv' : parse.views.ModuleViews} {a b : Usize}
     (hnm : mv'.names = mv.names) :
@@ -2437,12 +2446,497 @@ private theorem canonical_ranks_packed_src {self self' : parse.views.ModuleViews
   simp only [Aeneas.Std.uncurry_apply_pair, bind_ok, hrks]
   exact h1'
 
+-- Selection reads the current closure and the two copy indexes. The comparison memo
+-- belongs to this pass and never reads the ghost table of module ordinals.
+private theorem replay_bind {α β : Type} {f : Result α} {k : α → Result β} {out : β}
+    (x : α) (first : f = .ok x) (next : k x = .ok out) :
+    Aeneas.Std.bind f k = .ok out := by
+  rw [first, bind_ok]; exact next
+
+private theorem all_theorems_loop_packed_src
+    {mv mv' : parse.views.ModuleViews} {ev : env.Environment}
+    {tp : parse.views.TheoremPairs} {display : U32} {copies : alloc.vec.Vec U32} {i : Usize}
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    {r : parse.views.TheoremPairs ⊕ parse.views.TheoremPairs}
+    (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (hnames : ArenaWF ev.names) (hc : FlatBaseOK GetKind.VecU64.kind.record mv.closures)
+    (hcur : mv'.current = mv.current) (hown : mv'.owners = mv.owners)
+    (hclo : mv'.closures = mv.closures)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.parse.views.TheoremPairs.all_theorems_loop tp mv ev display copies i).eval
+      (Twin.Body.Kernel.parse.views.TheoremPairs.all_theorems_loop tp mv ev display copies i).entry q = .ok (r, rest)) :
+    parse.views.TheoremPairs.all_theorems_loop tp mv' ev display copies i = .ok r := by
+  rw [Twin.Body.Kernel.parse.views.TheoremPairs.all_theorems_loop.eq_body] at h
+  refine (Body.mutual_spec
+    (spec := fun (_ : Unit) (p : parse.views.TheoremPairs × parse.views.ModuleViews ×
+        env.Environment × U32 × alloc.vec.Vec U32 × Usize) q w mid =>
+      (∃ used, q = used ++ mid) ∧
+      (p.2.1 = mv → p.2.2.1 = ev → AllReplies (LegalReply pureClosures own) q →
+        parse.views.TheoremPairs.all_theorems_loop p.1 mv' p.2.2.1 p.2.2.2.1
+          p.2.2.2.2.1 p.2.2.2.2.2 = .ok w))
+    _ ?_ () (tp, mv, ev, display, copies, i) q r rest h).2 rfl rfl hq
+  intro _ ⟨pairs, views, e, disp, cs, j⟩ cc ih q0 w0 mid0 run
+  refine ⟨member_prefix (fun k x a b c hs => (ih k x a b c hs).1) _ _ run, ?_⟩
+  rintro rfl rfl legal
+  dsimp only at run ⊢
+  rw [parse.views.TheoremPairs.all_theorems_loop]
+  by_cases lt : j < cs.len
+  · rw [dite_eq_left lt] at run; rw [ite_eq_left lt]
+    obtain ⟨key, idx, run⟩ := bind_lift_ok run
+    obtain ⟨b, mid1, vis, run⟩ := bind_body_ok run
+    have visible : mv'.visible key = .ok b := by
+      rw [visible_congr_fields hcur hown hclo]
+      exact Leap.Host.Transfer.parse.views.ModuleViews.visible_src (fun _ _ => hc) legal vis
+    rw [idx, bind_ok, visible, bind_ok]
+    have legal1 := cursor_after legal vis
+    obtain ⟨s, mid2, step, run⟩ := MBody.evalWith_bind_ok run
+    have legal2 := allReplies_suffix
+      ((member_prefix (fun k x a b c hs => (ih k x a b c hs).1) _ _ step).choose_spec ▸ legal1)
+    refine replay_bind s ?_ ?_
+    · by_cases hb : b = true
+      · rw [dite_eq_left hb] at step; rw [ite_eq_left hb]
+        obtain ⟨row, _, get, step⟩ := bind_body_ok step
+        rw [Leap.Host.Transfer.env.Environment.get_src hfmD hnames legal1 get, bind_ok]
+        exact (MBody.evalWith_lift_ok step).1
+      · rw [dite_eq_right hb] at step; rw [ite_eq_right hb]
+        exact (MBody.evalWith_lift_ok step).1
+    · cases s with
+      | inl _ =>
+        obtain ⟨next, add, run⟩ := bind_lift_ok run
+        dsimp only
+        rw [add, bind_ok]
+        exact (ih () _ _ _ _ (MBody.evalWith_call_ok run)).2 rfl rfl legal2
+      | inr _ => exact (MBody.evalWith_lift_ok run).1
+  · rw [dite_eq_right lt] at run; rw [ite_eq_right lt]
+    exact (MBody.evalWith_lift_ok run).1
+
+private theorem all_theorems_packed_src
+    {mv mv' : parse.views.ModuleViews} {ev : env.Environment}
+    {tp : parse.views.TheoremPairs} {display : U32} {r : Bool × parse.views.TheoremPairs}
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (hnames : ArenaWF ev.names) (hc : FlatBaseOK GetKind.VecU64.kind.record mv.closures)
+    (hcur : mv'.current = mv.current) (hown : mv'.owners = mv.owners)
+    (hclo : mv'.closures = mv.closures) (hcop : mv'.copies = mv.copies)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.parse.views.TheoremPairs.all_theorems tp mv ev display).eval
+      (Twin.Body.Kernel.parse.views.TheoremPairs.all_theorems tp mv ev display).entry q = .ok (r, rest)) :
+    parse.views.TheoremPairs.all_theorems tp mv' ev display = .ok r := by
+  rw [Twin.Body.Kernel.parse.views.TheoremPairs.all_theorems.eq_body] at h
+  unfold parse.views.TheoremPairs.all_theorems
+  obtain ⟨hit, get, h⟩ := body_bind_lift_ok h
+  rw [get, bind_ok]
+  cases hit with
+  | some _ => exact (body_lift_ok h).1
+  | none =>
+    obtain ⟨o, _, lookup, h⟩ := body_bind_ok h
+    dsimp only
+    rw [hcop, mapGet_U32_Vec_EqU32_Blanket_PairU32VecU32 hq lookup, bind_ok]
+    cases o with
+    | none => exact (body_lift_ok h).1
+    | some copies =>
+      obtain ⟨s, _, loop, h⟩ := body_bind_ok h
+      dsimp only
+      rw [all_theorems_loop_packed_src hfmD hnames hc hcur hown hclo (cursor_after hq lookup) loop, bind_ok]
+      exact (body_lift_ok h).1
+
+private theorem compare_expression_packed_src
+    {t : term.Terms} {tp : parse.views.TheoremPairs} {a b : U32}
+    {work : alloc.vec.Vec parse.views.Compare}
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    {r : Bool × parse.views.TheoremPairs × alloc.vec.Vec parse.views.Compare}
+    (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
+    (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.parse.views.TheoremPairs.compare_expression tp t work a b).eval
+      (Twin.Body.Kernel.parse.views.TheoremPairs.compare_expression tp t work a b).entry q = .ok (r, rest)) :
+    parse.views.TheoremPairs.compare_expression tp t work a b = .ok r := by
+  rw [Twin.Body.Kernel.parse.views.TheoremPairs.compare_expression.eq_body] at h
+  unfold parse.views.TheoremPairs.compare_expression
+  by_cases same : a = b
+  · rw [ite_eq_left same]; exact (body_lift_ok ((body_dite_pos same).symm.trans h)).1
+  replace h := (body_dite_neg same).symm.trans h
+  rw [ite_eq_right same]
+  obtain ⟨hit, get, h⟩ := body_bind_lift_ok h
+  rw [get, bind_ok]
+  cases hit with
+  | some _ => exact (body_lift_ok h).1
+  | none =>
+    obtain ⟨⟨_, hm⟩, insert, h⟩ := body_bind_lift_ok h
+    obtain ⟨pending, push, h⟩ := body_bind_lift_ok h
+    obtain ⟨_, st, h⟩ := body_bind_lift_ok h
+    cases Result.ok_injective st
+    obtain ⟨lhs, _, viewA, h⟩ := body_bind_ok h
+    obtain ⟨_, st, h⟩ := body_bind_lift_ok h
+    cases Result.ok_injective st
+    obtain ⟨rhs, _, viewB, h⟩ := body_bind_ok h
+    have legalA := cursor_after hq viewA
+    have legalB := cursor_after legalA viewB
+    simp only [insert, bind_ok, Std.uncurry_apply_pair, push, term.Terms.Insts.CoreOpsDerefDerefStorage.deref,
+      Leap.Host.Transfer.scope_backend.Storage.view_node_src hwP hwE hq viewA,
+      Leap.Host.Transfer.scope_backend.Storage.view_node_src hwP hwE legalA viewB]
+    obtain ⟨step, _, dispatch, h⟩ := body_bind_ok h
+    have legalStep := cursor_after legalB dispatch
+    refine replay_bind step ?_ ?_
+    · cases lhs with
+      | Const n _ =>
+        cases rhs with
+        | Const m _ =>
+          dsimp only at dispatch ⊢
+          by_cases diff : (n != m) = true
+          · replace dispatch := (body_dite_pos diff).symm.trans dispatch
+            rw [ite_eq_left diff]
+            obtain ⟨_, st, dispatch⟩ := body_bind_lift_ok dispatch
+            cases Result.ok_injective st
+            obtain ⟨us, _, argsA, dispatch⟩ := body_bind_ok dispatch
+            obtain ⟨_, slice, dispatch⟩ := body_bind_lift_ok dispatch
+            obtain ⟨_, st, dispatch⟩ := body_bind_lift_ok dispatch
+            cases Result.ok_injective st
+            obtain ⟨vs, _, argsB, dispatch⟩ := body_bind_ok dispatch
+            rw [Leap.Host.Transfer.scope_backend.Storage.const_universe_args_src hwP hwLA legalB argsA,
+              bind_ok, slice, bind_ok, Leap.Host.Transfer.scope_backend.Storage.const_universe_args_src hwP hwLA
+                (cursor_after legalB argsA) argsB, bind_ok]
+            exact (body_lift_ok dispatch).1
+          · rw [ite_eq_right diff]; exact (body_lift_ok ((body_dite_neg diff).symm.trans dispatch)).1
+        | _ => exact (body_lift_ok dispatch).1
+      | _ => exact (body_lift_ok dispatch).1
+    · cases step with
+      | inl hm =>
+        obtain ⟨_, st, h⟩ := body_bind_lift_ok h
+        cases Result.ok_injective st
+        obtain ⟨eq, _, nodes, h⟩ := body_bind_ok h
+        dsimp only
+        rw [Leap.Host.Transfer.scope_backend.Storage.nodes_equal_flat_src hwP.base hwE.base
+          hwLA.base hwN.base hwS.base legalStep nodes, bind_ok]
+        exact (body_lift_ok h).1
+      | inr _ => exact (body_lift_ok h).1
+
+private theorem compare_declaration_packed_src
+    {mv mv' : parse.views.ModuleViews} {ev : env.Environment}
+    {tp : parse.views.TheoremPairs} {a b : U32} {work : alloc.vec.Vec parse.views.Compare}
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    {r : Bool × parse.views.TheoremPairs × alloc.vec.Vec parse.views.Compare}
+    (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (hnames : ArenaWF ev.names) (hc : FlatBaseOK GetKind.VecU64.kind.record mv.closures)
+    (hcur : mv'.current = mv.current) (hown : mv'.owners = mv.owners)
+    (hclo : mv'.closures = mv.closures) (hcop : mv'.copies = mv.copies) (hcof : mv'.copy_of = mv.copy_of)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.parse.views.TheoremPairs.compare_declaration tp mv ev work a b).eval
+      (Twin.Body.Kernel.parse.views.TheoremPairs.compare_declaration tp mv ev work a b).entry q = .ok (r, rest)) :
+    parse.views.TheoremPairs.compare_declaration tp mv' ev work a b = .ok r := by
+  rw [Twin.Body.Kernel.parse.views.TheoremPairs.compare_declaration.eq_body] at h
+  unfold parse.views.TheoremPairs.compare_declaration
+  obtain ⟨hit, get, h⟩ := body_bind_lift_ok h
+  rw [get, bind_ok]
+  cases hit with
+  | some _ => exact (body_lift_ok h).1
+  | none =>
+    dsimp only
+    obtain ⟨_, _, ownerA, h⟩ := body_bind_ok h
+    obtain ⟨_, copyA, h⟩ := body_bind_lift_ok h
+    obtain ⟨da, displayA, h⟩ := body_bind_lift_ok h
+    have legalA := cursor_after hq ownerA
+    obtain ⟨_, _, ownerB, h⟩ := body_bind_ok h
+    obtain ⟨_, copyB, h⟩ := body_bind_lift_ok h
+    obtain ⟨db, displayB, h⟩ := body_bind_lift_ok h
+    have legalB := cursor_after legalA ownerB
+    rw [hcof, mapGet_U32_EqU32_Blanket_PairU32U32 hq ownerA, bind_ok, copyA, bind_ok, displayA, bind_ok,
+      mapGet_U32_EqU32_Blanket_PairU32U32 legalA ownerB, bind_ok, copyB, bind_ok, displayB, bind_ok]
+    by_cases different : (db != da) = true
+    · rw [ite_eq_left different]; exact (body_lift_ok ((body_dite_pos different).symm.trans h)).1
+    replace h := (body_dite_neg different).symm.trans h
+    rw [ite_eq_right different]
+    obtain ⟨va, _, visA, h⟩ := body_bind_ok h
+    have legal1 := cursor_after legalB visA
+    rw [visible_congr_fields (c := a) hcur hown hclo,
+      Leap.Host.Transfer.parse.views.ModuleViews.visible_src (fun _ _ => hc) legalB visA, bind_ok]
+    by_cases ha : va = true
+    case neg =>
+      rw [ite_eq_right ha]; exact (body_lift_ok ((body_dite_neg ha).symm.trans h)).1
+    replace h := (body_dite_pos ha).symm.trans h
+    rw [ite_eq_left ha]
+    obtain ⟨vb, _, visB, h⟩ := body_bind_ok h
+    have legal2 := cursor_after legal1 visB
+    rw [visible_congr_fields (c := b) hcur hown hclo,
+      Leap.Host.Transfer.parse.views.ModuleViews.visible_src (fun _ _ => hc) legal1 visB, bind_ok]
+    by_cases hb : vb = true
+    case neg =>
+      rw [ite_eq_right hb]; exact (body_lift_ok ((body_dite_neg hb).symm.trans h)).1
+    replace h := (body_dite_pos hb).symm.trans h
+    rw [ite_eq_left hb]
+    obtain ⟨⟨safe, next⟩, _, all, h⟩ := body_bind_ok h
+    have legal3 := cursor_after legal2 all
+    rw [all_theorems_packed_src hfmD hnames hc hcur hown hclo hcop legal2 all, bind_ok, Std.uncurry_apply_pair]
+    by_cases eligible : safe = true
+    case neg =>
+      rw [ite_eq_right eligible]; exact (body_lift_ok ((body_dite_neg eligible).symm.trans h)).1
+    replace h := (body_dite_pos eligible).symm.trans h
+    rw [ite_eq_left eligible]
+    obtain ⟨left, _, lhs, h⟩ := body_bind_ok h
+    obtain ⟨right, _, rhs, h⟩ := body_bind_ok h
+    rw [Leap.Host.Transfer.env.Environment.get_src hfmD hnames legal3 lhs, bind_ok,
+      Leap.Host.Transfer.env.Environment.get_src hfmD hnames (cursor_after legal3 lhs) rhs, bind_ok]
+    exact (body_lift_ok h).1
+
+private theorem matches_loop_packed_src
+    {mv mv' : parse.views.ModuleViews} {ev : env.Environment} {t : term.Terms}
+    {tp : parse.views.TheoremPairs} {work : alloc.vec.Vec parse.views.Compare}
+    {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool × parse.views.TheoremPairs}
+    (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
+    (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
+    (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (hnames : ArenaWF ev.names) (hc : FlatBaseOK GetKind.VecU64.kind.record mv.closures)
+    (hcur : mv'.current = mv.current) (hown : mv'.owners = mv.owners)
+    (hclo : mv'.closures = mv.closures) (hcop : mv'.copies = mv.copies) (hcof : mv'.copy_of = mv.copy_of)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.parse.views.TheoremPairs.matches_loop work tp mv ev t).eval
+      (Twin.Body.Kernel.parse.views.TheoremPairs.matches_loop work tp mv ev t).entry q = .ok (r, rest)) :
+    parse.views.TheoremPairs.matches_loop work tp mv' ev t = .ok r := by
+  rw [Twin.Body.Kernel.parse.views.TheoremPairs.matches_loop.eq_body] at h
+  refine (Body.mutual_spec
+    (spec := fun (_ : Unit) (p : alloc.vec.Vec parse.views.Compare × parse.views.TheoremPairs × parse.views.ModuleViews ×
+        env.Environment × term.Terms) q w mid =>
+      (∃ used, q = used ++ mid) ∧
+      (p.2.2.1 = mv → p.2.2.2.1 = ev → p.2.2.2.2 = t → AllReplies (LegalReply pureClosures own) q →
+        parse.views.TheoremPairs.matches_loop p.1 p.2.1 mv' ev t = .ok w))
+    _ ?_ () (work, tp, mv, ev, t) q r rest h).2 rfl rfl rfl hq
+  intro _ ⟨todo, pairs, views, e, terms⟩ cc ih q0 w0 mid0 run
+  refine ⟨member_prefix (fun k u a b c hs => (ih k u a b c hs).1) _ _ run, ?_⟩
+  intro hmv hev ht legal
+  dsimp only at hmv hev ht
+  subst views; subst e; subst terms
+  dsimp only at run ⊢
+  rw [parse.views.TheoremPairs.matches_loop]
+  obtain ⟨⟨o, rem⟩, pop, run⟩ := bind_lift_ok run
+  rw [pop, bind_ok]
+  cases o with
+  | none => exact (MBody.evalWith_lift_ok run).1
+  | some op =>
+    obtain ⟨⟨tp, next, matched⟩, mid, step, run⟩ := MBody.evalWith_bind_ok run
+    have legal' := allReplies_suffix
+      ((member_prefix (fun k u a b c hs => (ih k u a b c hs).1) _ _ step).choose_spec ▸ legal)
+    refine replay_bind (tp, next, matched) ?_ ?_
+    · cases op with
+      | FinishExpression _ _ | FinishDeclaration _ _ => exact (MBody.evalWith_lift_ok step).1
+      | Expression a b =>
+        obtain ⟨_, _, compare, step⟩ := bind_body_ok step
+        dsimp only
+        rw [compare_expression_packed_src hwP hwE hwLA hwN hwS legal compare, bind_ok]
+        exact (MBody.evalWith_lift_ok step).1
+      | Declaration a b =>
+        obtain ⟨_, _, compare, step⟩ := bind_body_ok step
+        dsimp only
+        rw [compare_declaration_packed_src hfmD hnames hc hcur hown hclo hcop hcof legal compare, bind_ok]
+        exact (MBody.evalWith_lift_ok step).1
+    · simp only [Std.uncurry_apply_pair]
+      by_cases good : matched = true
+      · rw [dite_eq_left good] at run; rw [ite_eq_left good]
+        exact (ih () _ _ _ _ (MBody.evalWith_call_ok run)).2 rfl rfl rfl legal'
+      · rw [dite_eq_right good] at run; rw [ite_eq_right good]
+        exact (MBody.evalWith_lift_ok run).1
+
+private theorem matches_packed_src
+    {mv mv' : parse.views.ModuleViews} {ev : env.Environment} {t : term.Terms}
+    {tp : parse.views.TheoremPairs} {a b : U32}
+    {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool × parse.views.TheoremPairs}
+    (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
+    (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
+    (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (hnames : ArenaWF ev.names) (hc : FlatBaseOK GetKind.VecU64.kind.record mv.closures)
+    (hcur : mv'.current = mv.current) (hown : mv'.owners = mv.owners)
+    (hclo : mv'.closures = mv.closures) (hcop : mv'.copies = mv.copies) (hcof : mv'.copy_of = mv.copy_of)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.parse.views.TheoremPairs.matches tp mv ev t a b).eval
+      (Twin.Body.Kernel.parse.views.TheoremPairs.matches tp mv ev t a b).entry q = .ok (r, rest)) :
+    parse.views.TheoremPairs.matches tp mv' ev t a b = .ok r := by
+  rw [Twin.Body.Kernel.parse.views.TheoremPairs.matches.eq_body] at h
+  unfold parse.views.TheoremPairs.matches
+  obtain ⟨_, build, h⟩ := body_bind_lift_ok h
+  rw [build, bind_ok]
+  exact matches_loop_packed_src hwP hwE hwLA hwN hwS hfmD hnames hc hcur hown hclo hcop hcof hq h
+
+private abbrev SelectionStep :=
+  (parse.views.ModuleViews × parse.views.TheoremPairs) ⊕ (Bool × parse.views.TheoremPairs)
+
+-- A test can either return a verdict or pass the same view to the strict comparison.
+private def SelectionReplay (mv mv' : parse.views.ModuleViews) (s : SelectionStep)
+    (action : Result SelectionStep) : Prop :=
+  match s with
+  | .inl (v, tp) => v = mv ∧ action = .ok (.inl (mv', tp))
+  | .inr answer => action = .ok (.inr answer)
+
+private theorem selection_bind {α : Type} {f : Result SelectionStep} {k : SelectionStep → Result α} {out : α}
+    (mv mv' : parse.views.ModuleViews) (s : SelectionStep)
+    (first : SelectionReplay mv mv' s f)
+    (next : ∀ s', SelectionReplay mv mv' s (.ok s') → k s' = .ok out) :
+    Aeneas.Std.bind f k = .ok out := by
+  rcases s with ⟨v, tp⟩ | verdict
+  · exact replay_bind _ first.2 (next _ ⟨first.1, rfl⟩)
+  · exact replay_bind _ first (next _ rfl)
+
+private theorem selection_test {f : Result SelectionStep} {k : SelectionStep → Result SelectionStep}
+    {mv mv' : parse.views.ModuleViews} {out : SelectionStep} (s : SelectionStep)
+    (first : SelectionReplay mv mv' s f)
+    (next : ∀ s', SelectionReplay mv mv' s (.ok s') → SelectionReplay mv mv' out (k s')) :
+    SelectionReplay mv mv' out (Aeneas.Std.bind f k) := by
+  rcases s with ⟨v, tp⟩ | verdict
+  · rw [first.2, bind_ok]; exact next _ ⟨first.1, rfl⟩
+  · rw [show f = .ok (.inr verdict) from first, bind_ok]; exact next _ rfl
+
+private theorem subsumes_packed_src
+    {mv mv' : parse.views.ModuleViews} {ev : env.Environment} {t : term.Terms}
+    {pairs : parse.views.TheoremPairs} {a b : U32}
+    {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool × parse.views.TheoremPairs}
+    (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
+    (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
+    (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (hnames : ArenaWF ev.names) (hc : FlatBaseOK GetKind.VecU64.kind.record mv.closures)
+    (hcur : mv'.current = mv.current) (hown : mv'.owners = mv.owners)
+    (hclo : mv'.closures = mv.closures) (hcop : mv'.copies = mv.copies) (hcof : mv'.copy_of = mv.copy_of)
+    (hmask : mv'.current_opaque = mv.current_opaque)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.parse.views.subsumes t ev mv pairs a b).eval
+      (Twin.Body.Kernel.parse.views.subsumes t ev mv pairs a b).entry q = .ok (r, rest)) :
+    parse.views.subsumes t ev mv' pairs a b = .ok r := by
+  rw [Twin.Body.Kernel.parse.views.subsumes.eq_body] at h
+  unfold parse.views.subsumes
+  obtain ⟨left, _, lhs, h⟩ := body_bind_ok h
+  obtain ⟨right, _, rhs, h⟩ := body_bind_ok h
+  have legal := cursor_after (cursor_after hq lhs) rhs
+  rw [Leap.Host.Transfer.env.Environment.get_src hfmD hnames hq lhs, bind_ok,
+    Leap.Host.Transfer.env.Environment.get_src hfmD hnames (cursor_after hq lhs) rhs, bind_ok]
+  cases left with
+  | Err _ => exact (body_lift_ok h).1
+  | Ok da =>
+    cases right with
+    | Err _ => exact (body_lift_ok h).1
+    | Ok db =>
+      dsimp only at h ⊢
+      obtain ⟨ne, params, h⟩ := body_bind_lift_ok h
+      rw [params, bind_ok]
+      by_cases different : ne = true
+      · rw [ite_eq_left different]
+        exact (body_lift_ok ((body_dite_pos different).symm.trans h)).1
+      rw [ite_eq_right different]
+      replace h := (body_dite_neg different).symm.trans h
+      obtain ⟨s, _, check, h⟩ := body_bind_ok h
+      have legal' := cursor_after legal check
+      refine selection_bind mv mv' s ?_ ?_
+      · by_cases types : (da.ty != db.ty) = true
+        case neg =>
+          replace check := (body_dite_neg types).symm.trans check
+          rw [ite_eq_right types]
+          cases Result.ok_injective (body_lift_ok check).1; exact ⟨rfl, rfl⟩
+        replace check := (body_dite_pos types).symm.trans check
+        rw [ite_eq_left types]
+        obtain ⟨l, leftThm, check⟩ := body_bind_lift_ok check
+        rw [leftThm, bind_ok]
+        obtain ⟨s1, _, test, check⟩ := body_bind_ok check
+        have legal1 := cursor_after legal test
+        refine selection_test s1 ?_ ?_
+        · by_cases hl : l = true
+          case neg =>
+            replace test := (body_dite_neg hl).symm.trans test
+            rw [ite_eq_right hl]
+            cases Result.ok_injective (body_lift_ok test).1; exact ⟨rfl, rfl⟩
+          replace test := (body_dite_pos hl).symm.trans test
+          rw [ite_eq_left hl]
+          obtain ⟨right, rightThm, test⟩ := body_bind_lift_ok test
+          rw [rightThm, bind_ok]
+          obtain ⟨s2, _, branch, tail⟩ := body_bind_ok test
+          have eq : s2 = s1 := by cases s2 <;> exact Result.ok_injective (body_lift_ok tail).1
+          subst s2
+          refine selection_test s1 ?_ ?_
+          case refine_2 =>
+            intro actual same
+            cases actual <;> exact same
+          by_cases hr : right = true
+          case neg =>
+            replace branch := (body_dite_neg hr).symm.trans branch
+            rw [ite_eq_right hr]
+            cases Result.ok_injective (body_lift_ok branch).1; exact ⟨rfl, rfl⟩
+          replace branch := (body_dite_pos hr).symm.trans branch
+          rw [ite_eq_left hr]
+          obtain ⟨_, _, owner, branch⟩ := body_bind_ok branch
+          obtain ⟨_, copied, branch⟩ := body_bind_lift_ok branch
+          obtain ⟨disp, display, branch⟩ := body_bind_lift_ok branch
+          obtain ⟨⟨safe, tp⟩, _, bucket, branch⟩ := body_bind_ok branch
+          have legalOwner := cursor_after legal owner
+          rw [hcof, mapGet_U32_EqU32_Blanket_PairU32U32 legal owner, bind_ok, copied, bind_ok, display, bind_ok,
+            all_theorems_packed_src hfmD hnames hc hcur hown hclo hcop legalOwner bucket, bind_ok,
+            Std.uncurry_apply_pair]
+          by_cases eligible : safe = true
+          · replace branch := (body_dite_pos eligible).symm.trans branch
+            rw [ite_eq_left eligible]
+            obtain ⟨⟨ans, tp'⟩, _, cmp, branch⟩ := body_bind_ok branch
+            rw [matches_packed_src hwP hwE hwLA hwN hwS hfmD hnames hc hcur hown hclo hcop hcof
+              (cursor_after legalOwner bucket) cmp, bind_ok, Std.uncurry_apply_pair]
+            cases Result.ok_injective (body_lift_ok branch).1; rfl
+          · replace branch := (body_dite_neg eligible).symm.trans branch
+            rw [ite_eq_right eligible]
+            cases Result.ok_injective (body_lift_ok branch).1; exact ⟨rfl, rfl⟩
+        · intro actual same
+          rcases s1 with ⟨v, tp⟩ | verdict
+          · obtain ⟨viewEq, eq⟩ := same; subst v
+            cases Result.ok_injective eq
+            obtain ⟨strict, _, compare, check⟩ := body_bind_ok check
+            simp only [Std.uncurry_apply_pair]
+            rw [Leap.Host.Transfer.term.Terms.same_structure_src hwP hwE hwLA hwN hwS legal1 compare, bind_ok]
+            have ret := (body_lift_ok check).1
+            cases strict <;> cases Result.ok_injective ret
+            · rfl
+            · exact ⟨rfl, rfl⟩
+          · cases Result.ok_injective same
+            cases Result.ok_injective (body_lift_ok check).1; rfl
+      · intro actual same
+        rcases s with ⟨v, tp⟩ | verdict
+        case inr =>
+          cases Result.ok_injective same
+          exact (body_lift_ok h).1
+        obtain ⟨viewEq, eq⟩ := same; subst v
+        cases Result.ok_injective eq
+        simp only [Std.uncurry_apply_pair]
+        obtain ⟨b2, hb2, h⟩ := body_bind_lift_ok h
+        rw [hmask, hb2, bind_ok]
+        by_cases h2 : b2 = true
+        · rw [ite_eq_left h2]; exact (body_lift_ok ((body_dite_pos h2).symm.trans h)).1
+        replace h := (body_dite_neg h2).symm.trans h
+        rw [ite_eq_right h2]
+        obtain ⟨b3, hb3, h⟩ := body_bind_lift_ok h
+        rw [hb3, bind_ok]
+        by_cases h3 : b3 = true
+        case neg =>
+          rw [ite_eq_right h3]; exact (body_lift_ok ((body_dite_neg h3).symm.trans h)).1
+        replace h := (body_dite_pos h3).symm.trans h
+        rw [ite_eq_left h3]
+        obtain ⟨b4, hb4, h⟩ := body_bind_lift_ok h
+        rw [hb4, bind_ok]
+        by_cases h4 : b4 = true
+        case neg =>
+          rw [ite_eq_right h4]; exact (body_lift_ok ((body_dite_neg h4).symm.trans h)).1
+        replace h := (body_dite_pos h4).symm.trans h
+        rw [ite_eq_left h4]
+        by_cases hu : da.unsafe_ = db.unsafe_
+        · replace h := (body_dite_pos hu).symm.trans h
+          rw [ite_eq_left hu]
+          obtain ⟨b5, _, prop, h⟩ := body_bind_ok h
+          rw [prop_cheap_packed_src hwP hwE hfmD hnames legal' prop, bind_ok]
+          exact (body_lift_ok h).1
+        · rw [ite_eq_right hu]; exact (body_lift_ok ((body_dite_neg hu).symm.trans h)).1
+
 private theorem select_loop_packed_src
     {mv mv' : parse.views.ModuleViews} {t : term.Terms} {ev : env.Environment}
-    {display : U32} {ranks : Option (alloc.vec.Vec Usize)}
+    {display : U32} {ranks : Option (alloc.vec.Vec Usize)} {pairs : parse.views.TheoremPairs}
     {copies : alloc.vec.Vec U32} {chosen : Option U32} {i : Usize}
     {own : Option InputId} {q rest : Cursor pureSignature}
-    {r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic) × Option (alloc.vec.Vec Usize)}
+    {r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic) ×
+      Option (alloc.vec.Vec Usize) × parse.views.TheoremPairs}
     (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
     (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
     (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
@@ -2452,22 +2946,24 @@ private theorem select_loop_packed_src
     (hc : FlatBaseOK GetKind.VecU64.kind.record mv.closures)
     (hcur : mv'.current = mv.current) (hown : mv'.owners = mv.owners)
     (hclo : mv'.closures = mv.closures) (hnm : mv'.names = mv.names) (hpar : mv'.parents = mv.parents)
+    (hcop : mv'.copies = mv.copies) (hcof : mv'.copy_of = mv.copy_of)
+    (hmask : mv'.current_opaque = mv.current_opaque)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Twin.Body.Kernel.parse.views.ModuleViews.select_loop mv t ev display ranks copies chosen i).eval
-      (Twin.Body.Kernel.parse.views.ModuleViews.select_loop mv t ev display ranks copies chosen i).entry q = .ok (r, rest)) :
-    parse.views.ModuleViews.select_loop mv' t ev display ranks copies chosen i = .ok r := by
+    (h : (Twin.Body.Kernel.parse.views.ModuleViews.select_loop mv t ev display ranks pairs copies chosen i).eval
+      (Twin.Body.Kernel.parse.views.ModuleViews.select_loop mv t ev display ranks pairs copies chosen i).entry q = .ok (r, rest)) :
+    parse.views.ModuleViews.select_loop mv' t ev display ranks pairs copies chosen i = .ok r := by
   rw [Twin.Body.Kernel.parse.views.ModuleViews.select_loop.eq_body] at h
   refine (Body.mutual_spec
     (spec := fun (_ : Unit)
       (p : parse.views.ModuleViews × term.Terms × env.Environment × U32 ×
-        Option (alloc.vec.Vec Usize) × alloc.vec.Vec U32 × Option U32 × Usize) q w mid =>
+        Option (alloc.vec.Vec Usize) × parse.views.TheoremPairs × alloc.vec.Vec U32 × Option U32 × Usize) q w mid =>
       (∃ used, q = used ++ mid) ∧
       (p.1 = mv → p.2.1 = t → p.2.2.1 = ev →
         AllReplies (LegalReply pureClosures own) q →
         parse.views.ModuleViews.select_loop mv' p.2.1 p.2.2.1 p.2.2.2.1
-          p.2.2.2.2.1 p.2.2.2.2.2.1 p.2.2.2.2.2.2.1 p.2.2.2.2.2.2.2 = .ok w))
-    _ ?_ () (mv, t, ev, display, ranks, copies, chosen, i) q r rest h).2 rfl rfl rfl hq
-  intro _ ⟨mv0, t0, ev0, disp0, rks0, cps0, ch0, i0⟩ cc hcall q0 w0 mid0 hrun
+          p.2.2.2.2.1 p.2.2.2.2.2.1 p.2.2.2.2.2.2.1 p.2.2.2.2.2.2.2.1 p.2.2.2.2.2.2.2.2 = .ok w))
+    _ ?_ () (mv, t, ev, display, ranks, pairs, copies, chosen, i) q r rest h).2 rfl rfl rfl hq
+  intro _ ⟨mv0, t0, ev0, disp0, rks0, pairs0, cps0, ch0, i0⟩ cc hcall q0 w0 mid0 hrun
   refine ⟨member_prefix (fun j x a b c hs => (hcall j x a b c hs).1) _ _ hrun, ?_⟩
   rintro rfl rfl rfl hq0
   rw [parse.views.ModuleViews.select_loop]
@@ -2489,16 +2985,16 @@ private theorem select_loop_packed_src
         exact (hcall () _ _ _ _ (MBody.evalWith_call_ok hrun)).2 rfl rfl rfl hq1
       | some prev =>
         dsimp only at hrun ⊢
-        obtain ⟨b1, mid2, hs1, hrun⟩ := bind_body_ok hrun
-        have hs1' := subsumes_packed_src hwP hwE hwLA hwN hwS hfmD hnames hq1 hs1
+        obtain ⟨⟨b1, pairs1⟩, mid2, hs1, hrun⟩ := bind_body_ok hrun
+        have hs1' := subsumes_packed_src hwP hwE hwLA hwN hwS hfmD hnames hc hcur hown hclo hcop hcof hmask hq1 hs1
         have hq2 := cursor_after hq1 hs1
-        rw [hs1', bind_ok]
+        rw [hs1', bind_ok, Std.uncurry_apply_pair]
         by_cases hb1 : b1 = true
         · rw [dite_eq_left hb1] at hrun; rw [ite_eq_left hb1]
-          obtain ⟨b2, mid3, hs2, hrun⟩ := bind_body_ok hrun
-          have hs2' := subsumes_packed_src hwP hwE hwLA hwN hwS hfmD hnames hq2 hs2
+          obtain ⟨⟨b2, pairs2⟩, mid3, hs2, hrun⟩ := bind_body_ok hrun
+          have hs2' := subsumes_packed_src hwP hwE hwLA hwN hwS hfmD hnames hc hcur hown hclo hcop hcof hmask hq2 hs2
           have hq3 := cursor_after hq2 hs2
-          rw [hs2', bind_ok]
+          rw [hs2', bind_ok, Std.uncurry_apply_pair]
           by_cases hb2 : b2 = true
           · rw [dite_eq_left hb2] at hrun; rw [ite_eq_left hb2]
             obtain ⟨rks1, mid4, hrk, hrun⟩ := MBody.evalWith_bind_ok hrun
@@ -2537,10 +3033,10 @@ private theorem select_loop_packed_src
           · rw [dite_eq_right hb2] at hrun; rw [ite_eq_right hb2]
             exact (hcall () _ _ _ _ (MBody.evalWith_call_ok hrun)).2 rfl rfl rfl hq3
         · rw [dite_eq_right hb1] at hrun; rw [ite_eq_right hb1]
-          obtain ⟨b2, mid3, hs2, hrun⟩ := bind_body_ok hrun
-          have hs2' := subsumes_packed_src hwP hwE hwLA hwN hwS hfmD hnames hq2 hs2
+          obtain ⟨⟨b2, pairs2⟩, mid3, hs2, hrun⟩ := bind_body_ok hrun
+          have hs2' := subsumes_packed_src hwP hwE hwLA hwN hwS hfmD hnames hc hcur hown hclo hcop hcof hmask hq2 hs2
           have hq3 := cursor_after hq2 hs2
-          rw [hs2', bind_ok]
+          rw [hs2', bind_ok, Std.uncurry_apply_pair]
           by_cases hb2 : b2 = true
           · rw [dite_eq_left hb2] at hrun; rw [ite_eq_left hb2]
             exact (hcall () _ _ _ _ (MBody.evalWith_call_ok hrun)).2 rfl rfl rfl hq3
@@ -2563,9 +3059,10 @@ private theorem select_loop_packed_src
 
 private theorem select_packed_src
     {self self' : parse.views.ModuleViews} {t : term.Terms} {ev : env.Environment}
-    {display : U32} {ranks : Option (alloc.vec.Vec Usize)}
+    {display : U32} {ranks : Option (alloc.vec.Vec Usize)} {pairs : parse.views.TheoremPairs}
     {own : Option InputId} {q rest : Cursor pureSignature}
-    {r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic) × Option (alloc.vec.Vec Usize)}
+    {r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic) ×
+      Option (alloc.vec.Vec Usize) × parse.views.TheoremPairs}
     (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
     (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
     (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
@@ -2576,10 +3073,11 @@ private theorem select_packed_src
     (hcur : self'.current = self.current) (hown : self'.owners = self.owners)
     (hclo : self'.closures = self.closures) (hnm : self'.names = self.names)
     (hpar : self'.parents = self.parents) (hcop : self'.copies = self.copies)
+    (hcof : self'.copy_of = self.copy_of) (hmask : self'.current_opaque = self.current_opaque)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Twin.Body.Kernel.parse.views.ModuleViews.select self t ev display ranks).eval
-      (Twin.Body.Kernel.parse.views.ModuleViews.select self t ev display ranks).entry q = .ok (r, rest)) :
-    parse.views.ModuleViews.select self' t ev display ranks = .ok r := by
+    (h : (Twin.Body.Kernel.parse.views.ModuleViews.select self t ev display ranks pairs).eval
+      (Twin.Body.Kernel.parse.views.ModuleViews.select self t ev display ranks pairs).entry q = .ok (r, rest)) :
+    parse.views.ModuleViews.select self' t ev display ranks pairs = .ok r := by
   rw [Twin.Body.Kernel.parse.views.ModuleViews.select.eq_body] at h
   unfold parse.views.ModuleViews.select
   rw [hcop]
@@ -2587,7 +3085,7 @@ private theorem select_packed_src
   have hcp' := mapIndex_panic_PairU32VecU32 hq hcp
   have hq1 := cursor_after hq hcp
   rw [hcp', bind_ok]
-  exact select_loop_packed_src hwP hwE hwLA hwN hwS hfmD hnames hn hc hcur hown hclo hnm hpar hq1 h
+  exact select_loop_packed_src hwP hwE hwLA hwN hwS hfmD hnames hn hc hcur hown hclo hnm hpar hcop hcof hmask hq1 h
 
 private def ghostSelectAllRes (ordG : storage.Map (alloc.sync.Arc Str) U32)
     (w : (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.views.ModuleViews) ⊕
@@ -2608,6 +3106,7 @@ private def selectAllResMv
 private theorem select_all_loop_ghost_src
     {self : parse.views.ModuleViews} {t : term.Terms} {ev : env.Environment}
     {loc : storage.Map U32 U32} {i : Usize} {ranks : Option (alloc.vec.Vec Usize)}
+    {pairs : parse.views.TheoremPairs}
     {ordG : storage.Map (alloc.sync.Arc Str) U32}
     {own : Option InputId} {q rest : Cursor pureSignature}
     {r : (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.views.ModuleViews) ⊕
@@ -2621,27 +3120,27 @@ private theorem select_all_loop_ghost_src
     (hc : FlatBaseOK GetKind.VecU64.kind.record self.closures)
     (hrepFlat : FlatBaseOK GetKind.U32.kind.record self.repeated)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Twin.Body.Kernel.parse.views.ModuleViews.select_all_loop self t ev loc i ranks).eval
-      (Twin.Body.Kernel.parse.views.ModuleViews.select_all_loop self t ev loc i ranks).entry q = .ok (r, rest)) :
-    parse.views.ModuleViews.select_all_loop { self with ordinals_by_name := ordG } t ev loc i ranks =
+    (h : (Twin.Body.Kernel.parse.views.ModuleViews.select_all_loop self t ev loc i ranks pairs).eval
+      (Twin.Body.Kernel.parse.views.ModuleViews.select_all_loop self t ev loc i ranks pairs).entry q = .ok (r, rest)) :
+    parse.views.ModuleViews.select_all_loop { self with ordinals_by_name := ordG } t ev loc i ranks pairs =
       .ok (ghostSelectAllRes ordG r) ∧
     selectAllResMv r = self := by
   rw [Twin.Body.Kernel.parse.views.ModuleViews.select_all_loop.eq_body] at h
   refine (Body.mutual_spec
     (spec := fun (_ : Unit)
       (p : parse.views.ModuleViews × term.Terms × env.Environment ×
-        storage.Map U32 U32 × Usize × Option (alloc.vec.Vec Usize)) q
+        storage.Map U32 U32 × Usize × Option (alloc.vec.Vec Usize) × parse.views.TheoremPairs) q
       (w : (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.views.ModuleViews) ⊕
            (parse.views.ModuleViews × storage.Map U32 U32)) mid =>
       (∃ used, q = used ++ mid) ∧
       (p.1 = self → p.2.1 = t → p.2.2.1 = ev →
         AllReplies (LegalReply pureClosures own) q →
         parse.views.ModuleViews.select_all_loop { self with ordinals_by_name := ordG } t ev
-          p.2.2.2.1 p.2.2.2.2.1 p.2.2.2.2.2 =
+          p.2.2.2.1 p.2.2.2.2.1 p.2.2.2.2.2.1 p.2.2.2.2.2.2 =
           .ok (ghostSelectAllRes ordG w) ∧
         selectAllResMv w = self))
-    _ ?_ () (self, t, ev, loc, i, ranks) q r rest h).2 rfl rfl rfl hq
-  intro _ ⟨mv0, t0, ev0, loc0, i0, rks0⟩ cc hcall q0 w0 mid0 hrun
+    _ ?_ () (self, t, ev, loc, i, ranks, pairs) q r rest h).2 rfl rfl rfl hq
+  intro _ ⟨mv0, t0, ev0, loc0, i0, rks0, pairs0⟩ cc hcall q0 w0 mid0 hrun
   refine ⟨member_prefix (fun j x a b c hs => (hcall j x a b c hs).1) _ _ hrun, ?_⟩
   intro hmv0 ht0 hev0 hq0
   dsimp only at hmv0 ht0 hev0
@@ -2658,10 +3157,10 @@ private theorem select_all_loop_ghost_src
         U32.Insts.Leap_kernelStoragePageRecord self.repeated i0 = .ok disp :=
       Leap.Host.Transfer.storage.Base.Insts.CoreOpsIndexIndexUsizeT.index_src .U32 hrepFlat hq0 hdisp
     have hq1 := cursor_after hq0 hdisp
-    obtain ⟨⟨rSel, rks1⟩, mid2, hsel, hrun⟩ := bind_body_ok hrun
-    have hselGhost : parse.views.ModuleViews.select { self with ordinals_by_name := ordG } t ev disp rks0 =
-        .ok (rSel, rks1) :=
-      select_packed_src hwP hwE hwLA hwN hwS hfmD hnames hn hc rfl rfl rfl rfl rfl rfl hq1 hsel
+    obtain ⟨⟨rSel, rks1, pairs1⟩, mid2, hsel, hrun⟩ := bind_body_ok hrun
+    have hselGhost : parse.views.ModuleViews.select { self with ordinals_by_name := ordG } t ev disp rks0 pairs0 =
+        .ok (rSel, rks1, pairs1) :=
+      select_packed_src hwP hwE hwLA hwN hwS hfmD hnames hn hc rfl rfl rfl rfl rfl rfl rfl rfl hq1 hsel
     have hq2 := cursor_after hq1 hsel
     cases rSel with
     | Err e =>
@@ -2694,7 +3193,7 @@ private theorem select_all_loop_ghost_src
           · rw [dite_eq_right hne] at hloc; rw [ite_eq_right hne]
             exact (MBody.evalWith_lift_ok hloc).1
       obtain ⟨i2, hi2, hrun⟩ := bind_lift_ok hrun
-      have hrec := (hcall () (self, t, ev, loc1, i2, rks1) mid3 w0 mid0
+      have hrec := (hcall () (self, t, ev, loc1, i2, rks1, pairs1) mid3 w0 mid0
         (MBody.evalWith_call_ok hrun)).2 rfl rfl rfl hq3
       refine ⟨?_, hrec.2⟩
       rw [parse.views.ModuleViews.select_all_loop]
@@ -2733,6 +3232,7 @@ private theorem select_all_ghost_src
       .ok (r, { out with ordinals_by_name := ordG }) := by
   rw [Twin.Body.Kernel.parse.views.ModuleViews.select_all.eq_body] at h
   obtain ⟨loc0, hloc0, h⟩ := body_bind_lift_ok h
+  obtain ⟨pairs, defaultPairs, h⟩ := body_bind_lift_ok h
   obtain ⟨sRes, _, hloop, h⟩ := body_bind_ok h
   have hspec0 := select_all_loop_ghost_src (ordG := ordG) hwP hwE hwLA hwN hwS hfmD hnames hn hc hrepFlat hq hloop
   have htail := (body_lift_ok h).1
@@ -2772,7 +3272,7 @@ private theorem select_all_ghost_src
       · obtain ⟨_, hout⟩ := Prod.mk.inj (Result.ok_injective htail)
         rw [← hout]
   · unfold parse.views.ModuleViews.select_all
-    rw [hloc0, bind_ok, hspec0.1, bind_ok]
+    rw [hloc0, bind_ok, defaultPairs, bind_ok, hspec0.1, bind_ok]
     cases sRes with
     | inl p =>
       obtain ⟨r0, out0⟩ := p
@@ -2830,7 +3330,9 @@ private theorem rollback_views_packed_src {own : Option InputId} {q rest : Curso
   obtain ⟨b3, hb3, run⟩ := body_bind_lift_ok run; rw [hb3, bind_ok]
   obtain ⟨b4, hb4, run⟩ := body_bind_lift_ok run; rw [hb4, bind_ok]
   obtain ⟨v, hv, run⟩ := body_bind_lift_ok run; rw [hv, bind_ok]
-  obtain ⟨⟨imports, partials⟩, lists, run⟩ := body_bind_lift_ok run
+  obtain ⟨⟨owners, natives, undo⟩, journal, run⟩ := body_bind_lift_ok run
+  simp only [journal, bind_ok, Aeneas.Std.uncurry_apply_pair]
+  obtain ⟨⟨imports, partials, visibility⟩, lists, run⟩ := body_bind_lift_ok run
   simp only [lists, bind_ok, Aeneas.Std.uncurry_apply_pair]
   obtain ⟨cleared, clear, run⟩ := body_bind_lift_ok run
   rw [clear, bind_ok]
@@ -3112,35 +3614,35 @@ private theorem replace_view_declaration_packed_src {ev ev' : env.Environment}
   simp only [Aeneas.Std.uncurry_apply_pair, hb, hm, hfl, hex', hd1, hins', bind_ok]
   exact (body_lift_ok h).1
 
-private theorem select_partial_axioms_loop0_packed_src
+private theorem select_partial_axioms_loop_packed_src
     {iter : core.slice.iter.Iter (U32 × U32)} {mv mv' : parse.views.ModuleViews}
-    {ev ev' : env.Environment} {cur : U32} {msg : Str}
+    {ev ev' : env.Environment} {cur : U32}
     {own : Option InputId} {q rest : Cursor pureSignature}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (hc : FlatBaseOK GetKind.VecU64.kind.record mv.closures)
     (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Twin.Body.Kernel.parse.views.ModuleViews.select_partial_axioms_loop0 iter mv ev cur msg).eval
-      (Twin.Body.Kernel.parse.views.ModuleViews.select_partial_axioms_loop0 iter mv ev cur msg).entry q =
+    (h : (Twin.Body.Kernel.parse.views.ModuleViews.select_partial_axioms_loop iter mv ev cur).eval
+      (Twin.Body.Kernel.parse.views.ModuleViews.select_partial_axioms_loop iter mv ev cur).entry q =
         .ok ((r, mv', ev'), rest)) :
-    parse.views.ModuleViews.select_partial_axioms_loop0 iter mv ev cur msg = .ok (r, mv', ev') := by
-  rw [Twin.Body.Kernel.parse.views.ModuleViews.select_partial_axioms_loop0.eq_body] at h
+    parse.views.ModuleViews.select_partial_axioms_loop iter mv ev cur = .ok (r, mv', ev') := by
+  rw [Twin.Body.Kernel.parse.views.ModuleViews.select_partial_axioms_loop.eq_body] at h
   refine (Body.mutual_spec
     (spec := fun (_ : Unit)
-      (p : core.slice.iter.Iter (U32 × U32) × parse.views.ModuleViews × env.Environment × U32 × Str)
+      (p : core.slice.iter.Iter (U32 × U32) × parse.views.ModuleViews × env.Environment × U32)
       q w mid =>
       (∃ used, q = used ++ mid) ∧
       (FlatBaseOK GetKind.VecU64.kind.record p.2.1.closures →
         (∀ fm, (alloc.sync.Arc.deref p.2.2.1.decls).flat = some fm →
           FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries) →
         AllReplies (LegalReply pureClosures own) q →
-        parse.views.ModuleViews.select_partial_axioms_loop0 p.1 p.2.1 p.2.2.1 p.2.2.2.1 p.2.2.2.2 = .ok w))
-    _ ?_ () (iter, mv, ev, cur, msg) q (r, mv', ev') rest h).2 hc hfmD hq
-  intro _ ⟨it0, mv0, ev0, cur0, msg0⟩ cc hcall q0 w0 mid0 hrun
+        parse.views.ModuleViews.select_partial_axioms_loop p.1 p.2.1 p.2.2.1 p.2.2.2 = .ok w))
+    _ ?_ () (iter, mv, ev, cur) q (r, mv', ev') rest h).2 hc hfmD hq
+  intro _ ⟨it0, mv0, ev0, cur0⟩ cc hcall q0 w0 mid0 hrun
   refine ⟨member_prefix (fun j x a b c hs => (hcall j x a b c hs).1) _ _ hrun, ?_⟩
   intro hc0 hfmD0 hq0
-  rw [parse.views.ModuleViews.select_partial_axioms_loop0]
+  rw [parse.views.ModuleViews.select_partial_axioms_loop]
   dsimp only at hrun ⊢
   obtain ⟨⟨o, it1⟩, hnext, hrun⟩ := bind_lift_ok hrun
   simp only [Aeneas.Std.uncurry_apply_pair, hnext, bind_ok]
@@ -3168,12 +3670,17 @@ private theorem select_partial_axioms_loop0_packed_src
         rw [hinc', bind_ok]
         by_cases hb : b = true
         · rw [dite_eq_left hb] at hrun; rw [ite_eq_left hb]
-          obtain ⟨o2, mid3, hcop, hrun⟩ := bind_body_ok hrun
+          obtain ⟨n, mid3, hresolve, hrun⟩ := bind_body_ok hrun
+          have hq3 := cursor_after hq2 hresolve
+          rw [Twin.Body.Kernel.parse.views.ModuleViews.resolve_owner_decl.eq_body] at hresolve
+          obtain ⟨bucket, _, hcop, hresolve⟩ := body_bind_ok hresolve
           have hcop' := Leap.Host.Accessors.mapGet_U32_Vec_EqU32_Blanket_PairU32VecU32 hq2 hcop
-          have hq3 := cursor_after hq2 hcop
-          obtain ⟨n, hn0, hrun⟩ := bind_lift_ok hrun
+          have hn0 : parse.views.ModuleViews.resolve_owner_decl mv0 val disp0 = .ok n := by
+            unfold parse.views.ModuleViews.resolve_owner_decl
+            rw [hcop', bind_ok]
+            exact (body_lift_ok hresolve).1
           obtain ⟨r1, hr1, hrun⟩ := bind_lift_ok hrun
-          rw [hcop', bind_ok, hn0, bind_ok, hr1, bind_ok]
+          rw [hn0, bind_ok, hr1, bind_ok]
           cases r1 with
           | Err _ => exact (MBody.evalWith_lift_ok hrun).1
           | Ok val1 =>
@@ -3248,7 +3755,7 @@ private theorem select_partial_axioms_packed_src
   obtain ⟨cur, hcur, h⟩ := body_bind_lift_ok h
   obtain ⟨it, hit, h⟩ := body_bind_lift_ok h
   rw [hcur, bind_ok, hit, bind_ok]
-  exact select_partial_axioms_loop0_packed_src hc hfmD hq h
+  exact select_partial_axioms_loop_packed_src hc hfmD hq h
 
 private theorem restore_partial_definitions_loop_packed_src
     {iter : alloc.vec.drain.Drain (alloc.sync.Arc env.Decl) alloc.alloc.Global}
@@ -3854,23 +4361,23 @@ private theorem ordinals_remove_twin_spec
         · simp [overlay, mNew, setMem, hhsNe x hx, Function.update_of_ne hx]
     rw [hundo]; exact hrep
 
-private noncomputable def spaLoopAlias := @parse.views.ModuleViews.select_partial_axioms_loop0
+private noncomputable def spaLoopAlias := @parse.views.ModuleViews.select_partial_axioms_loop
 private noncomputable def refreshCtxLoopAlias := @parse.views.Input.refresh_context_loop
 
-private theorem select_partial_axioms_loop0_congr
+private theorem select_partial_axioms_loop_congr
     (ordG : storage.Map (alloc.sync.Arc Str) U32) (repG : storage.Base U32)
-    (cur : U32) (msg : Str) :
+    (cur : U32) :
     ∀ (iter : core.slice.iter.Iter (U32 × U32)) (mv mv' : parse.views.ModuleViews)
       (ev ev' : env.Environment)
       (r : core.result.Result Unit (error_ast.Error error.Diagnostic)),
-      parse.views.ModuleViews.select_partial_axioms_loop0 iter mv ev cur msg = .ok (r, mv', ev') →
+      parse.views.ModuleViews.select_partial_axioms_loop iter mv ev cur = .ok (r, mv', ev') →
       spaLoopAlias iter
-        { mv with ordinals_by_name := ordG, repeated := repG } ev cur msg =
+        { mv with ordinals_by_name := ordG, repeated := repG } ev cur =
         .ok (r, { mv' with ordinals_by_name := ordG, repeated := repG }, ev') := by
-  partial_induct parse.views.ModuleViews.select_partial_axioms_loop0
+  partial_induct parse.views.ModuleViews.select_partial_axioms_loop
   intro loop ih iter mv mv' ev ev' r hcall
   unfold spaLoopAlias
-  rw [parse.views.ModuleViews.select_partial_axioms_loop0]
+  rw [parse.views.ModuleViews.select_partial_axioms_loop]
   obtain ⟨⟨o, it1⟩, hnext, hcall⟩ := bind_eq_ok hcall
   simp only [hnext, bind_ok]
   cases o with
@@ -3906,33 +4413,25 @@ private theorem select_partial_axioms_loop0_congr
         rw [hinc', bind_ok]
         by_cases hb : b = true
         · rw [ite_eq_left hb] at hcall ⊢
-          obtain ⟨o2, hcop, hcall⟩ := bind_eq_ok hcall
           obtain ⟨n, hn, hcall⟩ := bind_eq_ok hcall
           obtain ⟨r1, hr1, hcall⟩ := bind_eq_ok hcall
-          rw [hcop, bind_ok]
-          have hnStep : (match o2 with
-              | none =>
-                Std.bind (storage.packed.OwnerMap.owner mv.owners disp0) fun o3 =>
-                  Std.bind (core.option.Option.Insts.CoreCmpPartialEqOption.eq core.cmp.PartialEqU32 o3 (some val))
-                    fun b1 => core.bool.Bool.then_some b1 disp0
-              | some copies =>
-                parse.views.ModuleViews.select_partial_axioms_loop0_loop0
-                  { mv with ordinals_by_name := ordG, repeated := repG } ev cur mod0 disp0 it1 mod0 disp0 val copies 0#usize msg
-                  (toStr "unknown partial axiom owner")) = .ok n := by
-            cases o2 with
+          have hnStep : parse.views.ModuleViews.resolve_owner_decl
+              { mv with ordinals_by_name := ordG, repeated := repG } val disp0 = .ok n := by
+            unfold parse.views.ModuleViews.resolve_owner_decl at hn ⊢
+            obtain ⟨bucket, hcop, hn⟩ := bind_eq_ok hn
+            rw [hcop, bind_ok]
+            cases bucket with
             | none => exact hn
             | some copies =>
-              have hinner : ∀ (j : Usize) (n0 : Option U32),
-                  parse.views.ModuleViews.select_partial_axioms_loop0_loop0 mv ev cur mod0 disp0 it1 mod0 disp0 val copies j msg
-                    (toStr "unknown partial axiom owner") = .ok n0 →
-                  parse.views.ModuleViews.select_partial_axioms_loop0_loop0
-                    { mv with ordinals_by_name := ordG, repeated := repG } ev cur mod0 disp0 it1 mod0 disp0 val copies j msg
-                    (toStr "unknown partial axiom owner") = .ok n0 := by
+              have hinner : ∀ (j : Usize) (n0 : U32 ⊕ Unit),
+                  parse.views.ModuleViews.resolve_owner_decl_loop mv val copies j = .ok n0 →
+                  parse.views.ModuleViews.resolve_owner_decl_loop
+                    { mv with ordinals_by_name := ordG, repeated := repG } val copies j = .ok n0 := by
                 intro j
                 induction hrem : copies.val.length - j.val using Nat.strongRecOn generalizing j with
                 | ind k ih2 =>
                   intro n0 h2
-                  rw [parse.views.ModuleViews.select_partial_axioms_loop0_loop0] at h2 ⊢
+                  rw [parse.views.ModuleViews.resolve_owner_decl_loop] at h2 ⊢
                   split at h2
                   · rename_i hlt; rw [ite_eq_left hlt]
                     obtain ⟨c, hc, h2⟩ := bind_eq_ok h2
@@ -3951,52 +4450,54 @@ private theorem select_partial_axioms_loop0_congr
                       rw [hj1, bind_ok]
                       exact ih2 (copies.val.length - j1.val) (by have hltNat : j.val < copies.val.length := hlt; omega) j1 rfl n0 h2
                   · rename_i hlt; rw [ite_eq_right hlt]; exact h2
-              exact hinner 0#usize n hn
-          cases o2 <;> (dsimp only at hnStep ⊢; rw [hnStep, bind_ok, hr1, bind_ok])
-          all_goals
-            cases r1 with
+              obtain ⟨answer, scan, hn⟩ := bind_eq_ok hn
+              dsimp only
+              rw [hinner 0#usize answer scan, bind_ok]
+              exact hn
+          rw [hnStep, bind_ok, hr1, bind_ok]
+          cases r1 with
+          | Err _ =>
+            dsimp only at hcall ⊢
+            obtain ⟨e0, he0, hcall⟩ := bind_eq_ok hcall
+            obtain ⟨rfl, h2⟩ := Prod.mk.inj (Result.ok_injective hcall)
+            obtain ⟨rfl, rfl⟩ := Prod.mk.inj h2
+            rw [he0, bind_ok]
+          | Ok val1 =>
+            dsimp only at hcall ⊢
+            obtain ⟨m, hm, hcall⟩ := bind_eq_ok hcall
+            obtain ⟨o3, hgd, hcall⟩ := bind_eq_ok hcall
+            obtain ⟨r2, hr2, hcall⟩ := bind_eq_ok hcall
+            rw [hm, bind_ok, hgd, bind_ok, hr2, bind_ok]
+            cases r2 with
             | Err _ =>
               dsimp only at hcall ⊢
               obtain ⟨e0, he0, hcall⟩ := bind_eq_ok hcall
               obtain ⟨rfl, h2⟩ := Prod.mk.inj (Result.ok_injective hcall)
               obtain ⟨rfl, rfl⟩ := Prod.mk.inj h2
               rw [he0, bind_ok]
-            | Ok val1 =>
+            | Ok val2 =>
               dsimp only at hcall ⊢
-              obtain ⟨m, hm, hcall⟩ := bind_eq_ok hcall
-              obtain ⟨o3, hgd, hcall⟩ := bind_eq_ok hcall
-              obtain ⟨r2, hr2, hcall⟩ := bind_eq_ok hcall
-              rw [hm, bind_ok, hgd, bind_ok, hr2, bind_ok]
-              cases r2 with
-              | Err _ =>
-                dsimp only at hcall ⊢
+              obtain ⟨d, hd, hcall⟩ := bind_eq_ok hcall
+              rw [hd, bind_ok]
+              by_cases hp : d.partial = true
+              · rw [ite_eq_left hp] at hcall ⊢
+                obtain ⟨d1, hd1, hcall⟩ := bind_eq_ok hcall
+                obtain ⟨v, hv, hcall⟩ := bind_eq_ok hcall
+                obtain ⟨d2, hd2, hcall⟩ := bind_eq_ok hcall
+                obtain ⟨a, ha, hcall⟩ := bind_eq_ok hcall
+                obtain ⟨v1, hv1, hcall⟩ := bind_eq_ok hcall
+                obtain ⟨a1, ha1, hcall⟩ := bind_eq_ok hcall
+                obtain ⟨ev2, hrepD, hcall⟩ := bind_eq_ok hcall
+                have hd1Eq : d1 = d := Result.ok_injective (hd1.symm.trans hd)
+                have hd2Eq : d2 = d := Result.ok_injective (hd2.symm.trans hd)
+                rw [hd1Eq] at hv; rw [hd2Eq] at ha1
+                rw [bind_ok, hv, bind_ok, bind_ok, ha, bind_ok, hv1, bind_ok, ha1, bind_ok, hrepD, bind_ok]
+                exact ih it1 { mv with partial_definitions := v1 } mv' ev2 ev' r hcall
+              · rw [ite_eq_right hp] at hcall ⊢
                 obtain ⟨e0, he0, hcall⟩ := bind_eq_ok hcall
                 obtain ⟨rfl, h2⟩ := Prod.mk.inj (Result.ok_injective hcall)
                 obtain ⟨rfl, rfl⟩ := Prod.mk.inj h2
                 rw [he0, bind_ok]
-              | Ok val2 =>
-                dsimp only at hcall ⊢
-                obtain ⟨d, hd, hcall⟩ := bind_eq_ok hcall
-                rw [hd, bind_ok]
-                by_cases hp : d.partial = true
-                · rw [ite_eq_left hp] at hcall ⊢
-                  obtain ⟨d1, hd1, hcall⟩ := bind_eq_ok hcall
-                  obtain ⟨v, hv, hcall⟩ := bind_eq_ok hcall
-                  obtain ⟨d2, hd2, hcall⟩ := bind_eq_ok hcall
-                  obtain ⟨a, ha, hcall⟩ := bind_eq_ok hcall
-                  obtain ⟨v1, hv1, hcall⟩ := bind_eq_ok hcall
-                  obtain ⟨a1, ha1, hcall⟩ := bind_eq_ok hcall
-                  obtain ⟨ev2, hrepD, hcall⟩ := bind_eq_ok hcall
-                  have hd1Eq : d1 = d := Result.ok_injective (hd1.symm.trans hd)
-                  have hd2Eq : d2 = d := Result.ok_injective (hd2.symm.trans hd)
-                  rw [hd1Eq] at hv; rw [hd2Eq] at ha1
-                  rw [bind_ok, hv, bind_ok, bind_ok, ha, bind_ok, hv1, bind_ok, ha1, bind_ok, hrepD, bind_ok]
-                  exact ih it1 { mv with partial_definitions := v1 } mv' ev2 ev' r hcall
-                · rw [ite_eq_right hp] at hcall ⊢
-                  obtain ⟨e0, he0, hcall⟩ := bind_eq_ok hcall
-                  obtain ⟨rfl, h2⟩ := Prod.mk.inj (Result.ok_injective hcall)
-                  obtain ⟨rfl, rfl⟩ := Prod.mk.inj h2
-                  rw [he0, bind_ok]
         · rw [ite_eq_right hb] at hcall ⊢
           obtain ⟨e0, he0, hcall⟩ := bind_eq_ok hcall
           obtain ⟨rfl, h2⟩ := Prod.mk.inj (Result.ok_injective hcall)
@@ -4014,7 +4515,7 @@ private theorem select_partial_axioms_congr
   obtain ⟨cur, hcur, hcall⟩ := bind_eq_ok hcall
   obtain ⟨it, hit, hcall⟩ := bind_eq_ok hcall
   rw [hcur, bind_ok, hit, bind_ok]
-  exact select_partial_axioms_loop0_congr ordG repG cur _ it mv mv' ev ev' r hcall
+  exact select_partial_axioms_loop_congr ordG repG cur it mv mv' ev ev' r hcall
 
 private theorem add_module_loop_congr_ord_rep
     (ordG : storage.Map (alloc.sync.Arc Str) U32) (repG : storage.Base U32)
@@ -4118,29 +4619,20 @@ private theorem refresh_context_congr_ord_rep
       (Array.repeat 25#usize none) = .ok names1 :=
     refresh_context_loop_congr_ord_rep ordG repG s iter _ names1 hloop
   rw [hsl, bind_ok, hit0, bind_ok, hiter, bind_ok, hloop', bind_ok]
-  by_cases hf : force = true
-  · rw [ite_eq_left hf] at hcall ⊢
-    obtain ⟨o, ho, hcall⟩ := bind_eq_ok hcall
-    obtain ⟨i1, hi1, hcall⟩ := bind_eq_ok hcall
-    obtain ⟨c, hc, hcall⟩ := bind_eq_ok hcall
-    obtain ⟨a, ha, hcall⟩ := bind_eq_ok hcall
-    cases Result.ok_injective hcall
-    exact ⟨rfl, rfl, by rw [ho, bind_ok, hi1, bind_ok, hc, bind_ok, ha, bind_ok]⟩
-  · rw [ite_eq_right hf] at hcall ⊢
-    obtain ⟨c, hc, hcall⟩ := bind_eq_ok hcall
+  simp only [lift, bind_ok, Layered.Check.refreshed_mask_eq] at hcall ⊢
+  cases force <;> simp only [↓reduceIte, Bool.false_eq_true] at hcall ⊢
+  case' false =>
     obtain ⟨b, hb, hcall⟩ := bind_eq_ok hcall
-    rw [hc, bind_ok, hb, bind_ok]
-    by_cases hbt : b = true
-    · rw [ite_eq_left hbt] at hcall ⊢
+    rw [hb, bind_ok]
+    cases b <;> simp only [↓reduceIte, Bool.false_eq_true] at hcall ⊢
+    case true =>
       cases Result.ok_injective hcall
       exact ⟨rfl, rfl, rfl⟩
-    · rw [ite_eq_right hbt] at hcall ⊢
-      obtain ⟨o, ho, hcall⟩ := bind_eq_ok hcall
-      obtain ⟨i1, hi1, hcall⟩ := bind_eq_ok hcall
-      obtain ⟨c1, hc1, hcall⟩ := bind_eq_ok hcall
-      obtain ⟨a, ha, hcall⟩ := bind_eq_ok hcall
-      cases Result.ok_injective hcall
-      exact ⟨rfl, rfl, by rw [ho, bind_ok, hi1, bind_ok, hc1, bind_ok, ha, bind_ok]⟩
+  all_goals
+    obtain ⟨gen, hgen, hcall⟩ := bind_eq_ok hcall
+    obtain ⟨ctx, hctx, hcall⟩ := bind_eq_ok hcall
+    cases Result.ok_injective hcall
+    exact ⟨rfl, rfl, by rw [hgen, bind_ok, hctx, bind_ok]⟩
 
 private theorem clear_dependencies_congr_ord_rep
     (ordG : storage.Map (alloc.sync.Arc Str) U32) (repG : storage.Base U32)
@@ -4705,12 +5197,224 @@ private theorem ordinals_hideKey_insert
     unfold alloc.vec.Vec.push; dsimp only; rw [dite_eq_left hcond]; simp only [bind_ok]
     exact ⟨_, rfl⟩
 
-private theorem select_after_partial_ghost
+private theorem opaque_mask_loop_ghost
+    {mv : parse.views.ModuleViews} {all : Bool} {exposed : Slice U32}
+    {current : U32} {bits : alloc.vec.Vec U64} {i : Usize} {msg : Str}
+    {ordG : storage.Map (alloc.sync.Arc Str) U32}
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    {r : core.result.Result (Option (alloc.sync.Arc synthetic.OpaqueMask)) (error_ast.Error error.Diagnostic) ⊕
+      alloc.sync.Arc synthetic.OpaqueMask}
+    (hc : FlatBaseOK GetKind.VecU64.kind.record mv.closures)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (run : let b := Twin.Body.Kernel.parse.views.ModuleViews.opaque_mask_loop exposed mv all current bits i msg
+      b.eval b.entry q = .ok (r, rest)) :
+    parse.views.ModuleViews.opaque_mask_loop exposed { mv with ordinals_by_name := ordG }
+      all current bits i msg = .ok r := by
+  dsimp only at run
+  rw [Twin.Body.Kernel.parse.views.ModuleViews.opaque_mask_loop.eq_body] at run
+  refine (Body.mutual_spec
+    (spec := fun (_ : Unit)
+      (p : Slice U32 × parse.views.ModuleViews × Bool × U32 × alloc.vec.Vec U64 × Usize × Str) q w mid =>
+      (∃ used, q = used ++ mid) ∧
+      (FlatBaseOK GetKind.VecU64.kind.record p.2.1.closures →
+        AllReplies (LegalReply pureClosures own) q →
+        parse.views.ModuleViews.opaque_mask_loop p.1 { p.2.1 with ordinals_by_name := ordG }
+          p.2.2.1 p.2.2.2.1 p.2.2.2.2.1 p.2.2.2.2.2.1 p.2.2.2.2.2.2 = .ok w))
+    _ ?_ () (exposed, mv, all, current, bits, i, msg) q r rest run).2 hc hq
+  intro _ ⟨xs, v, expose, cur, words, idx, text⟩ cc ih start out stop h
+  refine ⟨member_prefix (fun j x a b c hs => (ih j x a b c hs).1) _ _ h, ?_⟩
+  intro closures legal
+  rw [parse.views.ModuleViews.opaque_mask_loop]
+  dsimp only at h ⊢
+  by_cases more : idx < xs.len
+  · rw [dite_eq_left more] at h
+    rw [ite_eq_left more]
+    obtain ⟨key, index, h⟩ := bind_lift_ok h
+    obtain ⟨entry, _, lookup, h⟩ := bind_body_ok h
+    have lookup' := Leap.Host.Accessors.mapGet_U32_EqU32_Blanket_PairU32U32 legal lookup
+    have after := cursor_after legal lookup
+    obtain ⟨owner, resolve, h⟩ := bind_lift_ok h
+    rw [index, bind_ok, lookup', bind_ok, resolve, bind_ok]
+    cases owner with
+    | Err _ => exact (MBody.evalWith_lift_ok h).1
+    | Ok val =>
+      dsimp only at h ⊢
+      obtain ⟨step, mid, stepRun, h⟩ := MBody.evalWith_bind_ok h
+      by_cases self : val = cur
+      · rw [dite_eq_left self] at stepRun
+        rw [ite_eq_left self, bind_ok]
+        cases Result.ok_injective (MBody.evalWith_lift_ok stepRun).1
+        obtain ⟨next, nextRun, h⟩ := bind_lift_ok h
+        obtain ⟨err, errRun, nextRun⟩ := bind_eq_ok nextRun
+        cases Result.ok_injective nextRun
+        simp only [errRun, bind_ok]
+        exact (MBody.evalWith_lift_ok h).1
+      · rw [dite_eq_right self] at stepRun
+        rw [ite_eq_right self]
+        obtain ⟨included, _, inc, stepRun⟩ := bind_body_ok stepRun
+        have inc' := Leap.Host.Transfer.parse.views.ModuleViews.includes_src closures after inc
+        have read : parse.views.ModuleViews.includes { v with ordinals_by_name := ordG } cur val =
+            .ok included := by
+          unfold parse.views.ModuleViews.includes at inc' ⊢
+          exact inc'
+        rw [read, bind_ok]
+        obtain ⟨checked, unchanged⟩ := MBody.evalWith_lift_ok stepRun
+        have legalMid : AllReplies (LegalReply pureClosures own) mid := unchanged ▸ cursor_after after inc
+        by_cases imported : included = true
+        · rw [ite_eq_left imported] at checked ⊢
+          obtain ⟨offset, cast, checked⟩ := bind_eq_ok checked
+          obtain ⟨word, div, checked⟩ := bind_eq_ok checked
+          obtain ⟨shift, rem, checked⟩ := bind_eq_ok checked
+          obtain ⟨bit, shl, checked⟩ := bind_eq_ok checked
+          obtain ⟨prior, fetch, checked⟩ := bind_eq_ok checked
+          obtain ⟨seen, test, checked⟩ := bind_eq_ok checked
+          rw [cast, bind_ok, div, bind_ok, rem, bind_ok, shl, bind_ok, fetch, bind_ok, test, bind_ok]
+          by_cases duplicate : (seen != 0#u64) = true
+          · rw [ite_eq_left duplicate] at checked ⊢
+            obtain ⟨err, errRun, checked⟩ := bind_eq_ok checked
+            cases Result.ok_injective checked
+            obtain ⟨next, nextRun, h⟩ := bind_lift_ok h
+            cases Result.ok_injective nextRun
+            simp only [errRun, bind_ok]
+            exact (MBody.evalWith_lift_ok h).1
+          · rw [ite_eq_right duplicate] at checked ⊢
+            obtain ⟨⟨old, put⟩, update, checked⟩ := bind_eq_ok checked
+            obtain ⟨new, set, checked⟩ := bind_eq_ok checked
+            obtain ⟨j, advance, checked⟩ := bind_eq_ok checked
+            cases Result.ok_injective checked
+            obtain ⟨next, nextRun, h⟩ := bind_lift_ok h
+            cases Result.ok_injective nextRun
+            simp only [Std.uncurry_apply_pair, update, set, advance, bind_ok]
+            exact (ih () _ _ _ _ (MBody.evalWith_call_ok h)).2 closures legalMid
+        · rw [ite_eq_right imported] at checked ⊢
+          cases Result.ok_injective checked
+          obtain ⟨next, nextRun, h⟩ := bind_lift_ok h
+          obtain ⟨err, errRun, nextRun⟩ := bind_eq_ok nextRun
+          cases Result.ok_injective nextRun
+          simp only [errRun, bind_ok]
+          exact (MBody.evalWith_lift_ok h).1
+  · rw [dite_eq_right more] at h
+    rw [ite_eq_right more]
+    exact (MBody.evalWith_lift_ok h).1
+
+/-- The mask reads module indices and import closures. The name-to-ordinal map is irrelevant. -/
+private theorem opaque_mask_ghost
+    {mv : parse.views.ModuleViews} {all : Bool} {exposed : Slice U32}
+    {ordG : storage.Map (alloc.sync.Arc Str) U32}
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    {result : core.result.Result (Option (alloc.sync.Arc synthetic.OpaqueMask)) (error_ast.Error error.Diagnostic)}
+    (hc : FlatBaseOK GetKind.VecU64.kind.record mv.closures)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (run : let b := Twin.Body.Kernel.parse.views.ModuleViews.opaque_mask mv all exposed
+      b.eval b.entry q = .ok (result, rest)) :
+    parse.views.ModuleViews.opaque_mask { mv with ordinals_by_name := ordG } all exposed =
+      .ok result := by
+  dsimp only at run
+  rw [Twin.Body.Kernel.parse.views.ModuleViews.opaque_mask.eq_body] at run
+  unfold parse.views.ModuleViews.opaque_mask
+  obtain ⟨current, entered, run⟩ := body_bind_lift_ok run
+  rw [entered, bind_ok]
+  by_cases expose : all = true
+  · rw [body_dite_pos expose] at run
+    rw [ite_eq_left expose]
+    exact (body_lift_ok run).1
+  · rw [body_dite_neg expose] at run
+    rw [ite_eq_right expose]
+    obtain ⟨empty, test, run⟩ := body_bind_lift_ok run
+    obtain ⟨bits, init, run⟩ := body_bind_lift_ok run
+    rw [test, bind_ok, init, bind_ok]
+    obtain ⟨choice, _, loop, run⟩ := body_bind_ok run
+    have loop' := opaque_mask_loop_ghost (ordG := ordG) hc hq loop
+    rw [loop', bind_ok]
+    exact (body_lift_ok run).1
+
+/-- Updating the ghost name table preserves the result of visibility selection. On an error
+the view retains its previous mask, and on success it installs exactly the validated mask. -/
+private theorem select_opaque_mask_ghost
+    {mv out : parse.views.ModuleViews} {all : Bool} {exposed : Slice U32}
+    {ordG : storage.Map (alloc.sync.Arc Str) U32}
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    {result : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (hc : FlatBaseOK GetKind.VecU64.kind.record mv.closures)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (run : let b := Twin.Body.Kernel.parse.views.ModuleViews.select_opaque_mask mv all exposed
+      b.eval b.entry q = .ok ((result, out), rest)) :
+    ∃ mask, out = { mv with current_opaque := mask } ∧
+      parse.views.ModuleViews.select_opaque_mask { mv with ordinals_by_name := ordG } all exposed =
+        .ok (result, { mv with ordinals_by_name := ordG, current_opaque := mask }) := by
+  dsimp only at run
+  rw [Twin.Body.Kernel.parse.views.ModuleViews.select_opaque_mask.eq_body] at run
+  obtain ⟨choice, _, validate, run⟩ := body_bind_ok run
+  have replay := opaque_mask_ghost (ordG := ordG) hc hq validate
+  unfold parse.views.ModuleViews.select_opaque_mask
+  rw [replay, bind_ok]
+  cases choice with
+  | Err _ =>
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)
+    exact ⟨mv.current_opaque, rfl, rfl⟩
+  | Ok mask =>
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)
+    exact ⟨mask, rfl, rfl⟩
+
+/-- Running the mask callback is insensitive to the ghost name table. The closure
+returns its original exposure arguments in both branches of `and_then`. -/
+private theorem mask_dispatch_ghost
+    {mv : parse.views.ModuleViews} {all : Bool} {exposed : Slice U32}
+    {prior next : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    {c : parse.views.Input.enter_module_view.closure_1}
+    {ordG : storage.Map (alloc.sync.Arc Str) U32}
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    (hc : FlatBaseOK GetKind.VecU64.kind.record mv.closures)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (run : let b := Twin.Body.Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_1 prior (mv, all, exposed)
+      b.eval b.entry q = .ok ((next, c), rest)) :
+    ∃ mask, c = ({ mv with current_opaque := mask }, all, exposed) ∧
+      core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_1
+        prior ({ mv with ordinals_by_name := ordG }, all, exposed) =
+        .ok (next, ({ mv with ordinals_by_name := ordG, current_opaque := mask }, all, exposed)) := by
+  dsimp only at run
+  erw [Twin.Body.Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_1.eq_body] at run
+  cases prior with
+  | Err err =>
+    dsimp only at run
+    obtain ⟨⟨r, b, v⟩, step, run⟩ := body_bind_lift_ok run
+    obtain ⟨rfl, h⟩ := Prod.mk.inj (Result.ok_injective step)
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj h
+    have ret := (body_lift_ok run).1
+    simp only [Std.uncurry_apply_pair, ↓reduceIte] at ret
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective ret)
+    refine ⟨mv.current_opaque, rfl, ?_⟩
+    erw [core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_1.eq_def]
+    simp only [Std.uncurry_apply_pair, bind_ok, ↓reduceIte]
+  | Ok _ =>
+    dsimp only at run
+    obtain ⟨⟨r, b, v⟩, _, dispatch, run⟩ := body_bind_ok run
+    obtain ⟨⟨status, closure⟩, _, once, dispatch⟩ := body_bind_ok dispatch
+    erw [Twin.Body.Kernel.parse.views.Input.enter_module_view.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once.eq_body] at once
+    obtain ⟨⟨result, out⟩, _, maskRun, once⟩ := body_bind_ok once
+    obtain ⟨mask, rfl, maskGhost⟩ := select_opaque_mask_ghost (ordG := ordG) hc hq maskRun
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok once).1)
+    obtain ⟨rfl, h⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok dispatch).1)
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj h
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)
+    refine ⟨mask, rfl, ?_⟩
+    erw [core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_1.eq_def]
+    erw [parse.views.Input.enter_module_view.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once.eq_def]
+    dsimp only [parse.views.Input.enter_module_view.closure_1]
+    simp only [Std.uncurry_apply_pair, maskGhost, bind_ok, Bool.false_eq_true, ↓reduceIte]
+
+private theorem visibilityMaskBody {α : Sort _} (a : Bool)
+    (mask : Option (alloc.sync.Arc synthetic.OpaqueMask)) (clear keep : α) :
+    (if _ : a = true then clear else if _ : core.option.Option.is_some mask = true then clear else keep) =
+    (if _ : (a || mask.isSome) = true then clear else keep) := by
+  cases a <;> cases mask <;> rfl
+
+private theorem select_after_mask_ghost
     {self : parse.views.ModuleViews} {t : term.Terms} {ev : env.Environment}
     {ordG : storage.Map (alloc.sync.Arc Str) U32}
     {own : Option InputId} {q rest : Cursor pureSignature}
     {rSpa rSel : core.result.Result Unit (error_ast.Error error.Diagnostic)}
-    {cSel : parse.views.Input.enter_module_view.closure_1}
+    {cSel : parse.views.Input.enter_module_view.closure_2}
     (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
     (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
     (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
@@ -4720,22 +5424,22 @@ private theorem select_after_partial_ghost
     (hc : FlatBaseOK GetKind.VecU64.kind.record self.closures)
     (hrepFlat : FlatBaseOK GetKind.U32.kind.record self.repeated)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (handCall : (Twin.Body.Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_1 rSpa (t, ev, self)).eval
-      (Twin.Body.Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_1 rSpa (t, ev, self)).entry q =
+    (handCall : (Twin.Body.Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_2 rSpa (t, ev, self)).eval
+      (Twin.Body.Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_2 rSpa (t, ev, self)).entry q =
         .ok ((rSel, cSel), rest)) :
     ∃ (mv2 : parse.views.ModuleViews),
-    cSel = ((t, ev, mv2) : parse.views.Input.enter_module_view.closure_1) ∧
+    cSel = ((t, ev, mv2) : parse.views.Input.enter_module_view.closure_2) ∧
     mv2.ordinals_by_name = self.ordinals_by_name ∧
     mv2.repeated = self.repeated ∧
     ((∀ e, rSel = .Err e → mv2 = self) ∧
      (rSel = .Ok () → mv2 = { self with «local» := mv2.«local», generation := mv2.generation } ∧
        mv2.«local».flat = none)) ∧
-    core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_1 rSpa
+    core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_2 rSpa
       ((t, ev, { self with ordinals_by_name := ordG }) :
-        parse.views.Input.enter_module_view.closure_1) =
+        parse.views.Input.enter_module_view.closure_2) =
       .ok (rSel, ((t, ev, { mv2 with ordinals_by_name := ordG }) :
-        parse.views.Input.enter_module_view.closure_1)) := by
-  erw [Twin.Body.Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_1.eq_body] at handCall
+        parse.views.Input.enter_module_view.closure_2)) := by
+  erw [Twin.Body.Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_2.eq_body] at handCall
   cases rSpa with
   | Err errSpa =>
     dsimp only at handCall
@@ -4747,7 +5451,7 @@ private theorem select_after_partial_ghost
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h2)
     refine ⟨self, rfl, rfl, rfl,
       ⟨fun _ _ => rfl, fun h => by cases h⟩, ?_⟩
-    erw [core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_1.eq_def]
+    erw [core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_2.eq_def]
     simp only [Std.uncurry_apply_pair, bind_ok, ↓reduceIte]
   | Ok _ =>
     dsimp only at handCall
@@ -4757,7 +5461,7 @@ private theorem select_after_partial_ghost
     have hclosLift := (body_lift_ok hclosCall).1
     obtain ⟨rfl, h12⟩ := Prod.mk.inj (Result.ok_injective hclosLift)
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj h12
-    erw [Twin.Body.Kernel.parse.views.Input.enter_module_view.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once.eq_body] at hcallOnce
+    erw [Twin.Body.Kernel.parse.views.Input.enter_module_view.closure_2.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once.eq_body] at hcallOnce
     obtain ⟨⟨rSa', mv2⟩, _, hsaCall, hcallOnce⟩ := body_bind_ok hcallOnce
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok hcallOnce).1)
     simp only at hretAnd
@@ -4777,9 +5481,9 @@ private theorem select_after_partial_ghost
           { v with ordinals_by_name := mv2.ordinals_by_name }) hG
         exact ⟨restored.trans (by rw [hmv2Ord]), hlocFlat⟩
     refine ⟨mv2, rfl, hmv2Ord, hmv2Rep, hmv2RelHere, ?_⟩
-    erw [core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_1.eq_def]
-    erw [parse.views.Input.enter_module_view.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once.eq_def]
-    dsimp only [parse.views.Input.enter_module_view.closure_1]
+    erw [core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_2.eq_def]
+    erw [parse.views.Input.enter_module_view.closure_2.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once.eq_def]
+    dsimp only [parse.views.Input.enter_module_view.closure_2]
     simp only [Std.uncurry_apply_pair, hsaGhost, bind_ok, Bool.false_eq_true, ↓reduceIte]
 
 private theorem rollback_failed_selection
@@ -4835,11 +5539,11 @@ private theorem rollback_failed_selection
     (hmv2Eq : mv2 = { s.views with
       modules := mMod, ordinals_by_name := mOrd1, names := b4, parents := b5,
       closures := b2, identities := b3, current := some curOrd,
-      partial_definitions := mv2.partial_definitions })
+      current_opaque := mv2.current_opaque, partial_definitions := mv2.partial_definitions })
     (hrestSrc : parse.views.ModuleViews.restore_partial_definitions mv2 e1 = .ok (mv3, e2))
     (hq5 : AllReplies (LegalReply pureClosures own) mid5)
-    (hremCall : (Twin.Body.Kernel.parse.views.ModuleViews.remove_last_module { mv3 with current := none } modIdx).eval
-      (Twin.Body.Kernel.parse.views.ModuleViews.remove_last_module { mv3 with current := none } modIdx).entry mid5 = .ok (mv4, mid6)) :
+    (hremCall : (Twin.Body.Kernel.parse.views.ModuleViews.remove_last_module { mv3 with current := none, current_opaque := none } modIdx).eval
+      (Twin.Body.Kernel.parse.views.ModuleViews.remove_last_module { mv3 with current := none, current_opaque := none } modIdx).entry mid5 = .ok (mv4, mid6)) :
     ArenasExtend s { s with env := e2, views := mv4 } ∧
     ArenasExtend { s with env := e2, views := mv4 } s ∧ RepM { s with env := e2, views := mv4 } k g ctr := by
   have hmv2Ord : mv2.ordinals_by_name = mOrd1 := by rw [hmv2Eq]
@@ -4858,6 +5562,7 @@ private theorem rollback_failed_selection
   have hmv4Eq : mv4 =
       { mv3 with
         current := none
+        current_opaque := none
         modules := mMod4
         ordinals_by_name := mOrd4
         names := bNames
@@ -5003,7 +5708,7 @@ private theorem entered_view_fields
     (hmv2Eq : mv2 = { s.views with
         modules := mMod, ordinals_by_name := mOrd1, names := b4, parents := b5,
         closures := b2, identities := b3, current := some curOrd,
-        partial_definitions := mv2.partial_definitions, «local» := mv2.«local», generation := mv2.generation })
+        current_opaque := mv2.current_opaque, partial_definitions := mv2.partial_definitions, «local» := mv2.«local», generation := mv2.generation })
     {vDir : alloc.vec.Vec U32}
     {bHasPart : Bool}
     {s1 : parse.Input}
@@ -5047,33 +5752,9 @@ private theorem entered_view_fields
             s1.base_verdicts = s.base_verdicts ∧ s1.root = s.root ∧ s1.threads = s.threads ∧
             s1.root_view = s.root_view := by
         intro clearB hrc
-        unfold parse.views.Input.refresh_context at hrc
-        obtain ⟨_, _, hrc⟩ := bind_eq_ok hrc
-        obtain ⟨_, _, hrc⟩ := bind_eq_ok hrc
-        obtain ⟨_, _, hrc⟩ := bind_eq_ok hrc
-        obtain ⟨_, _, hrc⟩ := bind_eq_ok hrc
-        by_cases hcb : clearB = true
-        · rw [ite_eq_left hcb] at hrc
-          obtain ⟨_, _, hrc⟩ := bind_eq_ok hrc
-          obtain ⟨_, _, hrc⟩ := bind_eq_ok hrc
-          obtain ⟨_, _, hrc⟩ := bind_eq_ok hrc
-          obtain ⟨_, _, hrc⟩ := bind_eq_ok hrc
-          cases Result.ok_injective hrc
-          exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-        · rw [ite_eq_right hcb] at hrc
-          obtain ⟨_, _, hrc⟩ := bind_eq_ok hrc
-          obtain ⟨b0, _, hrc⟩ := bind_eq_ok hrc
-          by_cases hb0 : b0 = true
-          · rw [ite_eq_left hb0] at hrc
-            cases Result.ok_injective hrc
-            exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-          · rw [ite_eq_right hb0] at hrc
-            obtain ⟨_, _, hrc⟩ := bind_eq_ok hrc
-            obtain ⟨_, _, hrc⟩ := bind_eq_ok hrc
-            obtain ⟨_, _, hrc⟩ := bind_eq_ok hrc
-            obtain ⟨_, _, hrc⟩ := bind_eq_ok hrc
-            cases Result.ok_injective hrc
-            exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+        have shape := (refresh_context_progress hrc).1
+        rw [shape]
+        exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
       by_cases hb5t : bHasPart = true
       · rw [ite_eq_left hb5t] at hs1Eq
         unfold parse.transaction.Input.clear_checking_stores_for_mask at hs1Eq
@@ -5121,6 +5802,7 @@ private theorem transport_entered_view
     {modStr : String}
     {imports : Slice U32}
     {partialAxioms : Slice (U32 × U32)}
+    {exposeAll : Bool} {exposed : Slice U32}
     (hrep : RepM s k g ctr)
     (hinv : k.Inv)
     (hstr : strToUTF8? modName = some modStr)
@@ -5167,7 +5849,7 @@ private theorem transport_entered_view
     (hmv2Eq : mv2 = { s.views with
         modules := mMod, ordinals_by_name := mOrd1, names := b4, parents := b5,
         closures := b2, identities := b3, current := some curOrd,
-        partial_definitions := mv2.partial_definitions, «local» := mv2.«local», generation := mv2.generation })
+        current_opaque := mv2.current_opaque, partial_definitions := mv2.partial_definitions, «local» := mv2.«local», generation := mv2.generation })
     {vDir : alloc.vec.Vec U32}
     {bHasPart : Bool}
     {s1 : parse.Input}
@@ -5180,7 +5862,7 @@ private theorem transport_entered_view
     (hs'Cl : parse.Input.clear_dependencies s1 = .ok s')
     (hsGCall : parse.views.Input.enter_module_view
       { s with views := { s.views with ordinals_by_name := hideKey s.views.ordinals_by_name modName } }
-      modIdx modName imports partialAxioms =
+      modIdx modName imports partialAxioms exposeAll exposed =
         .ok (.Ok (), { s' with views := { s'.views with ordinals_by_name := mOrdG } })) :
     ArenasExtend s s' ∧ ArenasExtend s' s ∧
       s.transaction.isSome = true ∧
@@ -5599,16 +6281,19 @@ private theorem refresh_and_clear_selected
         .ok (core.result.Result.Ok (), cleared))
       let action := if _ : bHasPart = true then
           (Twin.Body.Kernel.parse.transaction.Input.clear_checking_stores_for_mask input).bind finish
+        else if _ : core.option.Option.is_some mv2.current_opaque = true then
+          (Twin.Body.Kernel.parse.transaction.Input.clear_checking_stores_for_mask input).bind finish
         else (Twin.Body.Kernel.parse.views.Input.refresh_context input false).bind finish
       action.eval action.entry mid5 = .ok ((r, s'), rest)) :
     r = .Ok () ∧ ∃ s1,
-      (if bHasPart = true then
+      (if (bHasPart || mv2.current_opaque.isSome) = true then
         parse.transaction.Input.clear_checking_stores_for_mask
           { s with env := e1, views := { mv2 with direct_imports := vDir } }
       else parse.views.Input.refresh_context
           { s with env := e1, views := { mv2 with direct_imports := vDir } } false) = .ok s1 ∧
       parse.Input.clear_dependencies s1 = .ok s' := by
   dsimp only at hrun
+  rw [visibilityMaskBody bHasPart mv2.current_opaque] at hrun
   have hfmN1 : ∀ m, env.Environment.impl.name_map e1 = .ok m → ∀ fm, m.flat = some fm →
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries := by
     intro m hm fm hfm
@@ -5621,7 +6306,7 @@ private theorem refresh_and_clear_selected
     unfold env.Environment.impl.decls at hm
     cases Result.ok_injective hm
     exact (hrep.packed.declsFlat.flatOK fm (hndSpa.2.2.2.2.2.2.1 ▸ hfm)).1
-  by_cases hb5t : bHasPart = true
+  by_cases hb5t : (bHasPart || mv2.current_opaque.isSome) = true
   · rw [body_dite_pos hb5t] at hrun
     obtain ⟨s1, _, hcc, hrun⟩ := body_bind_ok hrun
     rw [Twin.Body.Kernel.parse.transaction.Input.clear_checking_stores_for_mask.eq_body] at hcc
@@ -5643,6 +6328,7 @@ private theorem refresh_and_clear_selected
 private theorem replay_entered_view
     {s s' : parse.Input} {modIdx curOrd : U32} {modName : Str}
     {imports : Slice U32} {partialAxioms : Slice (U32 × U32)}
+    {exposeAll : Bool} {exposed : Slice U32}
     {bPartEmpty mismatch bHasPart : Bool} {oNat : Option Str}
     {mMod : storage.Map U32 U32} {mOrd1 mOrdG : storage.Map (alloc.sync.Arc Str) U32}
     {b2 : storage.Base (alloc.vec.Vec U64)} {b3 : storage.Base (Option (alloc.sync.Arc Str))}
@@ -5663,6 +6349,7 @@ private theorem replay_entered_view
         Result.ok (Sum.inr (core.result.Result.Err e, s))) :
       Result (Unit ⊕ (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input))) =
     .ok (Sum.inl ()))
+    (guarded : visibilityGuard s exposeAll = .ok (.inl ()))
     (hnatSrc : parse.views.Input.native_module_name s modIdx = .ok oNat)
     (hb3 : core.option.Option.is_some_and
       parse.views.Input.enter_module_view.closure.Insts.CoreOpsFunctionFnOnceTupleShared0StrBool oNat modName =
@@ -5682,11 +6369,16 @@ private theorem replay_entered_view
         closures := b2, identities := b3, current := some curOrd } s.env partialAxioms = .ok (rSpa, mv1, e1))
     (hmv1Rep : mv1.repeated = s.views.repeated)
     (hmv2Rep : mv2.repeated = s.views.repeated)
-    (handG' : core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_1
-    rSpa ((s.t, e1, { mv1 with ordinals_by_name := mOrdG }) :
-      parse.views.Input.enter_module_view.closure_1) =
+    {mask : Option (alloc.sync.Arc synthetic.OpaqueMask)}
+    {rMask : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (maskGhost : core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_1
+      rSpa ({ mv1 with ordinals_by_name := mOrdG }, exposeAll, exposed) =
+      .ok (rMask, ({ mv1 with ordinals_by_name := mOrdG, current_opaque := mask }, exposeAll, exposed)))
+    (handG' : core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_2
+    rMask ((s.t, e1, { mv1 with ordinals_by_name := mOrdG, current_opaque := mask }) :
+      parse.views.Input.enter_module_view.closure_2) =
     .ok (.Ok (), ((s.t, e1, { mv2 with ordinals_by_name := mOrdG }) :
-      parse.views.Input.enter_module_view.closure_1)))
+      parse.views.Input.enter_module_view.closure_2)))
     (hiCur : lift (UScalar.cast .Usize curOrd) = .ok iCur)
     (hoIdSrc : storage.Base.Insts.CoreOpsIndexIndexUsizeT.index core.option.OptionArcStr.Insts.Leap_kernelStoragePageRecord
       mv2.identities iCur =
@@ -5699,7 +6391,7 @@ private theorem replay_entered_view
     (hb5 : parse.views.Input.has_partial_axioms
       { s with env := e1, views := { mv2 with direct_imports := vDir } } = .ok bHasPart)
     {s1 : parse.Input}
-    (hs1Eq : (if bHasPart = true then
+    (hs1Eq : (if bHasPart || mv2.current_opaque.isSome then
         parse.transaction.Input.clear_checking_stores_for_mask
           { s with env := e1, views := { mv2 with direct_imports := vDir } }
       else
@@ -5708,11 +6400,11 @@ private theorem replay_entered_view
     (hs'Cl : parse.Input.clear_dependencies s1 = .ok s') :
     parse.views.Input.enter_module_view
       { s with views := { s.views with ordinals_by_name := hideKey s.views.ordinals_by_name modName } }
-      modIdx modName imports partialAxioms =
+      modIdx modName imports partialAxioms exposeAll exposed =
         .ok (.Ok (), { s' with views := { s'.views with ordinals_by_name := mOrdG } }) := by
   let sG : parse.Input := { s with views := { s.views with
     ordinals_by_name := hideKey s.views.ordinals_by_name modName } }
-  change parse.views.Input.enter_module_view sG _ _ _ _ = _
+  change parse.views.Input.enter_module_view sG _ _ _ _ _ _ = _
   unfold parse.views.Input.enter_module_view
   rw [show core.option.Option.is_none sG.transaction = false by cases h : s.transaction <;> simp [core.option.Option.is_none, h] at htx ⊢]
   simp only [Bool.false_eq_true, ↓reduceIte]
@@ -5741,6 +6433,11 @@ private theorem replay_entered_view
         obtain ⟨_, _, hsSum⟩ := bind_eq_ok hsSum
         cases Result.ok_injective hsSum
   simp only [Bool.false_eq_true, ↓reduceIte, hb2, bind_ok, hsSumG]
+  have guardG : visibilityGuard sG exposeAll = .ok (.inl ()) :=
+    visibilityGuard_views guarded sG.views rfl
+  unfold visibilityGuard at guardG
+  erw [guardG, bind_ok]
+  dsimp only
   have hnatG : parse.views.Input.native_module_name sG modIdx = .ok oNat := hnatSrc
   rw [hnatG, bind_ok, hb3, bind_ok, ite_eq_right hb3t]
   simp only [sG, haddGhost s.views.repeated, bind_ok,
@@ -5751,12 +6448,12 @@ private theorem replay_entered_view
       { mv1 with ordinals_by_name := mOrdG } := by
     cases mv1; dsimp only at hmv1Rep; simp [hmv1Rep]
   rw [hmv1RepEq]
-  simp only [handG', bind_ok, Std.uncurry_apply_pair,
-    parse.views.Input.enter_module_view.closure_1]
+  simp only [maskGhost, parse.views.Input.enter_module_view.closure_1, handG', bind_ok, Std.uncurry_apply_pair,
+    parse.views.Input.enter_module_view.closure_2]
   rw [hiCur, bind_ok, hoIdSrc, bind_ok, hvDir, bind_ok]
   have hb5G : parse.views.Input.has_partial_axioms
       { s with env := e1, views := { mv2 with ordinals_by_name := mOrdG, direct_imports := vDir } } = .ok bHasPart := hb5
-  rw [hb5G, bind_ok]
+  rw [hb5G, bind_ok, visibilityMaskBranch]
   have hmv2RepEq : { mv2 with ordinals_by_name := mOrdG, repeated := s.views.repeated, direct_imports := vDir } =
       { mv2 with ordinals_by_name := mOrdG, direct_imports := vDir } := by
     cases mv2; simp only [parse.views.ModuleViews.mk.injEq] at hmv2Rep ⊢; simp [hmv2Rep]
@@ -5764,7 +6461,7 @@ private theorem replay_entered_view
       { s' with views := { s'.views with ordinals_by_name := mOrdG } } := by
     have hclV := (clear_dependencies_congr_ord_rep mOrdG s.views.repeated hs'Cl).1
     have hrepS' : s'.views.repeated = s.views.repeated := by
-      by_cases hb5t' : bHasPart = true
+      by_cases hb5t' : (bHasPart || mv2.current_opaque.isSome) = true
       · rw [ite_eq_left hb5t'] at hs1Eq
         unfold parse.transaction.Input.clear_checking_stores_for_mask at hs1Eq
         rw [hclV, (refresh_context_congr_ord_rep mOrdG s.views.repeated hs1Eq).2.1]; exact hmv2Rep
@@ -5772,7 +6469,7 @@ private theorem replay_entered_view
         rw [hclV, (refresh_context_congr_ord_rep mOrdG s.views.repeated hs1Eq).2.1]; exact hmv2Rep
     cases s' with | mk a b c d e f g h i j k l m n o p q r t u v w =>
     cases c; simp only at hrepS' ⊢; simp [hrepS']
-  by_cases hb5t : bHasPart = true
+  by_cases hb5t : (bHasPart || mv2.current_opaque.isSome) = true
   · rw [ite_eq_left hb5t] at hs1Eq ⊢
     unfold parse.transaction.Input.clear_checking_stores_for_mask at hs1Eq ⊢
     have hrcG := (refresh_context_congr_ord_rep mOrdG s.views.repeated hs1Eq).2.2
@@ -5790,12 +6487,13 @@ private theorem enter_module_view_twin_sim
     {s s' : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
     {modIdx : U32} {modName : Str} {modStr : String}
     {imports : Slice U32} {partialAxioms : Slice (U32 × U32)}
+    {exposeAll : Bool} {exposed : Slice U32}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (hrep : RepM s k g ctr) (hinv : Model.KM.Inv k)
     (hstr : strToUTF8? modName = some modStr)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (hrun : (Twin.Body.Kernel.parse.views.Input.enter_module_view s modIdx modName imports partialAxioms).eval
-      (Twin.Body.Kernel.parse.views.Input.enter_module_view s modIdx modName imports partialAxioms).entry q =
+    (hrun : (Twin.Body.Kernel.parse.views.Input.enter_module_view s modIdx modName imports partialAxioms exposeAll exposed).eval
+      (Twin.Body.Kernel.parse.views.Input.enter_module_view s modIdx modName imports partialAxioms exposeAll exposed).entry q =
         .ok ((r, s'), rest)) :
     ArenasExtend s s' ∧ ArenasExtend s' s ∧
     (r = .Ok () →
@@ -5869,8 +6567,10 @@ private theorem enter_module_view_twin_sim
         | some v =>
           obtain ⟨curOrd, _, hcurSome, _⟩ := hrep.views.viewMatch.2.2.1 v hv
           rw [hcurNone] at hcurSome; cases hcurSome
-      obtain ⟨bPartEmpty, hb2, hrun⟩ := body_bind_lift_ok hrun
-      obtain ⟨sSum, hsSum, hrun⟩ := body_bind_lift_ok hrun
+      refine runLift hrun ?_
+      intro bPartEmpty hb2 hrun
+      refine runLift hrun ?_
+      intro sSum hsSum hrun
       cases sSum with
       | inr p =>
         have hpEq : p = (r, s') := Result.ok_injective (body_lift_ok hrun).1
@@ -5891,10 +6591,22 @@ private theorem enter_module_view_twin_sim
         exact hRefuse e hr.symm hs'.symm
       | inl _ =>
         dsimp only at hrun
-        obtain ⟨oNat, mid1, hnatCall, hrun⟩ := body_bind_ok hrun
+        refine runLift hrun ?_
+        intro maskGuard guarded hrun
+        change visibilityGuard s exposeAll = .ok maskGuard at guarded
+        cases maskGuard
+        case inr p =>
+          obtain ⟨err, rfl⟩ := visibilityGuard_refused guarded
+          obtain ⟨hr, hs'⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok hrun).1)
+          exact hRefuse err hr.symm hs'.symm
+        rename_i passed
+        cases passed
+        refine runStep hrun ?_
+        intro oNat mid1 hnatCall hrun
         have hnatSrc := native_module_name_twin_src hq hnatCall
         have hq1 := cursor_after hq hnatCall
-        obtain ⟨b3, hb3, hrun⟩ := body_bind_lift_ok hrun
+        refine runLift hrun ?_
+        intro b3 hb3 hrun
         by_cases hb3t : b3 = true
         · rw [body_dite_pos hb3t] at hrun
           have ht := (body_lift_ok hrun).1
@@ -5902,7 +6614,7 @@ private theorem enter_module_view_twin_sim
           obtain ⟨hr, hs'⟩ := Prod.mk.inj (Result.ok_injective ht)
           exact hRefuse e hr.symm hs'.symm
         · rw [body_dite_neg hb3t] at hrun
-          have hb3f : b3 = false := by cases b : b3 with | false => rfl | true => exact absurd b hb3t
+          have hb3f : b3 = false := Bool.eq_false_iff.mpr hb3t
           have hnatAgree : ∀ nm', k.nativeNameOf (UInt32.ofNat modIdx.val) = some nm' → nm' = modStr := by
             intro nm' hnm'
             obtain ⟨o0, ho0, hbind⟩ := hrep.views.nativesByIdx modIdx
@@ -5925,10 +6637,12 @@ private theorem enter_module_view_twin_sim
                 simpa using hb2'
               rw [hrawEq, hstr, hnm'] at hbind
               exact Option.some.inj hbind.symm
-          obtain ⟨⟨rAdd, mvAdd⟩, mid2, haddCall, hrun⟩ := body_bind_ok hrun
+          refine runPair hrun ?_
+          intro rAdd mvAdd mid2 haddCall hrun
           have hq2 := cursor_after hq1 haddCall
           rw [Twin.Body.Kernel.parse.views.ModuleViews.add_module.eq_body] at haddCall
-          obtain ⟨bMod, midA1, hbModCall, haddCall⟩ := body_bind_ok haddCall
+          refine runStep haddCall ?_
+          intro bMod midA1 hbModCall haddCall
           have hbModSrc := Leap.Host.Accessors.mapContainsKey_U32_EqU32_Blanket_PairU32U32 hq1 hbModCall
           have hqA1 := cursor_after hq1 hbModCall
           by_cases hbModT : bMod = true
@@ -5939,16 +6653,12 @@ private theorem enter_module_view_twin_sim
             obtain ⟨_, _, ht⟩ := bind_eq_ok ht
             obtain ⟨_, _, ht⟩ := bind_eq_ok ht
             obtain ⟨e, _, ht⟩ := bind_eq_ok ht
-            obtain ⟨hrAdd, hmvAdd⟩ := Prod.mk.inj (Result.ok_injective ht)
-            subst hrAdd; subst hmvAdd; dsimp only at hrun
+            rw [← Result.ok_injective ht] at hrun
             obtain ⟨hr, hs'⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok hrun).1)
             exact hRefuse e hr.symm (by rw [← hs'])
           · rw [body_dite_neg hbModT] at haddCall
-            have hbModF : bMod = false := by
-              cases hb : bMod with
-              | false => rfl
-              | true => exact absurd hb hbModT
-            subst hbModF
+            have hbModF : bMod = false := Bool.eq_false_iff.mpr hbModT
+            rw [hbModF] at hbModSrc
             have hmodNone : lookupModU32 s.views.modules modIdx = .ok none := by
               unfold storage.Map.contains_key at hbModSrc
               obtain ⟨o, ho, hb⟩ := bind_eq_ok hbModSrc
@@ -5963,7 +6673,8 @@ private theorem enter_module_view_twin_sim
                 have hreg := (hrep.views.registryMatch.2.2.2.2.2.1 modIdx).mpr (Or.inl (by simp [ha]))
                 obtain ⟨ord, hlook, _⟩ := hreg
                 rw [hmodNone] at hlook; cases Result.ok_injective hlook
-            obtain ⟨bOrd, midA2, hbOrdCall, haddCall⟩ := body_bind_ok haddCall
+            refine runStep haddCall ?_
+            intro bOrd midA2 hbOrdCall haddCall
             have hqA2 := cursor_after hqA1 hbOrdCall
             by_cases hbOrdT : bOrd = true
             · rw [body_dite_pos hbOrdT] at haddCall
@@ -5973,16 +6684,12 @@ private theorem enter_module_view_twin_sim
               obtain ⟨_, _, ht⟩ := bind_eq_ok ht
               obtain ⟨_, _, ht⟩ := bind_eq_ok ht
               obtain ⟨e, _, ht⟩ := bind_eq_ok ht
-              obtain ⟨hrAdd, hmvAdd⟩ := Prod.mk.inj (Result.ok_injective ht)
-              subst hrAdd; subst hmvAdd; dsimp only at hrun
+              rw [← Result.ok_injective ht] at hrun
               obtain ⟨hr, hs'⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok hrun).1)
               exact hRefuse e hr.symm (by rw [← hs'])
             · rw [body_dite_neg hbOrdT] at haddCall
-              have hbOrdF : bOrd = false := by
-                cases hb : bOrd with
-                | false => rfl
-                | true => exact absurd hb hbOrdT
-              subst hbOrdF
+              have hbOrdF : bOrd = false := Bool.eq_false_iff.mpr hbOrdT
+              rw [hbOrdF] at hbOrdCall
               have hordLocNone : fmLook s.views.ordinals_by_name.local.contents modName = none :=
                 ordinals_contains_key_false_local hbOrdCall
               have hordSrcNone : lookupStrU32 s.views.ordinals_by_name modName = .ok none := by
@@ -6016,30 +6723,41 @@ private theorem enter_module_view_twin_sim
                 intro idx art rawNm hart hraw heq; subst heq; rw [hstr] at hraw
                 obtain ⟨_, mem⟩ := Model.KM.artifactOf_some hart
                 exact hnoArtName _ mem (Option.some.inj hraw).symm
-              obtain ⟨lenClo, hlenClo, haddCall⟩ := body_bind_lift_ok haddCall
-              obtain ⟨rTry, hrTry, haddCall⟩ := body_bind_lift_ok haddCall
-              obtain ⟨rMap, hrMap, haddCall⟩ := body_bind_lift_ok haddCall
+              refine runLift haddCall ?_
+              intro lenClo hlenClo haddCall
+              refine runLift haddCall ?_
+              intro rTry hrTry haddCall
+              refine runLift haddCall ?_
+              intro rMap hrMap haddCall
               cases rMap with
               | Err eTry =>
                 have ht := (body_lift_ok haddCall).1
                 obtain ⟨e1, _, ht⟩ := bind_eq_ok ht
-                obtain ⟨hrAdd, hmvAdd⟩ := Prod.mk.inj (Result.ok_injective ht)
-                subst hrAdd; subst hmvAdd; dsimp only at hrun
+                rw [← Result.ok_injective ht] at hrun
                 obtain ⟨hr, hs'⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok hrun).1)
                 exact hRefuse e1 hr.symm (by rw [← hs'])
               | Ok curOrd =>
-                dsimp only at haddCall
-                obtain ⟨i1, hi1, haddCall⟩ := body_bind_lift_ok haddCall
-                obtain ⟨i2, hi2, haddCall⟩ := body_bind_lift_ok haddCall
-                obtain ⟨i3, hi3, haddCall⟩ := body_bind_lift_ok haddCall
-                obtain ⟨clo0, hclo0, haddCall⟩ := body_bind_lift_ok haddCall
-                obtain ⟨i4, hi4, haddCall⟩ := body_bind_lift_ok haddCall
-                obtain ⟨i5, hi5, haddCall⟩ := body_bind_lift_ok haddCall
-                obtain ⟨i6, hi6, haddCall⟩ := body_bind_lift_ok haddCall
-                obtain ⟨i7, hi7, haddCall⟩ := body_bind_lift_ok haddCall
+                refine runLift haddCall ?_
+                intro i1 hi1 haddCall
+                refine runLift haddCall ?_
+                intro i2 hi2 haddCall
+                refine runLift haddCall ?_
+                intro i3 hi3 haddCall
+                refine runLift haddCall ?_
+                intro clo0 hclo0 haddCall
+                refine runLift haddCall ?_
+                intro i4 hi4 haddCall
+                refine runLift haddCall ?_
+                intro i5 hi5 haddCall
+                refine runLift haddCall ?_
+                intro i6 hi6 haddCall
+                refine runLift haddCall ?_
+                intro i7 hi7 haddCall
                 obtain ⟨⟨i8, imBack⟩, him, haddCall⟩ := body_bind_lift_ok haddCall
-                obtain ⟨i9, hi9, haddCall⟩ := body_bind_lift_ok haddCall
-                obtain ⟨sLoop, midA3, hloopCall, haddCall⟩ := body_bind_ok haddCall
+                refine runLift haddCall ?_
+                intro i9 hi9 haddCall
+                refine runStep haddCall ?_
+                intro sLoop midA3 hloopCall haddCall
                 have hloopSrc := add_module_loop_packed_src hrep.views.viewsBases.2 hqA2 hloopCall
                 have hqA3 := cursor_after hqA2 hloopCall
                 cases sLoop with
@@ -6049,33 +6767,40 @@ private theorem enter_module_view_twin_sim
                     (add_module_loop_congr_ord_rep s.views.ordinals_by_name s.views.repeated _ _ _ _ _ _ _ hloopSrc).1
                   subst hmvLoopEq
                   have ht := (body_lift_ok haddCall).1
-                  obtain ⟨hrAdd, hmvAdd⟩ := Prod.mk.inj (Result.ok_injective ht)
-                  subst hrAdd; subst hmvAdd; dsimp only at hrun
+                  rw [← Result.ok_injective ht] at hrun
                   obtain ⟨hr, hs'⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok hrun).1)
                   exact hRefuse eLoop hr.symm (by rw [← hs'])
                 | inr tLoop =>
                   obtain ⟨mvLoop, clo2, par1⟩ := tLoop
                   have hmvLoopEq : mvLoop = s.views :=
                     (add_module_loop_congr_ord_rep s.views.ordinals_by_name s.views.repeated _ _ _ _ _ _ _ hloopSrc).1
-                  subst hmvLoopEq; dsimp only at haddCall
-                  obtain ⟨b2, hb2Push, haddCall⟩ := body_bind_lift_ok haddCall
-                  obtain ⟨oNm, midA4, hoNmCall, haddCall⟩ := body_bind_ok haddCall
+                  subst hmvLoopEq
+                  refine runLift haddCall ?_
+                  intro b2 hb2Push haddCall
+                  refine runStep haddCall ?_
+                  intro oNm midA4 hoNmCall haddCall
                   have hoNmSrc := Leap.Host.Accessors.mapGet_U32_Arc_Str_EqU32_Blanket_PairU32ArcStr hqA3 hoNmCall
                   have hqA4 := cursor_after hqA3 hoNmCall
-                  obtain ⟨oNmC, hoNmC, haddCall⟩ := body_bind_lift_ok haddCall
-                  obtain ⟨b3, hb3Push, haddCall⟩ := body_bind_lift_ok haddCall
-                  obtain ⟨mMod, midA5, hmModCall, haddCall⟩ := body_bind_ok haddCall
+                  refine runLift haddCall ?_
+                  intro oNmC hoNmC haddCall
+                  refine runLift haddCall ?_
+                  intro b3 hb3Push haddCall
+                  refine runStep haddCall ?_
+                  intro mMod midA5 hmModCall haddCall
                   have hmModSrc := Leap.Host.Accessors.mapInsert_U32_EqU32_CloneU32_PairU32U32 hqA4 hmModCall
                   have hqA5 := cursor_after hqA4 hmModCall
-                  obtain ⟨name1, hname1, haddCall⟩ := body_bind_lift_ok haddCall
+                  refine runLift haddCall ?_
+                  intro name1 hname1 haddCall
                   have hname1Eq : name1 = modName := by
                     unfold alloc.sync.ArcStr.Insts.CoreConvertFromShared0Str.from at hname1
                     exact (Result.ok_injective hname1).symm
                   subst name1
-                  obtain ⟨aNm, haNm, haddCall⟩ := body_bind_lift_ok haddCall
+                  refine runLift haddCall ?_
+                  intro aNm haNm haddCall
                   have haNmEq : aNm = modName := (Result.ok_injective haNm).symm
                   subst aNm
-                  obtain ⟨mOrd1, midA6, hmOrdCall, haddCall⟩ := body_bind_ok haddCall
+                  refine runStep haddCall ?_
+                  intro mOrd1 midA6 hmOrdCall haddCall
                   have huOrdRoomAndIns : uOrd.entries.val.length < Usize.max ∧
                       ∃ p, std.collections.hash.map.HashMap.insert
                         (alloc.sync.Arc.Insts.CoreCmpEq alloc.alloc.Global Str.Insts.CoreCmpEq)
@@ -6084,15 +6809,19 @@ private theorem enter_module_view_twin_sim
                         s.views.ordinals_by_name.local modName curOrd = .ok p := by
                     have hmOrdCall' := hmOrdCall
                     rw [Twin.Body.Kernel.storage.Map.insert.i3505436252.LeapRefinement.Host.Twin.Bodies.L000_6.eq_body] at hmOrdCall'
-                    obtain ⟨s0, hs0, hmOrdCall'⟩ := body_bind_lift_ok hmOrdCall'
+                    refine runLift hmOrdCall' ?_
+                    intro s0 hs0 hmOrdCall'
                     have hs0Eq : s0 = Sum.inl () := by
                       cases hf : s.views.ordinals_by_name.flat with
                       | none => simp [hf, huOrd, core.option.Option.is_none] at hs0; exact hs0.symm
                       | some _ => simp [hf, core.option.Option.is_none] at hs0; exact hs0.symm
                     subst hs0Eq; dsimp only at hmOrdCall'
-                    obtain ⟨_, _, _, hmOrdCall'⟩ := body_bind_ok hmOrdCall'
-                    obtain ⟨o, ho, hmOrdCall'⟩ := body_bind_lift_ok hmOrdCall'
-                    obtain ⟨uk, huk, hmOrdCall'⟩ := body_bind_lift_ok hmOrdCall'
+                    refine runStep hmOrdCall' ?_
+                    intro _ _ _ hmOrdCall'
+                    refine runLift hmOrdCall' ?_
+                    intro o ho hmOrdCall'
+                    refine runLift hmOrdCall' ?_
+                    intro uk huk hmOrdCall'
                     have htail := (body_lift_ok hmOrdCall').1
                     obtain ⟨⟨_, _⟩, _, htail⟩ := bind_eq_ok htail
                     obtain ⟨pIns, hpIns, htail⟩ := bind_eq_ok htail
@@ -6108,6 +6837,7 @@ private theorem enter_module_view_twin_sim
                     cases Result.ok_injective hmu
                     dsimp only at htail
                     obtain ⟨_, hent1, _⟩ := bind_eq_ok htail
+                    clear * - hent1 hpIns
                     unfold alloc.vec.Vec.push at hent1
                     dsimp only at hent1
                     split at hent1
@@ -6122,8 +6852,7 @@ private theorem enter_module_view_twin_sim
                   have haddTail := (body_lift_ok haddCall).1
                   obtain ⟨b4, hb4Push, haddTail⟩ := bind_eq_ok haddTail
                   obtain ⟨b5, hb5Push, haddTail⟩ := bind_eq_ok haddTail
-                  obtain ⟨hrAdd, hmvAdd⟩ := Prod.mk.inj (Result.ok_injective haddTail)
-                  subst hrAdd; subst hmvAdd; dsimp only at hrun
+                  rw [← Result.ok_injective haddTail] at hrun
                   -- `add_module` succeeds identically on any ghost `(hideKey ord, repG)`
                   obtain ⟨mOrdG, hmOrdG⟩ := ordinals_hideKey_insert (v := curOrd) huOrd hordLocNone huOrdRoom hordInsLoc
                   have haddGhost : ∀ (repG : storage.Base U32),
@@ -6160,12 +6889,16 @@ private theorem enter_module_view_twin_sim
                     simp only [Std.uncurry_apply_pair]
                     rw [hb2Push, bind_ok, hoNmSrc, bind_ok, hoNmC, bind_ok, hb3Push, bind_ok,
                       hmModSrc, bind_ok, hname1, bind_ok, haNm, bind_ok, hmOrdG, bind_ok, hb4Push, bind_ok, hb5Push, bind_ok]
-                  -- Peel `select_partial_axioms`
+                  clear * - hrep hinv hstr htxSome hmarksNe hcurNone hkViewNone hnatAgree
+                    hartNone hnoArtName hrawNe hb2Push hb3Push hmModSrc hmOrd1Flat hmOrd1Loc hmOrd1Ne hmOrd1J
+                    hb4Push hb5Push hmOrdG htx hb2 hsSum guarded hnatSrc hb3 hb3t haddGhost hq2 hrun
+                    hmodNone hmOrd1Rem huOrd1
                   have hb2Flat : FlatBaseOK GetKind.VecU64.kind.record b2 :=
                     flatBaseOK_push hrep.views.viewsBases.2 hb2Push
                   have hb4Flat : FlatBaseOK GetKind.ArcStr.kind.record b4 :=
                     flatBaseOK_push hrep.views.viewsBases.1 hb4Push
-                  obtain ⟨⟨rSpa, mv1, e1⟩, mid3, hspaCall, hrun⟩ := body_bind_ok hrun
+                  refine runPair hrun ?_
+                  rintro rSpa ⟨mv1, e1⟩ mid3 hspaCall hrun
                   have hspaSrc := select_partial_axioms_packed_src hb2Flat
                     (fun fm hfm => (hrep.packed.declsFlat.flatOK fm hfm).1) hq2 hspaCall
                   have hq3 := cursor_after hq2 hspaCall
@@ -6186,9 +6919,16 @@ private theorem enter_module_view_twin_sim
                       current := some curOrd }
                   obtain ⟨rowsSpa, hrowsSpa, hframeSpa, _, hndSpa, hmv1Eq, hjSpa, hlenSpa, _, _⟩ :=
                     select_partial_axioms_full (mv := mv0) (curOrd := curOrd) rfl hrep.packed.envRows hpdOrigNil hspaSrc
-                  -- Peel `and_then` (`select_all` if `rSpa = .Ok ()`)
-                  obtain ⟨⟨rSel, cSel⟩, mid4, handCall, hrun⟩ := body_bind_ok hrun
-                  have hq4 := cursor_after hq3 handCall
+                  have hmv1Clos : FlatBaseOK GetKind.VecU64.kind.record mv1.closures := by
+                    rw [hmv1Eq]; exact hb2Flat
+                  refine runPair hrun ?_
+                  intro rMask cMask _ maskCall hrun
+                  have hqMask := cursor_after hq3 maskCall
+                  obtain ⟨mask, maskEq, maskGhost⟩ := mask_dispatch_ghost (ordG := mOrdG) hmv1Clos hq3 maskCall
+                  rw [maskEq] at hrun
+                  refine runPair hrun ?_
+                  intro rSel cSel mid4 handCall hrun
+                  have hq4 := cursor_after hqMask handCall
                   have hfmD1 : ∀ fm, (alloc.sync.Arc.deref e1.decls).flat = some fm →
                       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries :=
                     fun fm hfm => (hrep.packed.declsFlat.flatOK fm (hndSpa.2.2.2.2.2.2.1 ▸ hfm)).1
@@ -6196,36 +6936,31 @@ private theorem enter_module_view_twin_sim
                     rw [hndSpa.1]; exact hrep.packed.keys.keys.tables.1
                   have hmv1Names : FlatBaseOK GetKind.ArcStr.kind.record mv1.names := by
                     rw [hmv1Eq]; exact hb4Flat
-                  have hmv1Clos : FlatBaseOK GetKind.VecU64.kind.record mv1.closures := by
-                    rw [hmv1Eq]; exact hb2Flat
                   have hmv1RepFlat : FlatBaseOK GetKind.U32.kind.record mv1.repeated := by
                     rw [hmv1Eq]; exact hrep.views.repeatedFlatOK
                   have hstW := hrep.packed.terms.phys.store.terms.store
                   obtain ⟨mv2, hcSelEq, hmv2Ord, hmv2Rep, hmv2Rel, handG⟩ :=
-                    select_after_partial_ghost (ordG := mOrdG)
+                    select_after_mask_ghost (ordG := mOrdG) (self := { mv1 with current_opaque := mask })
                       hstW.packed hstW.extra hstW.level_args hstW.nats hstW.strs
-                      hfmD1 hnames1 hmv1Names hmv1Clos hmv1RepFlat hq3 handCall
+                      hfmD1 hnames1 hmv1Names hmv1Clos hmv1RepFlat hqMask handCall
                   replace hmv2Ord : mv2.ordinals_by_name = mOrd1 := hmv2Ord.trans (by rw [hmv1Eq])
                   replace hmv2Rep : mv2.repeated = s.views.repeated := hmv2Rep.trans (by rw [hmv1Eq])
-                  subst hcSelEq
-                  -- Now split on `rSel`!
+                  rw [hcSelEq] at hrun
                   cases rSel with
                   | Err errSel =>
-                    have hmv2Eq : mv2 = mv1 := hmv2Rel.1 errSel rfl
-                    dsimp only at hrun
-                    have hfmD1 : ∀ fm, (alloc.sync.Arc.deref e1.decls).flat = some fm →
-                        FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries :=
-                      fun fm hfm => (hrep.packed.declsFlat.flatOK fm (hndSpa.2.2.2.2.2.2.1 ▸ hfm)).1
-                    obtain ⟨⟨mv3, e2⟩, mid5, hrestCall, hrun⟩ := body_bind_ok hrun
+                    have hmv2Eq : mv2 = { mv1 with current_opaque := mask } := hmv2Rel.1 errSel rfl
+                    refine runPair hrun ?_
+                    intro mv3 e2 mid5 hrestCall hrun
                     have hrestSrc := restore_partial_definitions_packed_src hfmD1 hq4 hrestCall
                     have hq5 := cursor_after hq4 hrestCall
-                    obtain ⟨mv4, mid6, hremCall, hrun⟩ := body_bind_ok hrun
+                    refine runStep hrun ?_
+                    intro mv4 mid6 hremCall hrun
                     obtain ⟨hrEq, hs'Eq⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok hrun).1)
-                    subst hrEq
+                    rw [← hrEq]
                     have shape : mv2 = { s.views with
                         modules := mMod, ordinals_by_name := mOrd1, names := b4, parents := b5,
                         closures := b2, identities := b3, current := some curOrd,
-                        partial_definitions := mv2.partial_definitions } := by rw [hmv2Eq, hmv1Eq]
+                        current_opaque := mv2.current_opaque, partial_definitions := mv2.partial_definitions } := by rw [hmv2Eq, hmv1Eq]
                     obtain ⟨hf, hb, hrep4⟩ := rollback_failed_selection (mv2 := mv2)
                       hrep hcurNone hkViewNone hrawNe hmodNone hb2Push hb3Push hmModSrc hmOrd1Flat hmOrd1Loc
                       hmOrd1Rem huOrd1 hmOrd1Ne hmOrd1J hb4Push hb5Push hpdOrigNil hrowsSpa
@@ -6234,31 +6969,35 @@ private theorem enter_module_view_twin_sim
                     exact ⟨hf, hb, (fun h => by cases h), fun _ _ => hrep4⟩
                   | Ok _ =>
                     obtain ⟨hmv2Eq, _⟩ := hmv2Rel.2 rfl
-                    dsimp only at hrun
-                    obtain ⟨iCur, hiCur, hrun⟩ := body_bind_lift_ok hrun
-                    obtain ⟨oId, mid5, hoIdCall, hrun⟩ := body_bind_ok hrun
+                    refine runLift hrun ?_
+                    intro iCur hiCur hrun
+                    refine runStep hrun ?_
+                    intro oId mid5 hoIdCall hrun
                     have hoIdSrc := baseIndex_panic_OptionArcStr hq4 hoIdCall
                     have hq5 := cursor_after hq4 hoIdCall
-                    obtain ⟨vDir, hvDir, hrun⟩ := body_bind_lift_ok hrun
-                    obtain ⟨bHasPart, hb5, hrun⟩ := body_bind_lift_ok hrun
+                    refine runLift hrun ?_
+                    intro vDir hvDir hrun
+                    refine runLift hrun ?_
+                    intro bHasPart hb5 hrun
                     have hclo2 : FlatBaseOK GetKind.VecU64.kind.record mv2.closures := by
                       rw [hmv2Eq, hmv1Eq]; exact hb2Flat
                     obtain ⟨hrOk, s1, hs1Eq, hs'Cl⟩ :=
-                      refresh_and_clear_selected (vDir := vDir) bHasPart hrep hndSpa hclo2 hq5 hrun
-                    subst hrOk
+                      refresh_and_clear_selected (vDir := vDir) bHasPart
+                        hrep hndSpa hclo2 hq5 hrun
+                    rw [hrOk]
                     have hmv1Rep : mv1.repeated = s.views.repeated := by rw [hmv1Eq]
                     have hsGCall := replay_entered_view (mOrd1 := mOrd1)
-                      htx hcurNone hb2 hsSum hnatSrc hb3 hb3t haddGhost hspaSrc hmv1Rep hmv2Rep handG
+                      htx hcurNone hb2 hsSum guarded hnatSrc hb3 hb3t haddGhost hspaSrc hmv1Rep hmv2Rep maskGhost handG
                       hiCur hoIdSrc hvDir hb5 hs1Eq hs'Cl
                     have shape : mv2 = { s.views with
                         modules := mMod, ordinals_by_name := mOrd1, names := b4, parents := b5,
                         closures := b2, identities := b3, current := some curOrd,
-                        partial_definitions := mv2.partial_definitions, «local» := mv2.«local», generation := mv2.generation } := by
+                        current_opaque := mv2.current_opaque, partial_definitions := mv2.partial_definitions, «local» := mv2.«local», generation := mv2.generation } := by
                       rw [hmv2Eq, hmv1Eq]
-                    obtain ⟨forward, backward, entered⟩ := transport_entered_view hrep hinv hstr htxSome hmarksNe hcurNone hkViewNone hnatAgree
+                    have entered := transport_entered_view hrep hinv hstr htxSome hmarksNe hcurNone hkViewNone hnatAgree
                       hartNone hnoArtName hrawNe hb2Push hb3Push hmModSrc hmOrd1Flat hmOrd1Loc hmOrd1Ne hmOrd1J
                       hb4Push hb5Push hmOrdG hndSpa hjSpa shape hs1Eq hs'Cl hsGCall
-                    exact ⟨forward, backward, fun _ => entered, fun _ h => by cases h⟩
+                    exact ⟨entered.1, entered.2.1, fun _ => entered.2.2, fun _ h => nomatch h⟩
 
 /-- Packed Twin simulation for `parse.views.Input.enter_root_view` on both healthy (`RepM`) and
 poisoned (`RepMFailed`) inputs. -/
@@ -6267,13 +7006,14 @@ theorem enter_root_view_twin_sim {blake3 : List UInt8 → Model.Digest}
     {s s' : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
     {modIdx : U32} {modName : Str} {modStr : String}
     {imports : Slice U32} {partialAxioms : Slice (U32 × U32)}
+    {exposeAll : Bool} {exposed : Slice U32}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (hrep : if k.failed then RepMFailed s k g ctr else RepM s k g ctr)
     (hinv : Model.KM.Inv k)
     (hstr : strToUTF8? modName = some modStr)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (hrun : (Twin.Body.Kernel.parse.views.Input.enter_root_view s modIdx modName imports partialAxioms).eval
-      (Twin.Body.Kernel.parse.views.Input.enter_root_view s modIdx modName imports partialAxioms).entry q =
+    (hrun : (Twin.Body.Kernel.parse.views.Input.enter_root_view s modIdx modName imports partialAxioms exposeAll exposed).eval
+      (Twin.Body.Kernel.parse.views.Input.enter_root_view s modIdx modName imports partialAxioms exposeAll exposed).entry q =
         .ok ((r, s'), rest)) :
     ∃ k' g' axioms,
       ArenasExtend s s' ∧ ArenasExtend s' s ∧

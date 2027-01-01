@@ -1,9 +1,12 @@
-//! Native Rust workspace resolution for `lakefile.toml` workspaces, matching Lake 4.36's `Lake.loadWorkspace`
-//! (`Lake/Load/{Workspace,Package,Toml,Resolve,Manifest,Materialize}.lean` and `Lake/Config/*.lean`) without
-//! preparing or running the Lean `LakeOptions` resolver.
+//! Resolve Lake workspaces from TOML and evaluated Lean package configurations.
+//! Follow Lake's dependency order to find missing pinned Git sources. The CLI
+//! asks Lake to materialize those checkouts and repeats the walk under the
+//! workspace lock. Only complete observations can supply a cached plan.
 #![forbid(unsafe_code)]
 
-use crate::build::plan::{ExeMeta, GlobMeta, LibMeta, PkgMeta, SeedModuleMeta, WorkspaceCatalog};
+use crate::build::plan::{
+    ExeLinkSpec, ExeMeta, GlobMeta, LibMeta, NativeCompileSpec, PkgMeta, SeedModuleMeta, WorkspaceCatalog,
+};
 use crate::build::toml_parse::{self, Table, Value};
 use crate::parse::chars::{is_id_first, is_id_rest};
 use lean_rt::prims::io::{Observed, Spawn};
@@ -13,9 +16,6 @@ use serde_json::value::RawValue;
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
-
-static PKG_CFG_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Result of attempting native `lakefile.toml` workspace resolution.
 pub enum NativeTomlResult {
@@ -28,6 +28,9 @@ pub enum NativeTomlResult {
         /// Whether dependency materialization mutated the filesystem (git clone/checkout or copy).
         mutated: bool,
     },
+    /// Absent Git checkouts required by a package already resolved. The CLI can ask Lake
+    /// to materialize these siblings, then resolve again with fresh observations.
+    MissingSources(Vec<String>),
     /// Workspace cannot be resolved purely via native TOML (e.g. root or dependency uses `lakefile.lean`,
     /// manifest missing/out-of-date with dependencies, malformed TOML, or `frontend-options` needed before cached).
     Fallback,
@@ -215,44 +218,12 @@ fn escape_part(s: &str) -> String {
 }
 
 fn take_name_part(s: &str) -> (&str, Option<NamePart>) {
-    let mut chars = s.chars();
-    let Some(curr) = chars.next() else {
-        return (s, None);
-    };
-    if curr == '«' {
-        let after_open = chars.as_str();
-        if let Some(end_idx) = after_open.find('»') {
-            let id = &after_open[..end_idx];
-            let rest = &after_open[end_idx + '»'.len_utf8()..];
-            return (rest, Some(NamePart::Str(id.to_owned())));
-        }
-        return (s, None);
+    use crate::parse::chars::{NameComponent, take_name_component};
+    match take_name_component(s) {
+        Some((NameComponent::Str(part), rest)) => (rest, Some(NamePart::Str(part.to_owned()))),
+        Some((NameComponent::Num(digits), rest)) if let Ok(n) = digits.parse() => (rest, Some(NamePart::Num(n))),
+        _ => (s, None),
     }
-    if is_id_first(curr) {
-        let mut end = curr.len_utf8();
-        for c in chars {
-            if is_id_rest(c) {
-                end += c.len_utf8();
-            } else {
-                break;
-            }
-        }
-        return (&s[end..], Some(NamePart::Str(s[..end].to_owned())));
-    }
-    if curr.is_ascii_digit() {
-        let mut end = 1;
-        for b in s.as_bytes()[1..].iter().copied() {
-            if b.is_ascii_digit() {
-                end += 1;
-            } else {
-                break;
-            }
-        }
-        if let Ok(n) = s[..end].parse::<u64>() {
-            return (&s[end..], Some(NamePart::Num(n)));
-        }
-    }
-    (s, None)
 }
 
 fn take_name(s: &str) -> (&str, LeanName) {
@@ -293,6 +264,41 @@ impl BuildType {
             "minSizeRel" => Some(Self::MinSizeRel),
             "release" => Some(Self::Release),
             _ => None,
+        }
+    }
+
+    fn leanc_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Debug => &["-O0", "-g"],
+            Self::RelWithDebInfo => &["-O3", "-g", "-DNDEBUG"],
+            Self::MinSizeRel => &["-Os", "-DNDEBUG"],
+            Self::Release => &["-O3", "-DNDEBUG"],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Backend {
+    #[default]
+    Default,
+    C,
+    Llvm,
+}
+
+impl Backend {
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "default" => Some(Self::Default),
+            "c" => Some(Self::C),
+            "llvm" => Some(Self::Llvm),
+            _ => None,
+        }
+    }
+
+    fn or_prefer_left(self, other: Self) -> Self {
+        match self {
+            Self::Default => other,
+            b => b,
         }
     }
 }
@@ -393,11 +399,18 @@ impl LeanOptionsMap {
 #[derive(Debug, Clone)]
 struct LeanCfg {
     build_type: BuildType,
+    backend: Backend,
     lean_options: Vec<(LeanName, OptVal)>,
     more_server_options: Vec<(LeanName, OptVal)>,
     more_lean_args: Vec<String>,
     weak_lean_args: Vec<String>,
+    more_leanc_args: Vec<String>,
+    weak_leanc_args: Vec<String>,
+    more_link_args: Vec<String>,
+    weak_link_args: Vec<String>,
     has_link_objs_or_libs: bool,
+    /// Whether it has `dynlibs` or `plugins`.
+    has_loaded_libs: bool,
     allow_non_modules: bool,
     requires_module_system: bool,
 }
@@ -406,11 +419,17 @@ impl Default for LeanCfg {
     fn default() -> Self {
         Self {
             build_type: BuildType::Release,
+            backend: Backend::Default,
             lean_options: Vec::new(),
             more_server_options: Vec::new(),
             more_lean_args: Vec::new(),
             weak_lean_args: Vec::new(),
+            more_leanc_args: Vec::new(),
+            weak_leanc_args: Vec::new(),
+            more_link_args: Vec::new(),
+            weak_link_args: Vec::new(),
             has_link_objs_or_libs: false,
+            has_loaded_libs: false,
             allow_non_modules: false,
             requires_module_system: false,
         }
@@ -424,9 +443,11 @@ struct ParsedLibCfg {
     roots: Vec<LeanName>,
     globs: Vec<GlobMeta>,
     precompile_modules: bool,
+    precompile_imports: bool,
     has_extra_deps: bool,
     /// Its `defaultFacets` are `elabArts` alone: the library builds its modules without their IR.
     elab_only_default: bool,
+    custom_native_facet: Option<String>,
     lean: LeanCfg,
 }
 
@@ -437,6 +458,10 @@ struct ParsedExeCfg {
     root: LeanName,
     exe_name: String,
     has_extra_deps: bool,
+    support_interpreter: bool,
+    shared_lean: bool,
+    exe_only_link_args: Vec<String>,
+    custom_native_facet: Option<String>,
     lean: LeanCfg,
 }
 
@@ -464,13 +489,16 @@ struct ParsedPkgCfg {
     src_dir: String,
     build_dir: String,
     lean_lib_dir: String,
+    ir_dir: String,
     native_lib_dir: String,
     bin_dir: String,
     packages_dir: String,
     precompile_modules: bool,
+    precompile_imports: bool,
     more_global_server_args: Vec<String>,
     has_extra_dep_targets: bool,
     has_extern_libs: bool,
+    has_native_exe_meta: bool,
     enable_artifact_cache: Option<bool>,
     restore_all_artifacts: Option<bool>,
     lean: LeanCfg,
@@ -479,6 +507,9 @@ struct ParsedPkgCfg {
     libs: Vec<ParsedLibCfg>,
     exes: Vec<ParsedExeCfg>,
     deps: Vec<ParsedDep>,
+    rel_config_file: String,
+    lake_opts: Vec<(String, String)>,
+    standalone_safe: bool,
 }
 
 impl ParsedPkgCfg {
@@ -492,6 +523,10 @@ impl ParsedPkgCfg {
 
     fn full_lean_lib_dir(&self) -> PathBuf {
         join_relative(&self.full_build_dir(), Path::new(&self.lean_lib_dir))
+    }
+
+    fn full_ir_dir(&self) -> PathBuf {
+        join_relative(&self.full_build_dir(), Path::new(&self.ir_dir))
     }
 
     fn full_shared_lib_dir(&self) -> PathBuf {
@@ -673,6 +708,9 @@ fn decode_lean_cfg(t: &Table) -> Option<LeanCfg> {
     if let Some(v) = t.get("buildType") {
         cfg.build_type = BuildType::parse(&decode_string(v)?)?;
     }
+    if let Some(v) = t.get("backend") {
+        cfg.backend = Backend::parse(&decode_string(v)?)?;
+    }
     if let Some(v) = t.get("leanOptions") {
         cfg.lean_options = decode_lean_options(v)?;
     }
@@ -685,6 +723,18 @@ fn decode_lean_cfg(t: &Table) -> Option<LeanCfg> {
     if let Some(v) = t.get("weakLeanArgs") {
         cfg.weak_lean_args = decode_string_array(v)?;
     }
+    if let Some(v) = t.get("moreLeancArgs") {
+        cfg.more_leanc_args = decode_string_array(v)?;
+    }
+    if let Some(v) = t.get("weakLeancArgs") {
+        cfg.weak_leanc_args = decode_string_array(v)?;
+    }
+    if let Some(v) = t.get("moreLinkArgs") {
+        cfg.more_link_args = decode_string_array(v)?;
+    }
+    if let Some(v) = t.get("weakLinkArgs") {
+        cfg.weak_link_args = decode_string_array(v)?;
+    }
     if let Some(v) = t.get("moreLinkObjs")
         && decode_nonempty_array(v)?
     {
@@ -694,6 +744,13 @@ fn decode_lean_cfg(t: &Table) -> Option<LeanCfg> {
         && decode_nonempty_array(v)?
     {
         cfg.has_link_objs_or_libs = true;
+    }
+    for loaded in ["dynlibs", "plugins"] {
+        if let Some(v) = t.get(loaded)
+            && decode_nonempty_array(v)?
+        {
+            cfg.has_loaded_libs = true;
+        }
     }
     if let Some(v) = t.get("allowNonModules") {
         cfg.allow_non_modules = decode_bool(v)?;
@@ -811,6 +868,10 @@ fn parse_pkg_toml(
         Some(v) => decode_string(v)?,
         None => String::from("lib/lean"),
     };
+    let ir_dir = match table.get("irDir") {
+        Some(v) => decode_string(v)?,
+        None => String::from("ir"),
+    };
     let native_lib_dir = match table.get("nativeLibDir") {
         Some(v) => decode_string(v)?,
         None => String::from("lib"),
@@ -824,6 +885,10 @@ fn parse_pkg_toml(
         None => String::from(".lake/packages"),
     };
     let precompile_modules = match table.get("precompileModules") {
+        Some(v) => decode_bool(v)?,
+        None => false,
+    };
+    let precompile_imports = match table.get("precompileImports") {
         Some(v) => decode_bool(v)?,
         None => false,
     };
@@ -895,6 +960,10 @@ fn parse_pkg_toml(
                 Some(v) => decode_bool(v)?,
                 None => false,
             };
+            let lib_precompile_imports = match t.get("precompileImports") {
+                Some(v) => decode_bool(v)?,
+                None => false,
+            };
             let has_needs = match t.get("needs") {
                 Some(v) => decode_nonempty_array(v)?,
                 None => false,
@@ -915,8 +984,10 @@ fn parse_pkg_toml(
                 roots,
                 globs,
                 precompile_modules: lib_precompile,
+                precompile_imports: lib_precompile_imports,
                 has_extra_deps: has_needs || has_extra,
                 elab_only_default,
+                custom_native_facet: None,
                 lean: lib_lean,
             });
         }
@@ -955,6 +1026,15 @@ fn parse_pkg_toml(
                 Some(v) => decode_nonempty_array(v)?,
                 None => false,
             };
+            let support_interpreter = match t.get("supportInterpreter") {
+                Some(v) => decode_bool(v)?,
+                None => false,
+            };
+            let exe_only_link_args = if support_interpreter {
+                vec![String::from("-rdynamic")]
+            } else {
+                Vec::new()
+            };
             let exe_lean = decode_lean_cfg(t)?;
             exes.push(ParsedExeCfg {
                 name,
@@ -962,8 +1042,27 @@ fn parse_pkg_toml(
                 root,
                 exe_name,
                 has_extra_deps: has_needs || has_extra,
+                support_interpreter,
+                shared_lean: false,
+                exe_only_link_args,
+                custom_native_facet: None,
                 lean: exe_lean,
             });
+        }
+    }
+
+    // Which Lean code of the workspace a target needs is Lake's to say.
+    let configs = std::iter::once(&table).chain(["lean_lib", "lean_exe"].iter().filter_map(|kw| table.get(kw)).flat_map(|v| match v {
+        Value::Array(items) => &items[..],
+        _ => &[],
+    }).filter_map(|item| match item { Value::Table(t) => Some(t), _ => None }));
+    for config in configs {
+        for target in ["needs", "extraDepTargets"].iter().filter_map(|key| config.get(key)) {
+            let lean = |target: &String| target.contains(['/', '@', '+', ':']) || {
+                let name = LeanName::legal_or_simple(target);
+                libs.iter().any(|lib| lib.name == name) || exes.iter().any(|exe| exe.name == name)
+            };
+            if decode_string_array(target)?.iter().any(lean) { return None; }
         }
     }
 
@@ -991,13 +1090,16 @@ fn parse_pkg_toml(
         src_dir,
         build_dir,
         lean_lib_dir,
+        ir_dir,
         native_lib_dir,
         bin_dir,
         packages_dir,
         precompile_modules,
+        precompile_imports,
         more_global_server_args,
         has_extra_dep_targets,
         has_extern_libs: false,
+        has_native_exe_meta: true,
         enable_artifact_cache,
         restore_all_artifacts,
         lean,
@@ -1006,6 +1108,9 @@ fn parse_pkg_toml(
         libs,
         exes,
         deps,
+        rel_config_file: String::new(),
+        lake_opts: Vec::new(),
+        standalone_safe: true,
     })
 }
 
@@ -1187,11 +1292,22 @@ const PKG_CONFIG_CACHE_VERSION: u32 = 1;
 #[serde(rename_all = "camelCase")]
 pub struct CachedLeanCfg {
     pub build_type: String,
+    #[serde(default)]
+    pub backend: Option<String>,
     pub lean_options: Vec<(String, serde_json::Value)>,
     pub more_server_options: Vec<(String, serde_json::Value)>,
     pub more_lean_args: Vec<String>,
     pub weak_lean_args: Vec<String>,
+    #[serde(default)]
+    pub more_leanc_args: Vec<String>,
+    #[serde(default)]
+    pub weak_leanc_args: Vec<String>,
+    #[serde(default)]
+    pub more_link_args: Vec<String>,
+    #[serde(default)]
+    pub weak_link_args: Vec<String>,
     pub has_link_objs_or_libs: bool,
+    pub has_loaded_libs: bool,
     pub allow_non_modules: bool,
     pub requires_module_system: bool,
 }
@@ -1204,10 +1320,15 @@ pub struct CachedLibCfg {
     pub roots: Vec<String>,
     pub globs: Vec<GlobMeta>,
     pub precompile_modules: bool,
+    /// Absent from the package configurations of toolchain sets published before it: Lake's default, `false`.
+    #[serde(default)]
+    pub precompile_imports: bool,
     pub has_extra_deps: bool,
     /// Absent from the package configurations of toolchain sets published before it: Lake's default, `leanArts`.
     #[serde(default)]
     pub elab_only_default: bool,
+    #[serde(default)]
+    pub custom_native_facet: Option<String>,
     pub lean: CachedLeanCfg,
 }
 
@@ -1219,6 +1340,14 @@ pub struct CachedExeCfg {
     pub root: String,
     pub exe_name: String,
     pub has_extra_deps: bool,
+    #[serde(default)]
+    pub support_interpreter: bool,
+    #[serde(default)]
+    pub shared_lean: bool,
+    #[serde(default)]
+    pub exe_only_link_args: Vec<String>,
+    #[serde(default)]
+    pub custom_native_facet: Option<String>,
     pub lean: CachedLeanCfg,
 }
 
@@ -1246,6 +1375,10 @@ pub struct CachedDep {
     pub opts: Vec<(String, String)>,
 }
 
+fn default_ir_dir() -> String {
+    String::from("ir")
+}
+
 /// Directory-independent configuration of a single `lakefile.lean` package.
 #[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -1255,13 +1388,26 @@ pub struct CachedPkgConfig {
     pub src_dir: String,
     pub build_dir: String,
     pub lean_lib_dir: String,
+    /// Absent from the package configurations of toolchain sets published before it: Lake's default, `ir`.
+    #[serde(default = "default_ir_dir")]
+    pub ir_dir: String,
     pub native_lib_dir: String,
     pub bin_dir: String,
     pub packages_dir: String,
     pub precompile_modules: bool,
+    /// Absent from the package configurations of toolchain sets published before it: Lake's default, `false`.
+    #[serde(default)]
+    pub precompile_imports: bool,
     pub more_global_server_args: Vec<String>,
     pub has_extra_dep_targets: bool,
+    /// Whether a target may need Lean code of the workspace first (`needsJ?`), which is Lake's to say. Absent from the package
+    /// configurations of toolchain sets published before it.
+    #[serde(default)]
+    pub may_need_lean: bool,
     pub has_extern_libs: bool,
+    /// Absent from package configurations of toolchain sets published before native executable metadata was added.
+    #[serde(default)]
+    pub has_native_exe_meta: bool,
     pub enable_artifact_cache: Option<bool>,
     pub restore_all_artifacts: Option<bool>,
     pub lean: CachedLeanCfg,
@@ -1309,6 +1455,10 @@ fn json_to_opt_val(v: &serde_json::Value) -> Option<OptVal> {
 
 fn cached_lean_cfg_to_parsed(c: &CachedLeanCfg) -> Option<LeanCfg> {
     let build_type = BuildType::parse(&c.build_type)?;
+    let backend = match &c.backend {
+        Some(s) => Backend::parse(s)?,
+        None => Backend::Default,
+    };
     let mut lean_options = Vec::with_capacity(c.lean_options.len());
     for (k, v) in &c.lean_options {
         lean_options.push((LeanName::parse(k)?, json_to_opt_val(v)?));
@@ -1319,11 +1469,17 @@ fn cached_lean_cfg_to_parsed(c: &CachedLeanCfg) -> Option<LeanCfg> {
     }
     Some(LeanCfg {
         build_type,
+        backend,
         lean_options,
         more_server_options,
         more_lean_args: c.more_lean_args.clone(),
         weak_lean_args: c.weak_lean_args.clone(),
+        more_leanc_args: c.more_leanc_args.clone(),
+        weak_leanc_args: c.weak_leanc_args.clone(),
+        more_link_args: c.more_link_args.clone(),
+        weak_link_args: c.weak_link_args.clone(),
         has_link_objs_or_libs: c.has_link_objs_or_libs,
+        has_loaded_libs: c.has_loaded_libs,
         allow_non_modules: c.allow_non_modules,
         requires_module_system: c.requires_module_system,
     })
@@ -1335,6 +1491,7 @@ fn cached_pkg_to_parsed(
     ws_idx: u64,
     assigned_name: Option<LeanName>,
 ) -> Option<ParsedPkgCfg> {
+    if c.may_need_lean { return None; }
     let orig_name = LeanName::parse(&c.orig_name)?;
     let base_name = assigned_name.unwrap_or_else(|| orig_name.clone());
     let key_name = base_name.push_num(ws_idx);
@@ -1356,8 +1513,10 @@ fn cached_pkg_to_parsed(
             roots,
             globs: lib.globs.clone(),
             precompile_modules: lib.precompile_modules,
+            precompile_imports: lib.precompile_imports,
             has_extra_deps: lib.has_extra_deps,
             elab_only_default: lib.elab_only_default,
+            custom_native_facet: lib.custom_native_facet.clone(),
             lean: cached_lean_cfg_to_parsed(&lib.lean)?,
         });
     }
@@ -1369,6 +1528,10 @@ fn cached_pkg_to_parsed(
             root: LeanName::parse(&exe.root)?,
             exe_name: exe.exe_name.clone(),
             has_extra_deps: exe.has_extra_deps,
+            support_interpreter: exe.support_interpreter,
+            shared_lean: exe.shared_lean,
+            exe_only_link_args: exe.exe_only_link_args.clone(),
+            custom_native_facet: exe.custom_native_facet.clone(),
             lean: cached_lean_cfg_to_parsed(&exe.lean)?,
         });
     }
@@ -1402,13 +1565,16 @@ fn cached_pkg_to_parsed(
         src_dir: c.src_dir.clone(),
         build_dir: c.build_dir.clone(),
         lean_lib_dir: c.lean_lib_dir.clone(),
+        ir_dir: c.ir_dir.clone(),
         native_lib_dir: c.native_lib_dir.clone(),
         bin_dir: c.bin_dir.clone(),
         packages_dir: c.packages_dir.clone(),
         precompile_modules: c.precompile_modules,
+        precompile_imports: c.precompile_imports,
         more_global_server_args: c.more_global_server_args.clone(),
         has_extra_dep_targets: c.has_extra_dep_targets,
         has_extern_libs: c.has_extern_libs,
+        has_native_exe_meta: c.has_native_exe_meta,
         enable_artifact_cache: c.enable_artifact_cache,
         restore_all_artifacts: c.restore_all_artifacts,
         lean,
@@ -1417,6 +1583,9 @@ fn cached_pkg_to_parsed(
         libs,
         exes,
         deps,
+        rel_config_file: String::new(),
+        lake_opts: Vec::new(),
+        standalone_safe: true,
     })
 }
 
@@ -1440,7 +1609,7 @@ pub fn package_config_key(toolchain_key: &str, source_bytes: &[u8], lake_opts: &
 }
 
 /// Whether a `lakefile.lean` only imports standard toolchain modules (`Init`, `Std`, `Lean`, `Lake`).
-fn lakefile_imports_are_toolchain_only(source: &str) -> bool {
+pub(crate) fn lakefile_imports_are_toolchain_only(source: &str) -> bool {
     let Ok((_, imports)) = crate::build::plan::parse_imports(source) else {
         return false;
     };
@@ -1532,19 +1701,10 @@ fn pkg_config_search_dirs() -> Vec<PathBuf> {
 }
 
 fn write_pkg_config_entry(dir: &Path, key: &str, entry: &LeanPkgCacheEntry) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
     let bytes = serde_json::to_vec(entry).map_err(std::io::Error::other)?;
-    let final_path = dir.join(format!("{key}.json"));
-    let seq = PKG_CFG_TMP_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
-    let tmp_path = dir.join(format!(".{key}.{}.{seq}.tmp", std::process::id()));
-    std::fs::write(&tmp_path, &bytes)?;
-    match std::fs::rename(&tmp_path, &final_path) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp_path);
-            if final_path.is_file() { Ok(()) } else { Err(e) }
-        }
-    }
+    let path = dir.join(format!("{key}.json"));
+    crate::cli::write_atomic(&path, &bytes)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))
 }
 
 /// Write a pre-evaluated bundled `lakefile.lean` package config entry (with no extra env/file dependencies)
@@ -1799,6 +1959,25 @@ fn resolve_config_file(obs: &mut super::plan_cache::ObservedRecorder, pkg_dir: &
     canonicalize_observed(obs, &toml_path).map(ConfigFile::Toml)
 }
 
+/// Whether a dependency `lakefile.lean` avoids workspace/root-sensitive APIs that behave
+/// differently when loaded as a standalone 1-package root workspace.
+fn lean_lakefile_standalone_safe(text: &str) -> bool {
+    const WORKSPACE_TOKENS: &[&str] = &[
+        "getRootPackage",
+        "getWorkspace",
+        "findPackage",
+        "Workspace",
+        "isRoot",
+        "wsIdx",
+        "relDir",
+        "relManifestFile",
+        "manifestFile",
+        ".scope",
+        ".remoteUrl",
+    ];
+    !WORKSPACE_TOKENS.iter().any(|tok| text.contains(tok))
+}
+
 fn load_pkg_config(
     obs: &mut super::plan_cache::ObservedRecorder,
     toolchain_key: &str,
@@ -1808,16 +1987,34 @@ fn load_pkg_config(
     ws_idx: u64,
     assigned_name: Option<LeanName>,
 ) -> Option<ParsedPkgCfg> {
-    match resolve_config_file(obs, &pkg_dir, rel_config)? {
+    let (path, mut parsed) = match resolve_config_file(obs, &pkg_dir, rel_config)? {
         ConfigFile::Toml(path) => {
             let text = read_observed_file(obs, &path)?;
-            parse_pkg_toml(&text, pkg_dir, ws_idx, assigned_name)
+            let parsed = parse_pkg_toml(&text, pkg_dir.clone(), ws_idx, assigned_name)?;
+            (path, parsed)
         }
         ConfigFile::Lean(path) => {
             let bytes = read_observed_bytes(obs, &path)?;
-            lookup_lean_pkg_config(obs, toolchain_key, pkg_dir, &bytes, lake_opts, ws_idx, assigned_name)
+            let mut parsed = lookup_lean_pkg_config(obs, toolchain_key, pkg_dir.clone(), &bytes, lake_opts, ws_idx, assigned_name)?;
+            if ws_idx > 0 {
+                let text = std::str::from_utf8(&bytes).unwrap_or("");
+                parsed.standalone_safe = lean_lakefile_standalone_safe(text);
+            }
+            (path, parsed)
         }
-    }
+    };
+    parsed.rel_config_file = path
+        .strip_prefix(&pkg_dir)
+        .unwrap_or(path.as_path())
+        .to_string_lossy()
+        .into_owned();
+    let mut opts: Vec<(String, String)> = lake_opts
+        .iter()
+        .map(|(k, v)| (k.to_string_escaped(), v.clone()))
+        .collect();
+    opts.sort_by(|a, b| a.0.cmp(&b.0));
+    parsed.lake_opts = opts;
+    Some(parsed)
 }
 
 /// Compute `pkgUrlMap` from `LAKE_PKG_URL_MAP` matching `Lake.Env.computePkgUrlMap`.
@@ -1872,9 +2069,63 @@ fn is_full_sha1(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Independent new checkouts in Lake's dependency order. A stale manifest can name
+/// packages the workspace never uses, so only consider direct requirements of the
+/// configuration we just read. Leave existing paths and nontrivial layouts to Lake.
+fn missing_sources(
+    dir: &Path,
+    deps: &[ParsedDep],
+    loaded: &[ParsedPkgCfg],
+    entries: &FxHashMap<LeanName, ManifestEntry>,
+) -> Vec<String> {
+    let mut names = Vec::new();
+    for dep in deps.iter().rev() {
+        if loaded.iter().any(|pkg| pkg.base_name == dep.name) { continue; }
+        let [NamePart::Str(name)] = dep.name.0.as_slice() else { break };
+        if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')) {
+            break;
+        }
+        let Some(entry) = entries.get(&dep.name) else { break };
+        let ManifestEntrySrc::Git { rev, .. } = &entry.src else { break };
+        if !is_full_sha1(rev) { break; }
+        if !matches!(std::fs::symlink_metadata(dir.join(name)), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            break;
+        }
+        if !names.contains(name) {
+            names.push(name.clone());
+            // Bound the number of simultaneous Lake processes and Git fetches.
+            if names.len() == leap_sys::process::SOURCE_FETCHES { break; }
+        }
+    }
+    names
+}
+
+/// Read regular Git metadata with a stamp only when it stayed stable across the read.
+fn git_file(path: &Path) -> Option<(String, lean_rt::prims::io::CapturedStamp)> {
+    let (_, stamp) = super::plan_cache::file_stamps(path)?;
+    let bytes = std::fs::read_to_string(path).ok()?;
+    if super::plan_cache::stamp(path)? != stamp {
+        return None;
+    }
+    let (len, modified, dev, ino) = stamp.parts();
+    Some((bytes, lean_rt::prims::io::CapturedStamp { len, modified, dev, ino }))
+}
+
+/// The variables that make git use another repository than the one in the directory it runs in.
+const GIT_REDIRECTS: [&str; 6] = [
+    "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+];
+
+fn git_redirected() -> bool {
+    GIT_REDIRECTS.iter().any(|key| std::env::var_os(key).is_some())
+}
+
 /// Fast-verify an already-materialized git dependency without spawning git subprocesses when
 /// `.git/HEAD` is detached at `rev` and `.git/config` has `origin` at `url`; otherwise fall back
 /// to read-only git queries (or return `Fallback` if checkout/fetch/warning is needed).
+///
+/// `git remote get-url` answers with the URL after the user's `url.*.insteadOf` rules. A rewritten one makes Lake set
+/// `origin` to the URL that it already has, which changes nothing, so the URL in `.git/config` decides.
 fn verify_git_dep(obs: &mut super::plan_cache::ObservedRecorder, repo_dir: &Path, url: &str, rev: &str) -> bool {
     let git_dir = repo_dir.join(".git");
     if !path_exists_observed(obs, &git_dir) {
@@ -1893,7 +2144,12 @@ fn verify_git_dep(obs: &mut super::plan_cache::ObservedRecorder, repo_dir: &Path
     // Fast path: regular `.git` directory with detached HEAD == `rev` and matching `[remote "origin"] url`.
     let head_path = git_dir.join("HEAD");
     let config_path = git_dir.join("config");
-    if is_full_sha1(rev)
+    let redirected = git_redirected();
+    for key in GIT_REDIRECTS {
+        get_env(obs, key);
+    }
+    if !redirected
+        && is_full_sha1(rev)
         && let Some(head_text) = read_observed_file(obs, &head_path)
         && head_text.trim() == rev
         && let Some(cfg_text) = read_observed_file(obs, &config_path)
@@ -1915,6 +2171,87 @@ fn verify_git_dep(obs: &mut super::plan_cache::ObservedRecorder, repo_dir: &Path
     head_rev == rev
 }
 
+/// In a plan made by Lake, replace the materializer's calls of git by the same checkout observations as native
+/// resolution. Only accept the exact calls for a known checkout, with HEAD and origin matching what git actually returned.
+/// A lakefile's own queries remain inputs, even if it also asks for a diff.
+///
+/// Lake also sets `origin` when git answers with another URL than the manifest's. When the checkout has the manifest's URL
+/// after that, the next resolution sets the same one or, without a rule that rewrites it, none.
+pub(crate) fn record_git_checkouts(obs: &mut Observed, checkouts: &[(String, PathBuf)]) {
+    use lean_rt::prims::io::CapturedReadContent;
+
+    if checkouts.is_empty() || obs.captured.incomplete || obs.captured.spawned.len() != obs.spawned.len() {
+        return;
+    }
+    let redirected = git_redirected();
+    let mut direct = false;
+    for (_, repo) in checkouts {
+        let Ok(repo) = std::path::absolute(repo) else { continue };
+        let calls: Vec<usize> = (0..obs.spawned.len()).filter(|&i| obs.spawned[i].cwd == repo).collect();
+        let (url, set, rev, diff) = match calls[..] {
+            [url, rev, diff] => (url, None, rev, diff),
+            [url, set, rev, diff] => (url, Some(set), rev, diff),
+            _ => continue,
+        };
+        let is = |i: usize, capture_stdout: bool, args: &[&str]| {
+            let q = &obs.spawned[i];
+            q.cmd == "git" && q.inherit_env && q.env.is_empty() && q.capture_stdout == capture_stdout && q.args == args
+        };
+        let set_url = match set {
+            None => None,
+            Some(set) => match &obs.spawned[set].args[..] {
+                [_, _, _, new] if is(set, true, &["remote", "set-url", "origin", new]) => Some(new.clone()),
+                _ => continue,
+            },
+        };
+        if diff + 1 != url + calls.len()
+            || !is(url, true, &["remote", "get-url", "origin"])
+            || !is(rev, true, &["rev-parse", "--verify", "--end-of-options", "HEAD"])
+            || !is(diff, false, &["diff", "--exit-code", "HEAD"])
+            || !matches!(obs.captured.spawned[diff], Some((Some(_), _)))
+        {
+            continue;
+        }
+        // The diff decides a live diagnostic, not what the plan builds.
+        obs.spawned.remove(diff);
+        obs.captured.spawned.remove(diff);
+        let git = repo.join(".git");
+        let head = git.join("HEAD");
+        let config = git.join("config");
+        if redirected || obs.read.contains(&head) || obs.read.contains(&config) {
+            continue;
+        }
+        let (Some((raw_head, head_stamp)), Some((raw_config, config_stamp))) =
+            (git_file(&head), git_file(&config)) else { continue };
+        let Some(origin) = git_config_origin_url(&raw_config) else { continue };
+        let answered = |i: usize, value: &str| {
+            let hash = blake3::hash(format!("{value}\n").as_bytes());
+            matches!(&obs.captured.spawned[i], Some((Some(0), h)) if h == hash.to_hex().as_str())
+        };
+        let same_origin = match (&set_url, set) {
+            (Some(new), Some(set)) => *new == origin && matches!(obs.captured.spawned[set], Some((Some(0), _))),
+            _ => answered(url, &origin),
+        };
+        if !is_full_sha1(raw_head.trim()) || !answered(rev, raw_head.trim()) || !same_origin {
+            continue;
+        }
+        for (path, text, stamp) in [(head, raw_head, head_stamp), (config, raw_config, config_stamp)] {
+            let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
+            obs.read.insert(path.clone());
+            obs.captured.read.insert(path, (Some(stamp), CapturedReadContent::Hash(hash)));
+        }
+        obs.spawned.drain(url..=rev);
+        obs.captured.spawned.drain(url..=rev);
+        direct = true;
+    }
+    if direct {
+        for key in GIT_REDIRECTS {
+            obs.env.insert(key.into());
+            obs.captured.env.insert(key.into(), None);
+        }
+    }
+}
+
 fn git_config_origin_url(cfg: &str) -> Option<String> {
     let mut in_origin = false;
     let mut found = None;
@@ -1923,14 +2260,22 @@ fn git_config_origin_url(cfg: &str) -> Option<String> {
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
         }
-        if line.starts_with('[') && line.ends_with(']') {
+        if line.starts_with('[') {
+            // Accept the ordinary clone syntax only. Git handles comments after
+            // headers, alternate remote spellings, includes and URL rewrites.
             in_origin = line == "[remote \"origin\"]";
+            if !in_origin && line != "[core]" && !(line.starts_with("[branch \"") && line.ends_with("\"]")) {
+                return None;
+            }
             continue;
         }
         if in_origin
             && let Some((k, v)) = line.split_once('=')
             && k.trim().eq_ignore_ascii_case("url")
         {
+            if found.is_some() {
+                return None;
+            }
             found = Some(v.trim().to_owned());
         }
     }
@@ -1962,6 +2307,43 @@ fn manifest_matches_root_deps(
     true
 }
 
+/// Compute `Lake.Env.vars` outside a Lake workspace (`Lake/Config/Env.lean:160-321`).
+pub(crate) fn base_lake_env(
+    prefix: &Path,
+    githash: &str,
+    no_cache_override: Option<bool>,
+    default_toolchain: &str,
+) -> Result<Vec<(String, Option<String>)>, String> {
+    let mut obs = super::plan_cache::ObservedRecorder::new();
+    let pkg_url_map_json = match get_env(&mut obs, "LAKE_PKG_URL_MAP") {
+        None => String::from("{}"),
+        Some(raw) => {
+            let val: serde_json::Value = serde_json::from_str(&raw)
+                .map_err(|e| format!("'LAKE_PKG_URL_MAP' has invalid JSON: {e}"))?;
+            let obj = val
+                .as_object()
+                .ok_or_else(|| String::from("'LAKE_PKG_URL_MAP' has invalid JSON: expected object"))?;
+            let mut entries: Vec<(LeanName, String)> = Vec::with_capacity(obj.len());
+            for (k, v) in obj {
+                let name = LeanName::parse(k)
+                    .ok_or_else(|| format!("'LAKE_PKG_URL_MAP' has invalid JSON: invalid package name `{k}`"))?;
+                let url = v
+                    .as_str()
+                    .ok_or_else(|| format!("'LAKE_PKG_URL_MAP' has invalid JSON: expected string URL for `{k}`"))?
+                    .to_owned();
+                entries.push((name, url));
+            }
+            entries.sort_by(|(a, _), (b, _)| a.quick_cmp(b));
+            let mut out = serde_json::Map::new();
+            for (k, v) in entries {
+                out.insert(k.to_string_escaped(), serde_json::Value::String(v));
+            }
+            serde_json::to_string(&serde_json::Value::Object(out)).expect("serialize pkg url map")
+        }
+    };
+    Ok(build_lake_env_vars(&mut obs, &[], prefix, githash, pkg_url_map_json, no_cache_override, default_toolchain))
+}
+
 /// Compute `ws.augmentedEnvVars` matching `Lake/Config/Workspace.lean:417-431` and `Lake/Config/Env.lean`.
 fn build_augmented_env(
     obs: &mut super::plan_cache::ObservedRecorder,
@@ -1970,7 +2352,23 @@ fn build_augmented_env(
     githash: &str,
     pkg_url_map_json: String,
 ) -> Option<Vec<(String, Option<String>)>> {
-    let root = pkgs.first()?;
+    if pkgs.is_empty() {
+        return None;
+    }
+    let default_toolchain = lean_rt::patches::active().toolchain();
+    Some(build_lake_env_vars(obs, pkgs, prefix, githash, pkg_url_map_json, None, &default_toolchain))
+}
+
+fn build_lake_env_vars(
+    obs: &mut super::plan_cache::ObservedRecorder,
+    pkgs: &[ParsedPkgCfg],
+    prefix: &Path,
+    githash: &str,
+    pkg_url_map_json: String,
+    no_cache_override: Option<bool>,
+    default_toolchain: &str,
+) -> Vec<(String, Option<String>)> {
+    let root = pkgs.first();
     // `findElanInstall?`
     let elan: Option<(String, PathBuf)> = if let Some(home) = get_env(obs, "ELAN_HOME") {
         let elan_bin = get_env(obs, "ELAN").unwrap_or_else(|| String::from("elan"));
@@ -1983,14 +2381,12 @@ fn build_augmented_env(
         None
     };
 
-    // `Lean.version.getIsRelease` is false in lean-rt, so `Lean.toolchain` defaults to `""`.
-    let toolchain = get_env(obs, "ELAN_TOOLCHAIN").unwrap_or_default();
+    let toolchain = get_env(obs, "ELAN_TOOLCHAIN").unwrap_or_else(|| default_toolchain.to_owned());
     let user_home = get_env(obs, "HOME").map(PathBuf::from);
     let xdg_cache = get_env(obs, "XDG_CACHE_HOME").map(PathBuf::from);
     let lake_cache_env = get_env(obs, "LAKE_CACHE_DIR");
-    let no_cache = get_env(obs, "LAKE_NO_CACHE")
-        .as_deref()
-        .and_then(env_to_bool)
+    let no_cache = no_cache_override
+        .or_else(|| get_env(obs, "LAKE_NO_CACHE").as_deref().and_then(env_to_bool))
         .unwrap_or(false);
     let env_enable_artifact_cache = get_env(obs, "LAKE_ARTIFACT_CACHE")
         .as_deref()
@@ -2055,14 +2451,19 @@ fn build_augmented_env(
             }
         }
     };
-    let ws_lake_cache = if root.bootstrap {
-        lake_system_cache.unwrap_or_else(|| root.dir.join(".lake/cache"))
+    let lake_cache_dir = if let Some(root) = root {
+        let dir = if root.bootstrap {
+            lake_system_cache.unwrap_or_else(|| root.dir.join(".lake/cache"))
+        } else {
+            lake_cache.unwrap_or_else(|| root.dir.join(".lake/cache"))
+        };
+        dir.to_string_lossy().into_owned()
     } else {
-        lake_cache.unwrap_or_else(|| root.dir.join(".lake/cache"))
+        lake_cache.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
     };
 
-    let enable_artifact_cache = env_enable_artifact_cache.or(root.enable_artifact_cache);
-    let restore_all_artifacts = env_restore_all_artifacts.or(root.restore_all_artifacts);
+    let enable_artifact_cache = env_enable_artifact_cache.or_else(|| root.and_then(|r| r.enable_artifact_cache));
+    let restore_all_artifacts = env_restore_all_artifacts.or_else(|| root.and_then(|r| r.restore_all_artifacts));
 
     let parse_search_path = |obs: &mut super::plan_cache::ObservedRecorder, var: &str| -> Vec<String> {
         match get_env(obs, var) {
@@ -2132,7 +2533,7 @@ fn build_augmented_env(
         (String::from("LEAN_SYSROOT"), Some(prefix.to_string_lossy().into_owned())),
         (String::from("LEAN_AR"), Some(lean_ar)),
         (String::from("LEAN_CC"), lean_cc),
-        (String::from("LAKE_CACHE_DIR"), Some(ws_lake_cache.to_string_lossy().into_owned())),
+        (String::from("LAKE_CACHE_DIR"), Some(lake_cache_dir)),
         (
             String::from("LAKE_ARTIFACT_CACHE"),
             Some(enable_artifact_cache.map_or_else(String::new, |b| b.to_string())),
@@ -2145,12 +2546,175 @@ fn build_augmented_env(
         (String::from("LEAN_SRC_PATH"), Some(lean_src_path.join(":"))),
         (
             String::from("LEAN_GITHASH"),
-            if root.bootstrap { None } else { Some(githash.to_owned()) },
+            if root.is_some_and(|r| r.bootstrap) { None } else { Some(githash.to_owned()) },
         ),
         (String::from("PATH"), Some(path_dirs.join(":"))),
         (String::from(shared_lib_var), Some(shared_lib_path.join(":"))),
     ];
-    Some(vars)
+    vars
+}
+
+enum Packages {
+    Ready {
+        pkgs: Vec<ParsedPkgCfg>,
+        git_checkouts: Vec<(String, PathBuf)>,
+    },
+    Missing(Vec<String>),
+    Fallback,
+}
+
+/// A root evaluated in the live Lake process is enough to find the next checkouts.
+/// Its observations belong to Lake, so only Lake can produce the final plan.
+pub fn missing_for_lean_root(ws_dir: &Path, toolchain_key: &str, root: &ExtractedPkgConfig) -> Option<Vec<String>> {
+    let mut obs = super::plan_cache::ObservedRecorder::new();
+    if get_env(&mut obs, "LAKE_OVERRIDE_LEAN").as_deref().and_then(env_to_bool).unwrap_or(false) {
+        return None;
+    }
+    let (pkg_url_map, _) = compute_pkg_url_map(&mut obs)?;
+    let root_pkg = cached_pkg_to_parsed(&root.pkg, ws_dir.to_path_buf(), 0, None)?;
+    match resolve_packages(&mut obs, ws_dir, toolchain_key, root_pkg, &pkg_url_map) {
+        Packages::Missing(names) => Some(names),
+        _ => None,
+    }
+}
+
+fn resolve_packages(
+    obs: &mut super::plan_cache::ObservedRecorder,
+    ws_dir: &Path,
+    toolchain_key: &str,
+    root_pkg: ParsedPkgCfg,
+    pkg_url_map: &FxHashMap<LeanName, String>,
+) -> Packages {
+    // 2. Load `lake-manifest.json` and `.lake/package-overrides.json`.
+    let manifest_path = ws_dir.join("lake-manifest.json");
+    let manifest = if path_exists_observed(obs, &manifest_path) {
+        let Some(text) = read_observed_file(obs, &manifest_path) else {
+            return Packages::Fallback;
+        };
+        let Some(m) = parse_manifest(&text) else {
+            return Packages::Fallback;
+        };
+        Some(m)
+    } else {
+        None
+    };
+
+    let overrides_path = ws_dir.join(".lake/package-overrides.json");
+    let overrides: Vec<ManifestEntry> = if path_exists_observed(obs, &overrides_path) {
+        let Some(text) = read_observed_file(obs, &overrides_path) else {
+            return Packages::Fallback;
+        };
+        // `Manifest.tryLoadEntries` reads a manifest or JSON array of `PackageEntry`.
+        let parsed = parse_manifest(&text).map(|m| m.packages).or_else(|| {
+            let arr: Vec<serde_json::Value> = serde_json::from_str(&text).ok()?;
+            arr.iter().map(parse_manifest_entry_v7).collect()
+        });
+        let Some(entries) = parsed else {
+            return Packages::Fallback;
+        };
+        entries
+    } else {
+        Vec::new()
+    };
+
+    let mut git_checkouts = Vec::new();
+    let mut pkg_entries: FxHashMap<LeanName, ManifestEntry> = FxHashMap::default();
+    let rel_pkgs_dir = if let Some(ref m) = manifest {
+        if !m.packages.is_empty() && m.packages_dir.as_deref() != Some(root_pkg.packages_dir.as_str()) {
+            // Lake emits a warning when `packagesDir` changed; fall back so the warning is preserved.
+            return Packages::Fallback;
+        }
+        for e in &m.packages {
+            pkg_entries.insert(e.name.clone(), e.clone());
+        }
+        if !manifest_matches_root_deps(&pkg_entries, &root_pkg.deps) {
+            return Packages::Fallback;
+        }
+        m.packages_dir.clone().unwrap_or_else(|| root_pkg.packages_dir.clone())
+    } else {
+        if !root_pkg.deps.is_empty() {
+            // Missing manifest with dependencies: Lake runs `updateAndMaterialize`.
+            return Packages::Fallback;
+        }
+        root_pkg.packages_dir.clone()
+    };
+    let can_materialize = overrides.is_empty() && rel_pkgs_dir == ".lake/packages";
+    for e in overrides {
+        pkg_entries.insert(e.name.clone(), e);
+    }
+
+    // 3. BFS dependency resolution matching `Workspace.resolveDepsCore` (`foldrM` on `depConfigs`).
+    let mut pkgs: Vec<ParsedPkgCfg> = vec![root_pkg];
+    let mut queue_idx = 0;
+    while queue_idx < pkgs.len() {
+        let parent_base = pkgs[queue_idx].base_name.clone();
+        let dep_configs = pkgs[queue_idx].deps.clone();
+        for (i, dep) in dep_configs.iter().enumerate().rev() {
+            if pkgs.iter().any(|p| p.base_name == dep.name) {
+                continue;
+            }
+            if dep.name == parent_base {
+                return Packages::Fallback;
+            }
+            let Some(entry) = pkg_entries.get(&dep.name) else {
+                return Packages::Fallback;
+            };
+            let rel_pkg_dir = match &entry.src {
+                ManifestEntrySrc::Path { dir, copy } => {
+                    if *copy {
+                        let dst_rel = format!("{rel_pkgs_dir}/{}", entry.name.to_string_unescaped());
+                        let dst = join_relative(ws_dir, Path::new(&dst_rel));
+                        if !path_exists_observed(obs, &dst) {
+                            // Need to copy directory: let Lake handle materialization once.
+                            return Packages::Fallback;
+                        }
+                        dst_rel
+                    } else {
+                        dir.clone()
+                    }
+                }
+                ManifestEntrySrc::Git { url, rev, sub_dir, .. } => {
+                    let rel_git = format!("{rel_pkgs_dir}/{}", entry.name.to_string_unescaped());
+                    let git_dir = join_relative(ws_dir, Path::new(&rel_git));
+                    let eff_url = pkg_url_map.get(&entry.name).map(String::as_str).unwrap_or(url.as_str());
+                    if !verify_git_dep(obs, &git_dir, eff_url, rev) {
+                        if can_materialize {
+                            let missing = missing_sources(&ws_dir.join(&rel_pkgs_dir), &dep_configs[..=i], &pkgs, &pkg_entries);
+                            if !missing.is_empty() {
+                                return Packages::Missing(missing);
+                            }
+                        }
+                        return Packages::Fallback;
+                    }
+                    git_checkouts.push((entry.name.to_string_unescaped(), git_dir));
+                    match sub_dir {
+                        Some(sub) => format!("{rel_git}/{sub}"),
+                        None => rel_git,
+                    }
+                }
+            };
+            let joined_pkg_dir = join_relative(ws_dir, Path::new(&rel_pkg_dir));
+            let Some(canon_pkg_dir) = canonicalize_observed(obs, &joined_pkg_dir) else {
+                return Packages::Fallback;
+            };
+            let ws_idx = pkgs.len() as u64;
+            let Some(dep_pkg) = load_pkg_config(
+                obs,
+                toolchain_key,
+                canon_pkg_dir,
+                &entry.config_file,
+                &dep.opts,
+                ws_idx,
+                Some(dep.name.clone()),
+            ) else {
+                return Packages::Fallback;
+            };
+            pkgs.push(dep_pkg);
+        }
+        queue_idx += 1;
+    }
+
+    Packages::Ready { pkgs, git_checkouts }
 }
 
 /// Resolve a workspace in pure Rust into a [`WorkspaceCatalog`] + [`Observed`], reading `lakefile.toml`
@@ -2180,133 +2744,60 @@ pub fn resolve_workspace(
         return NativeTomlResult::Fallback;
     };
 
-    // 2. Load `lake-manifest.json` and `.lake/package-overrides.json`.
-    let manifest_path = ws_dir.join("lake-manifest.json");
-    let manifest = if path_exists_observed(&mut obs, &manifest_path) {
-        let Some(text) = read_observed_file(&mut obs, &manifest_path) else {
-            return NativeTomlResult::Fallback;
-        };
-        let Some(m) = parse_manifest(&text) else {
-            return NativeTomlResult::Fallback;
-        };
-        Some(m)
-    } else {
-        None
+    let (pkgs, git_checkouts) = match resolve_packages(&mut obs, ws_dir, toolchain_key, root_pkg, &pkg_url_map) {
+        Packages::Ready { pkgs, git_checkouts } => (pkgs, git_checkouts),
+        Packages::Missing(names) => return NativeTomlResult::MissingSources(names),
+        Packages::Fallback => return NativeTomlResult::Fallback,
     };
-
-    let overrides_path = ws_dir.join(".lake/package-overrides.json");
-    let overrides: Vec<ManifestEntry> = if path_exists_observed(&mut obs, &overrides_path) {
-        let Some(text) = read_observed_file(&mut obs, &overrides_path) else {
-            return NativeTomlResult::Fallback;
-        };
-        // `Manifest.tryLoadEntries` reads a manifest or JSON array of `PackageEntry`.
-        let parsed = parse_manifest(&text).map(|m| m.packages).or_else(|| {
-            let arr: Vec<serde_json::Value> = serde_json::from_str(&text).ok()?;
-            arr.iter().map(parse_manifest_entry_v7).collect()
-        });
-        let Some(entries) = parsed else {
-            return NativeTomlResult::Fallback;
-        };
-        entries
-    } else {
-        Vec::new()
-    };
-
-    let mut pkg_entries: FxHashMap<LeanName, ManifestEntry> = FxHashMap::default();
-    let rel_pkgs_dir = if let Some(ref m) = manifest {
-        if !m.packages.is_empty() && m.packages_dir.as_deref() != Some(root_pkg.packages_dir.as_str()) {
-            // Lake emits a warning when `packagesDir` changed; fall back so the warning is preserved.
-            return NativeTomlResult::Fallback;
-        }
-        for e in &m.packages {
-            pkg_entries.insert(e.name.clone(), e.clone());
-        }
-        if !manifest_matches_root_deps(&pkg_entries, &root_pkg.deps) {
-            return NativeTomlResult::Fallback;
-        }
-        m.packages_dir.clone().unwrap_or_else(|| root_pkg.packages_dir.clone())
-    } else {
-        if !root_pkg.deps.is_empty() {
-            // Missing manifest with dependencies: Lake runs `updateAndMaterialize`.
-            return NativeTomlResult::Fallback;
-        }
-        root_pkg.packages_dir.clone()
-    };
-    for e in overrides {
-        pkg_entries.insert(e.name.clone(), e);
-    }
-
-    // 3. BFS dependency resolution matching `Workspace.resolveDepsCore` (`foldrM` on `depConfigs`).
-    let mut pkgs: Vec<ParsedPkgCfg> = vec![root_pkg];
-    let mut queue_idx = 0;
-    while queue_idx < pkgs.len() {
-        let parent_base = pkgs[queue_idx].base_name.clone();
-        let dep_configs = pkgs[queue_idx].deps.clone();
-        for dep in dep_configs.iter().rev() {
-            if pkgs.iter().any(|p| p.base_name == dep.name) {
-                continue;
-            }
-            if dep.name == parent_base {
-                return NativeTomlResult::Fallback;
-            }
-            let Some(entry) = pkg_entries.get(&dep.name) else {
-                return NativeTomlResult::Fallback;
-            };
-            let rel_pkg_dir = match &entry.src {
-                ManifestEntrySrc::Path { dir, copy } => {
-                    if *copy {
-                        let dst_rel = format!("{rel_pkgs_dir}/{}", entry.name.to_string_unescaped());
-                        let dst = join_relative(ws_dir, Path::new(&dst_rel));
-                        if !path_exists_observed(&mut obs, &dst) {
-                            // Need to copy directory: let Lake handle materialization once.
-                            return NativeTomlResult::Fallback;
-                        }
-                        dst_rel
-                    } else {
-                        dir.clone()
-                    }
-                }
-                ManifestEntrySrc::Git { url, rev, sub_dir, .. } => {
-                    let rel_git = format!("{rel_pkgs_dir}/{}", entry.name.to_string_unescaped());
-                    let git_dir = join_relative(ws_dir, Path::new(&rel_git));
-                    let eff_url = pkg_url_map.get(&entry.name).map(String::as_str).unwrap_or(url.as_str());
-                    if !verify_git_dep(&mut obs, &git_dir, eff_url, rev) {
-                        // Dependency not yet materialized or at a different rev/url: fall back to Lake.
-                        return NativeTomlResult::Fallback;
-                    }
-                    match sub_dir {
-                        Some(sub) => format!("{rel_git}/{sub}"),
-                        None => rel_git,
-                    }
-                }
-            };
-            let joined_pkg_dir = join_relative(ws_dir, Path::new(&rel_pkg_dir));
-            let Some(canon_pkg_dir) = canonicalize_observed(&mut obs, &joined_pkg_dir) else {
-                return NativeTomlResult::Fallback;
-            };
-            let ws_idx = pkgs.len() as u64;
-            let Some(dep_pkg) = load_pkg_config(
-                &mut obs,
-                toolchain_key,
-                canon_pkg_dir,
-                &entry.config_file,
-                &dep.opts,
-                ws_idx,
-                Some(dep.name.clone()),
-            ) else {
-                return NativeTomlResult::Fallback;
-            };
-            pkgs.push(dep_pkg);
-        }
-        queue_idx += 1;
-    }
 
     // 4. Build `WorkspaceCatalog` in exact `LakeOptions.workspaceMeta` order and format.
     let mut packages_meta: Vec<PkgMeta> = Vec::with_capacity(pkgs.len());
     let mut libs_meta: Vec<LibMeta> = Vec::new();
     let mut exes_meta: Vec<ExeMeta> = Vec::new();
+    let root_bootstrap = pkgs[0].bootstrap;
+    let root_enable_artifact_cache = pkgs[0].enable_artifact_cache;
+    let root_restore_all_artifacts = pkgs[0].restore_all_artifacts;
 
-    for pkg in &pkgs {
+    let pkg_index_by_base: FxHashMap<&LeanName, usize> =
+        pkgs.iter().enumerate().map(|(i, p)| (&p.base_name, i)).collect();
+    let pkg_has_trans_extern_libs = |start: usize| -> bool {
+        let mut stack = vec![start];
+        let mut seen = FxHashSet::default();
+        while let Some(i) = stack.pop() {
+            if !seen.insert(i) {
+                continue;
+            }
+            if pkgs[i].has_extern_libs {
+                return true;
+            }
+            for dep in &pkgs[i].deps {
+                if let Some(&j) = pkg_index_by_base.get(&dep.name) {
+                    stack.push(j);
+                }
+            }
+        }
+        false
+    };
+    let make_native_spec = |pkg: &ParsedPkgCfg, eff_bt: BuildType, target: &LeanCfg, custom_facet: &Option<String>| -> Option<NativeCompileSpec> {
+        if !pkg.has_native_exe_meta {
+            return None;
+        }
+        let mut weak_leanc_args = pkg.lean.weak_leanc_args.clone();
+        weak_leanc_args.extend(target.weak_leanc_args.iter().cloned());
+        let mut leanc_args: Vec<String> = eff_bt.leanc_args().iter().map(|s| (*s).to_owned()).collect();
+        leanc_args.extend(pkg.lean.more_leanc_args.iter().cloned());
+        leanc_args.extend(target.more_leanc_args.iter().cloned());
+        Some(NativeCompileSpec {
+            weak_leanc_args,
+            leanc_args,
+            backend_llvm: target.backend.or_prefer_left(pkg.lean.backend) == Backend::Llvm,
+            custom_native_facet: custom_facet.clone(),
+            has_link_inputs: pkg.lean.has_link_objs_or_libs || target.has_link_objs_or_libs,
+            pkg_bootstrap: pkg.bootstrap,
+        })
+    };
+
+    for (pkg_idx, pkg) in pkgs.iter().enumerate() {
         let pkg_id = pkg.id();
         let pkg_base_name = pkg.base_name.to_string_escaped();
         let pkg_key_name = pkg.key_name.to_string_escaped();
@@ -2314,11 +2805,30 @@ pub fn resolve_workspace(
         let pkg_dir_str = pkg.dir.to_string_lossy().into_owned();
         let pkg_src_dir = pkg.full_src_dir();
 
+        let root_cache_settings_match = !root_bootstrap
+            && pkg.enable_artifact_cache == root_enable_artifact_cache
+            && pkg.restore_all_artifacts == root_restore_all_artifacts;
+        let standalone = (pkg.deps.is_empty()
+            && pkg.orig_name == pkg.base_name
+            && !pkg.bootstrap
+            && root_cache_settings_match
+            && pkg.standalone_safe)
+            .then(|| {
+            crate::build::plan::StandaloneNativePkg {
+                dir: pkg.dir.clone(),
+                rel_config_file: pkg.rel_config_file.clone(),
+                lake_opts: pkg.lake_opts.clone(),
+            }
+        });
         packages_meta.push(PkgMeta {
             base_name: pkg_base_name.clone(),
             key_name: pkg_key_name.clone(),
+            dir: pkg.dir.clone(),
+            lean_lib_dir: pkg.full_lean_lib_dir().to_string_lossy().into_owned(),
+            ir_dir: pkg.full_ir_dir().to_string_lossy().into_owned(),
             default_targets: pkg.default_targets.iter().map(LeanName::to_string_escaped).collect(),
             custom_targets: pkg.custom_targets.clone(),
+            standalone,
         });
 
         for lib in pkg.libs.iter().rev() {
@@ -2346,6 +2856,8 @@ pub fn resolve_workspace(
             let mut weak_lean_args = pkg.lean.weak_lean_args.clone();
             weak_lean_args.extend(lib.lean.weak_lean_args.iter().cloned());
 
+            // Lake says what they are.
+            if pkg.lean.has_loaded_libs || lib.lean.has_loaded_libs { return NativeTomlResult::Fallback; }
             let has_natives = lib.has_extra_deps
                 || pkg.has_extra_dep_targets
                 || pkg.has_extern_libs
@@ -2367,10 +2879,13 @@ pub fn resolve_workspace(
                 weak_lean_args,
                 server_options: Some(server_options),
                 precompile: pkg.precompile_modules || lib.precompile_modules,
+                precompile_imports: pkg.precompile_modules || lib.precompile_modules || pkg.precompile_imports || lib.precompile_imports,
                 allow_non_modules: lib.lean.allow_non_modules || pkg.lean.allow_non_modules,
                 requires_module_system: lib.lean.requires_module_system || pkg.lean.requires_module_system,
                 has_natives,
+                plugins: Vec::new(),
                 elab_only_default: lib.elab_only_default,
+                native: make_native_spec(pkg, eff_bt, &lib.lean, &lib.custom_native_facet),
             });
         }
 
@@ -2399,8 +2914,10 @@ pub fn resolve_workspace(
             let mut weak_lean_args = pkg.lean.weak_lean_args.clone();
             weak_lean_args.extend(exe.lean.weak_lean_args.iter().cloned());
 
-            let has_natives = exe.has_extra_deps
-                || pkg.has_extra_dep_targets
+            // Lake says what they are.
+            if pkg.lean.has_loaded_libs || exe.lean.has_loaded_libs { return NativeTomlResult::Fallback; }
+            let has_module_inputs = exe.has_extra_deps || pkg.has_extra_dep_targets;
+            let has_natives = has_module_inputs
                 || pkg.has_extern_libs
                 || pkg.lean.has_link_objs_or_libs
                 || exe.lean.has_link_objs_or_libs;
@@ -2410,6 +2927,23 @@ pub fn resolve_workspace(
             let root_lean_file = exe.root.mod_to_file_path(&exe_src_dir, "lean");
             let root_rel_file = rel_path_from(&pkg.dir, &root_lean_file);
             let exe_file = join_relative(&pkg.full_bin_dir(), Path::new(&exe.exe_name));
+
+            let root_native = make_native_spec(pkg, eff_bt, &exe.lean, &exe.custom_native_facet);
+            let link = root_native.clone().map(|rn| {
+                let mut weak_link_args = pkg.lean.weak_link_args.clone();
+                weak_link_args.extend(exe.lean.weak_link_args.iter().cloned());
+                let mut link_args = pkg.lean.more_link_args.clone();
+                link_args.extend(exe.lean.more_link_args.iter().cloned());
+                ExeLinkSpec {
+                    support_interpreter: exe.support_interpreter,
+                    shared_lean: exe.shared_lean,
+                    exe_only_link_args: exe.exe_only_link_args.clone(),
+                    weak_link_args,
+                    link_args,
+                    has_extern_libs: pkg_has_trans_extern_libs(pkg_idx),
+                    root_native: rn,
+                }
+            });
 
             let root_seed = SeedModuleMeta {
                 name: exe.root.to_string_escaped(),
@@ -2425,9 +2959,13 @@ pub fn resolve_workspace(
                 weak_lean_args,
                 server_options: Some(server_options),
                 precompile: pkg.precompile_modules,
+                precompile_imports: pkg.precompile_modules || pkg.precompile_imports,
                 allow_non_modules: exe.lean.allow_non_modules || pkg.lean.allow_non_modules,
                 requires_module_system: exe.lean.requires_module_system || pkg.lean.requires_module_system,
                 has_natives,
+                plugins: Vec::new(),
+                exe_inputs: has_module_inputs,
+                native: root_native,
             };
 
             exes_meta.push(ExeMeta {
@@ -2437,6 +2975,7 @@ pub fn resolve_workspace(
                 file: exe_file,
                 root_src_stem,
                 root: root_seed,
+                link,
             });
         }
     }
@@ -2464,11 +3003,15 @@ pub fn resolve_workspace(
         libs: libs_meta,
         exes: exes_meta,
         packages: packages_meta,
+        // A workspace that has some is Lake's to resolve (`may_need_lean`).
+        needs: Vec::new(),
+        git_checkouts,
         env,
         root_lean_options: Some(root_lean_options),
         root_lean_args: root.lean.more_lean_args.clone(),
         more_global_server_args: root.more_global_server_args.clone(),
         root_server_options: Some(root_server_options),
+        headers: Default::default(),
     };
 
     let (observed, snapshot) = obs.into_parts(given);
@@ -2478,6 +3021,94 @@ pub fn resolve_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ambiguous_origin_needs_git() {
+        let config = "[remote \"origin\"]\n  url = local\n";
+        assert_eq!(git_config_origin_url(config).as_deref(), Some("local"));
+        for extra in [
+            "[REMOTE \"origin\"]\n url = other",
+            "[remote  \"origin\"]\n url = other",
+            "[remote \"origin\"] # comment\n url = other",
+            "[include] # comment\n path = other",
+            "[url \"other\"] ; mirror\n insteadOf = local",
+            "[extensions] # comment\n worktreeConfig = true",
+        ] {
+            assert_eq!(git_config_origin_url(&format!("{config}{extra}")), None, "{extra}");
+        }
+    }
+
+    #[test]
+    fn materialization_queries_must_match_the_observed_checkout() {
+        let repo = std::env::temp_dir().join(format!("leap-observe-git-{}", std::process::id()));
+        let git = repo.join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        let rev = "0123456789012345678901234567890123456789";
+        std::fs::write(git.join("HEAD"), format!("{rev}\n")).unwrap();
+        std::fs::write(git.join("config"), "[remote \"origin\"]\n\turl = local\n").unwrap();
+        let checkouts = vec![("dep".to_owned(), repo.clone())];
+        let query = |args: &[&str], capture_stdout| Spawn {
+            cmd: "git".into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            cwd: repo.clone(),
+            env: Vec::new(),
+            inherit_env: true,
+            capture_stdout,
+        };
+        let mut obs = Observed::default();
+        obs.spawned.push(query(&["remote", "get-url", "origin"], true));
+        obs.spawned.push(query(&["rev-parse", "--verify", "--end-of-options", "HEAD"], true));
+        obs.spawned.push(query(&["diff", "--exit-code", "HEAD"], false));
+        let answer = |s: &str| Some((Some(0), blake3::hash(s.as_bytes()).to_hex().to_string()));
+        obs.captured.spawned = vec![answer("local\n"), answer(&format!("{rev}\n")), Some((Some(1), String::new()))];
+        let mut ordinary = obs.clone();
+        record_git_checkouts(&mut ordinary, &checkouts);
+        assert!(ordinary.spawned.is_empty());
+        assert!(ordinary.captured.spawned.is_empty());
+        assert!(ordinary.read.contains(&git.join("HEAD")));
+        assert!(ordinary.read.contains(&git.join("config")));
+        assert!(ordinary.captured.read.values().all(|(stamp, _)| stamp.is_some()));
+        assert!(super::super::plan_cache::snapshot_from_observed(&ordinary, &[]).is_some());
+
+        let mut incomplete = obs.clone();
+        incomplete.captured.spawned[2] = None;
+        record_git_checkouts(&mut incomplete, &checkouts);
+        assert_eq!(incomplete.spawned, obs.spawned);
+
+        // Lake sets the URL that the checkout already has when a rule rewrites git's answer.
+        let mut rewritten = obs.clone();
+        rewritten.captured.spawned[0] = answer("mirror\n");
+        rewritten.spawned.insert(1, query(&["remote", "set-url", "origin", "local"], true));
+        rewritten.captured.spawned.insert(1, Some((Some(0), String::new())));
+        let mut elsewhere = rewritten.clone();
+        elsewhere.spawned[1].args[3] = "other".into();
+        record_git_checkouts(&mut rewritten, &checkouts);
+        assert!(rewritten.spawned.is_empty() && rewritten.captured.spawned.is_empty());
+        assert_eq!(rewritten.read, ordinary.read);
+        assert!(super::super::plan_cache::snapshot_from_observed(&rewritten, &[]).is_some());
+        record_git_checkouts(&mut elsewhere, &checkouts);
+        assert_eq!(elsewhere.spawned.len(), 3);
+        assert!(!super::super::plan_cache::can_cache(&elsewhere), "the checkout has another URL than Lake set");
+
+        let mut other = obs.clone();
+        other.spawned.push(other.spawned[2].clone());
+        other.captured.spawned.push(Some((Some(1), String::new())));
+        record_git_checkouts(&mut other, &checkouts);
+        assert_eq!(other.spawned.len(), 4, "a lakefile's own diff must still invalidate the plan");
+
+        for wrong in [0, 1] {
+            let mut changed = obs.clone();
+            changed.captured.spawned[wrong] = answer("other\n");
+            record_git_checkouts(&mut changed, &checkouts);
+            assert_eq!(changed.spawned, obs.spawned[..2]);
+            assert_eq!(changed.captured.spawned.len(), 2);
+            assert!(changed.read.is_empty());
+        }
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        record_git_checkouts(&mut obs, &checkouts);
+        assert_eq!(obs.spawned.len(), 2, "Git resolves symbolic HEAD");
+        std::fs::remove_dir_all(repo).unwrap();
+    }
 
     #[test]
     fn concurrent_pkg_config_writers() {
@@ -2491,22 +3122,32 @@ mod tests {
                 src_dir: String::from("."),
                 build_dir: String::from(".lake/build"),
                 lean_lib_dir: String::from("lib/lean"),
+                ir_dir: String::from("ir"),
                 native_lib_dir: String::from("lib"),
                 bin_dir: String::from("bin"),
                 packages_dir: String::from(".lake/packages"),
                 precompile_modules: false,
+                precompile_imports: false,
                 more_global_server_args: Vec::new(),
                 has_extra_dep_targets: false,
+                may_need_lean: false,
                 has_extern_libs: false,
+                has_native_exe_meta: true,
                 enable_artifact_cache: None,
                 restore_all_artifacts: None,
                 lean: CachedLeanCfg {
                     build_type: String::from("release"),
+                    backend: None,
                     lean_options: Vec::new(),
                     more_server_options: Vec::new(),
                     more_lean_args: Vec::new(),
                     weak_lean_args: Vec::new(),
+                    more_leanc_args: Vec::new(),
+                    weak_leanc_args: Vec::new(),
+                    more_link_args: Vec::new(),
+                    weak_link_args: Vec::new(),
                     has_link_objs_or_libs: false,
+                    has_loaded_libs: false,
                     allow_non_modules: false,
                     requires_module_system: false,
                 },
@@ -2541,7 +3182,7 @@ mod tests {
         let leftovers: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .filter(|e| e.path() != final_path)
             .collect();
         assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -2569,6 +3210,10 @@ mod tests {
         assert_eq!(LeanName::legal_or_simple("my-pkg").to_string_unescaped(), "my-pkg");
         assert_eq!(LeanName::legal_or_simple("my-pkg").push_num(0).to_string_escaped(), "«my-pkg».0");
         assert_eq!(LeanName::legal_or_simple("Foo.Bar").to_string_with_sep("-", false), "Foo-Bar");
+        let (rest, name) = take_name("Foo.«a.b».2.*");
+        assert_eq!(name.to_string_escaped(), "Foo.«a.b».2");
+        assert_eq!(rest, ".*");
+        assert_eq!(take_name("Foo.18446744073709551616").0, ".18446744073709551616");
         let w = LeanName::parse("weak.linter.strata.flexible").unwrap();
         assert_eq!(w.strip_weak_prefix().to_string_escaped(), "linter.strata.flexible");
         let a = LeanName::parse("autoImplicit").unwrap();
@@ -2618,6 +3263,46 @@ root = "MyLib.Main"
         assert_eq!(catalog.exes[0].root.name, "MyLib.Main");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_missing_pinned_siblings_are_materialized() {
+        let dir = &std::env::temp_dir().join(format!("leap-missing-sources-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(dir);
+        let packages = dir.join(".lake/packages");
+        std::fs::create_dir_all(&packages).unwrap();
+        std::fs::write(dir.join("lakefile.toml"), r#"
+name = "root"
+[[require]]
+name = "one"
+scope = "org"
+[[require]]
+name = "two"
+scope = "org"
+"#).unwrap();
+        let pin = |name: &str| serde_json::json!({
+            "name": name, "type": "git", "inherited": false, "url": format!("https://example.org/{name}"),
+            "rev": "a".repeat(40),
+        });
+        let manifest = serde_json::json!({
+            "version": "1.3.0", "packagesDir": ".lake/packages",
+            "packages": [pin("one"), pin("two"), pin("unused")],
+        });
+        std::fs::write(dir.join("lake-manifest.json"), manifest.to_string()).unwrap();
+        let resolve = || resolve_workspace(dir, Path::new("/opt/lean"), "leap-test", "tc-test", None, &[]);
+        let NativeTomlResult::MissingSources(names) = resolve() else { panic!("expected two missing siblings") };
+        assert_eq!(names, ["two", "one"]);
+        assert_eq!(std::fs::read_dir(&packages).unwrap().count(), 0);
+
+        // A checkout already present, even a dangling symlink, is Lake's to handle.
+        std::os::unix::fs::symlink("missing", packages.join("one")).unwrap();
+        assert!(matches!(resolve(), NativeTomlResult::MissingSources(names) if names == ["two"]));
+        std::fs::create_dir(packages.join("two")).unwrap();
+        assert!(matches!(resolve(), NativeTomlResult::Fallback));
+        std::fs::remove_dir(packages.join("two")).unwrap();
+        std::fs::write(dir.join(".lake/package-overrides.json"), format!("[{}]", pin("two"))).unwrap();
+        assert!(matches!(resolve(), NativeTomlResult::Fallback));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2753,24 +3438,34 @@ root = "MyLib.Main"
                 src_dir: String::from("."),
                 build_dir: String::from(".lake/build"),
                 lean_lib_dir: String::from("lib/lean"),
+                ir_dir: String::from("ir"),
                 native_lib_dir: String::from("lib"),
                 bin_dir: String::from("bin"),
                 packages_dir: String::from(".lake/packages"),
                 precompile_modules: false,
+                precompile_imports: false,
                 more_global_server_args: Vec::new(),
                 has_extra_dep_targets: false,
+                may_need_lean: false,
                 has_extern_libs: false,
+                has_native_exe_meta: true,
                 enable_artifact_cache: None,
                 restore_all_artifacts: None,
                 lean: CachedLeanCfg {
                     build_type: String::from("release"),
+                    backend: None,
                     lean_options: Vec::new(),
                     more_server_options: Vec::new(),
                     more_lean_args: Vec::new(),
                     weak_lean_args: Vec::new(),
+                    more_leanc_args: Vec::new(),
+                    weak_leanc_args: Vec::new(),
+                    more_link_args: Vec::new(),
+                    weak_link_args: Vec::new(),
                     allow_non_modules: true,
                     requires_module_system: false,
                     has_link_objs_or_libs: false,
+                    has_loaded_libs: false,
                 },
                 default_targets: Vec::new(),
                 custom_targets: Vec::new(),
@@ -2840,5 +3535,57 @@ root = "MyLib.Main"
         assert!(!orig_cached.exists(), "read + non-dir lstat observation must decline package-config caching");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn standalone_eligibility_rejects_root_sensitive_tokens_and_cache_mismatch() {
+        assert!(lean_lakefile_standalone_safe("import Lake\nopen Lake DSL\npackage p\n"));
+        for tok in ["getRootPackage", "getWorkspace", "findPackage", "Workspace", "isRoot", "wsIdx", "relDir", "relManifestFile", "manifestFile", ".scope", ".remoteUrl"] {
+            let src = format!("import Lake\npackage p\n-- {tok}\n");
+            assert!(!lean_lakefile_standalone_safe(&src), "expected {tok} to disqualify standalone");
+        }
+
+        let dir = std::env::temp_dir().join(format!("leap-standalone-cache-mismatch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dep = dir.join("dep");
+        std::fs::create_dir_all(&dep).unwrap();
+        std::fs::write(
+            dir.join("lakefile.toml"),
+            "name = \"root\"\nenableArtifactCache = true\ndefaultTargets = [\"Root\"]\n[[require]]\nname = \"dep\"\npath = \"dep\"\n[[lean_lib]]\nname = \"Root\"\n",
+        ).unwrap();
+        std::fs::write(
+            dir.join("lake-manifest.json"),
+            "{\"version\":\"1.3.0\",\"packagesDir\":\".lake/packages\",\"packages\":[{\"type\":\"path\",\"scope\":\"\",\"name\":\"dep\",\"manifestFile\":\"lake-manifest.json\",\"inherited\":false,\"dir\":\"dep\",\"copy\":false,\"configFile\":\"lakefile.toml\"}],\"name\":\"root\",\"lakeDir\":\".lake\",\"fixedToolchain\":false}\n",
+        ).unwrap();
+        std::fs::write(
+            dep.join("lakefile.toml"),
+            "name = \"dep\"\ndefaultTargets = [\"Dep\"]\n[[lean_lib]]\nname = \"Dep\"\n",
+        ).unwrap();
+        let prefix = dir.join("tc");
+        std::fs::create_dir_all(&prefix).unwrap();
+        let res = resolve_workspace(&dir, &prefix, "leap-test", "tc", None, &[]);
+        let NativeTomlResult::Resolved { catalog, .. } = res else {
+            panic!("expected native TOML resolution");
+        };
+        let dep_meta = catalog.packages.iter().find(|p| p.base_name == "dep").unwrap();
+        assert!(
+            dep_meta.standalone.is_none(),
+            "dep must not be standalone when consumer root sets enableArtifactCache differently"
+        );
+
+        // Once both set the same enableArtifactCache, dep is eligible.
+        std::fs::write(
+            dep.join("lakefile.toml"),
+            "name = \"dep\"\nenableArtifactCache = true\ndefaultTargets = [\"Dep\"]\n[[lean_lib]]\nname = \"Dep\"\n",
+        ).unwrap();
+        let NativeTomlResult::Resolved { catalog: catalog2, .. } =
+            resolve_workspace(&dir, &prefix, "leap-test", "tc", None, &[])
+        else {
+            panic!("expected native TOML resolution");
+        };
+        let dep_meta2 = catalog2.packages.iter().find(|p| p.base_name == "dep").unwrap();
+        assert!(dep_meta2.standalone.is_some(), "matching cache settings should allow standalone");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

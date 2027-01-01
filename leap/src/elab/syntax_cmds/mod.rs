@@ -26,17 +26,17 @@ use crate::syntax::Syntax;
 
 pub type R<T> = Result<T, Error>;
 
-/// A syntax command's error: its message and the syntax it is at (`throwErrorAt`, or the innermost `withRef`), the
+/// A syntax command's exception and the syntax an error is at (`throwErrorAt`, or the innermost `withRef`), the
 /// command's when none.
 #[derive(Debug)]
 pub struct Error {
-    pub message: crate::meta::ErrMsg,
+    pub ex: crate::meta::Ex,
     pub at: Option<Syntax>,
 }
 
 impl Error {
     pub fn at(stx: &Stx, message: impl Into<String>) -> Error {
-        Error { message: message.into().into(), at: None }.or_at(stx)
+        Error::from(message.into()).or_at(stx)
     }
     /// `withRef stx`: `stx` as the error's syntax unless it has a positioned one.
     pub fn or_at(mut self, stx: &Stx) -> Error {
@@ -49,37 +49,32 @@ impl Error {
 
 impl From<String> for Error {
     fn from(message: String) -> Error {
-        Error { message: message.into(), at: None }
+        Error { ex: crate::meta::Ex::error(message), at: None }
     }
 }
 
-/// An elaborator error: its text, at its reference.
+/// An elaborator's exception, an error at its reference.
 impl From<crate::meta::Ex> for Error {
-    fn from(e: crate::meta::Ex) -> Error {
-        match e.report_message() {
-            Ok(m) => Error { at: m.reference().cloned(), message: m },
-            Err(e) => Error { message: format!("{e:?}").into(), at: None },
-        }
+    fn from(ex: crate::meta::Ex) -> Error {
+        Error { at: ex.error_msg().and_then(|m| m.reference()).cloned(), ex }
     }
 }
 
 impl From<&str> for Error {
     fn from(message: &str) -> Error {
-        Error { message: message.into(), at: None }
+        Error::from(message.to_owned())
     }
-}
-
-struct KernelRecovery {
-    axiom: Const,
-    preliminary: Option<super::lean_meta::PreliminaryConstant>,
 }
 
 /// The constants and publication actions of a generated `meta def`.
 pub struct Definition {
     consts: Vec<(Const, Exported)>,
-    kernel_replacements: Vec<KernelRecovery>,
+    /// What the kernel refuses of `consts`, whose terms are closed (`prepare_publication`).
+    refusals: Vec<(Name, super::command::LocalRefusal)>,
     check_limits: rustc_hash::FxHashMap<Name, crate::kernel::worker::CheckLimit>,
     groups: Vec<super::decl::PreDefGroup>,
+    /// Whether an error left a `sorry` in the value, or metavariables: Lean doesn't compile it, and its attributes fail.
+    has_error: bool,
 }
 
 /// What the commands need from the elaborator.
@@ -108,6 +103,8 @@ pub trait Host {
     fn fresh_name(&mut self, base: &str) -> Name;
     /// `base` as the command's quotation writes it: with the command's current macro scope.
     fn quoted_name(&mut self, base: &str) -> Name;
+    /// Run `f` under a fresh current macro scope (`withFreshMacroScope`).
+    fn with_fresh_macro_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T;
     /// The macro scopes `n` steps of Lean's elaboration of the command take that the native one does not run as such.
     fn take_macro_scopes(&mut self, n: usize);
     /// The scopes `runTermElabM` takes elaborating the section variables, for a term elaboration of the command that
@@ -118,10 +115,11 @@ pub trait Host {
     /// Enter the quotation context of the definition `decl` a command elaborates (`withInitQuotContext` of its
     /// `declId`, `decl`'s last component): the scopes taken in it are its own.
     fn enter_decl_context(&mut self, decl: Name) -> Self::DeclContext;
+    /// Take the quotation context of the definition written as `name` that the command declares without elaborating it
+    /// (`withInitQuotContext`). The context's hint is the hash of the `declId`, which `expandDeclNamespace?` has left without
+    /// its namespace (`Elab::decl_namespace`).
+    fn take_decl_context(&mut self, name: Name);
     fn leave_decl_context(&mut self, outer: Self::DeclContext);
-    /// The variables a quotation's expansion binds, `info`, `scp` and `quotCtx`: hygienic names in the macro scope
-    /// the expansion runs in, fresh for each expansion.
-    fn quot_vars(&mut self) -> [Name; 3];
     /// The `hygiene` option: off, a quotation's identifiers are quoted as they are.
     fn hygiene(&self) -> bool;
     /// Whether `n` is a syntax node kind (`isValidSyntaxNodeKind`).
@@ -129,9 +127,9 @@ pub trait Host {
     /// The definition `decl : ty := value` as `meta def` elaborates it: the auxiliary declarations its
     /// elaboration makes, then the definition. Their terms are the elaboration's, which the next one discards
     /// unless persisted.
-    fn elab_value(&mut self, value: &crate::syntax::Syntax, ty: Name, decl: Name, attrs: &Stx) -> R<Definition>;
+    fn elab_value(&mut self, value: &crate::syntax::Syntax, ty: &crate::syntax::Syntax, decl: Name, attrs: &Stx) -> R<Definition>;
     /// The exported view of a generated declaration, with its declaration attributes.
-    fn decl_export(&self, c: &Const, attrs: &Stx) -> Exported;
+    fn decl_export(&mut self, c: &Const, attrs: &Stx) -> Exported;
     /// The regular hints Lean gives a definition whose value is `value` (one more than `getMaxHeight`).
     fn regular_hints(&self, value: Expr) -> crate::env::Hints;
     /// Lean's `expandMacro?`: the expansion of `stx` by the macros of its kind, `None` without any.
@@ -144,13 +142,14 @@ pub trait Host {
     fn scope_public(&self) -> bool;
     /// Lean's `recordExtraModUseFromDecl decl isMeta` under the current exporting view.
     fn record_extra_mod_use_from_decl(&mut self, decl: Name, is_meta: bool) -> R<()>;
-    /// The quotation precheck of a notation's right-hand side `qrhs` (section variables allowed for a `local`
-    /// notation), its error logged.
-    fn precheck_notation(&mut self, qrhs: &Stx, local: bool) -> R<()>;
-    /// Whether a `·` in the syntax is available to a surrounding anonymous-function binder.
-    fn has_cdot(&self, stx: &Stx) -> bool;
+    /// Run `f`, in which a ` ``(…) ` can name section variables (`quotPrecheck.allowSectionVars`).
+    fn with_section_variables_in_quotations<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T;
     /// `Term.expandCDot? e info`: `e`'s `·`s of the hygiene info `info` as a function, `None` when it has none.
-    fn expand_cdot(&mut self, e: &Stx, info: Option<Name>) -> R<Option<Stx>>;
+    fn expand_cdot(&mut self, reference: &Stx, e: &Stx, info: Option<Name>) -> R<Option<Stx>>;
+    /// Record a `TermInfo` referencing `decl` at `stx` when `decl` is in the environment (`addCategoryInfo`,
+    /// `addAliasInfo`, `elabParserName?`, `with_annotate_term`), wrapped in `ParentDeclCtx(parent)` when the
+    /// annotation lives in a generated declaration's body (`with_annotate_term` in `ParserDescr`).
+    fn add_const_term_info(&mut self, _stx: &Stx, _decl: Name, _parent: Option<Name>) {}
 }
 
 /// What a command adds: constants in order, parser entries with how they are in force, and for the
@@ -160,7 +159,8 @@ pub trait Host {
 pub struct Out {
     /// Constants with the exported forms captured where each declaration was elaborated.
     pub consts: Vec<(Const, Exported)>,
-    kernel_replacements: Vec<KernelRecovery>,
+    /// What the kernel refuses of `consts`, whose terms are closed (`prepare_publication`).
+    refusals: Vec<(Name, super::command::LocalRefusal)>,
     check_limits: rustc_hash::FxHashMap<Name, crate::kernel::worker::CheckLimit>,
     groups: Vec<super::decl::PreDefGroup>,
     pub parser: Vec<(Entry, Kind)>,
@@ -179,6 +179,10 @@ pub struct Out {
     pub metas: Vec<Name>,
     /// A generated declaration whose range is determined by its group of alternatives.
     pub ranges: Vec<(Name, Syntax, Syntax)>,
+    /// Binder `TermInfo`s (`addPreDefInfo`) for parser declaration names (explicit `syntax (name := ...)` /
+    /// `syntax foo := ...` identifiers and synthetic keyword/command spans for unnamed `syntax`, `macro`, `notation`,
+    /// `mixfix`, `elab`, and `declare_syntax_cat` commands).
+    pub binder_infos: Vec<(Name, Stx)>,
 }
 
 impl Out {

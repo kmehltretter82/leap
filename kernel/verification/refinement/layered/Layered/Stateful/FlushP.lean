@@ -1,3 +1,4 @@
+import Layered.Nbe.Physical.Handback
 import Model.ProofParts
 import SessionTheory.ListLemmas
 import Layered.Stateful.ErrorImportP
@@ -10,6 +11,7 @@ import Layered.Stateful.WorkerPhysWiringP
 import Layered.Stateful.QueryLoopP
 import Layered.Check.NativeVerdicts
 import Layered.Check.VerifierNatRows
+import Layered.Check.WorkerCalls
 import Layered.Check.WorkerRetry
 import Layered.Check.DeclsFrame
 import Layered.Check.WriterDecodes
@@ -301,7 +303,7 @@ def JobCheckedOKP (o : Option InputId) (s₀ : parse.Input) (rows : U32 → Opti
     (ev : env.Environment) (job : parse.Job) : Prop :=
   ∃ (t t' : term.Terms) (st st' : nbe.Store) (q : Cursor pureSignature),
     TermsPhysOK t ∧ TermsForkEq t s₀.t ∧
-    StorePoolEntryOK s₀ rows st ∧
+    WorkerStoreOK s₀ rows st ∧
     AllReplies (LegalReply pureSessionProgram.closures o) q ∧
     bodyAt (Leap.Host.Twin.Body.Kernel.parse.check_job t ev st job) q = .ok (t', st', .Ok ())
 
@@ -342,7 +344,7 @@ def WorkReady (s₀ : parse.Input) (g : RepGhost) (batch : parse.Batch) (work : 
   HintIndexOK work.terms.scope.hints work.terms.scope work.env.names ∧
   EnvRows work.env g.rows ∧ EnvNamesIn g.rows (arenaLen work.env.names) ∧
   FlushNameKeysOK work.env ∧ EnvSnapshotOf work.env s₀.env ∧
-  StorePhysOK work.store work.terms.scope work.env.names ∧ StorePoolEntryOK s₀ g.rows work.store ∧
+  StorePhysOK work.store work.terms.scope work.env.names ∧ WorkerStoreOK s₀ g.rows work.store ∧
   ∀ j ∈ work.jobs.val, ContextNamesIn j.context work.env.names ∧
     DeclNamesIn (arenaLen work.env.names) j.decl
 
@@ -372,7 +374,7 @@ structure CheckOnePost (s₀ : parse.Input) (g : RepGhost) (t t' : term.Terms)
   levelMapBase : LevelMapBaseOK t'
   hintIndex : HintIndexOK t'.scope.hints t'.scope ev.names
   store : StorePhysOK st' s₀.t.scope ev.names
-  pool : StorePoolEntryOK s₀ g.rows st'
+  pool : WorkerStoreOK s₀ g.rows st'
   checked : r = .Ok () → TermsForkEq t' t ∧ term.Terms.checkpoint t' = .ok base ∧
     JobCheckedOKP o s₀ g.rows ev job
   error : ∀ err, r = .Err err → ErrorPhysOK err ev.names
@@ -544,6 +546,7 @@ private theorem workerEngine_new_normalize_budget_src {cfg : limits.Config} {t :
   have sameTable : eval = infer := Result.ok_injective (mkEval.symm.trans mkInfer)
   subst eval
   rw [mkInfer, bind_ok]
+  obtain ⟨_, threshold, run⟩ := body_bind_lift_ok run
   obtain ⟨_, _, _, run⟩ := body_bind_ok run
   let budget : limits.Budget :=
     { left := core.num.U64.MAX, cancel := ⟨⟨1, false⟩⟩, reached := none }
@@ -557,7 +560,7 @@ private theorem workerEngine_new_normalize_budget_src {cfg : limits.Config} {t :
   obtain ⟨_, closures, finish⟩ := bind_eq_ok finish
   cases Result.ok_injective finish
   refine ⟨budget, rfl, ?_⟩
-  erw [bind_ok, bind_ok, hm, bind_ok, keys, bind_ok, closures, bind_ok]
+  erw [bind_ok, threshold, bind_ok, bind_ok, hm, bind_ok, keys, bind_ok, closures, bind_ok]
 
 private theorem workerEngine_new_key {cfg : limits.Config} {t : term.Terms} {frozen : Option term.Frozen}
     {ev : env.Environment} {ctx : synthetic.Context} {s : nbe.Store}
@@ -566,13 +569,299 @@ private theorem workerEngine_new_key {cfg : limits.Config} {t : term.Terms} {fro
     (dead : ctx.live = false)
     (run : let b := Twin.Body.Kernel.nbe.Engine.new cfg t frozen ev ctx s params unsafeFlag partialFlag
       b.eval b.entry q = .ok (en, rest)) :
-    en.s.verdict_known = ctx.known := by
+    en.s.verdict_known = ctx.known ∧ en.s.seed = s.seed := by
   obtain ⟨_, _, source⟩ := workerEngine_new_normalize_budget_src dead run
   obtain ⟨_, _, _, known, _, _, _, _, key, _⟩ := engine_new_overlay_fields source
-  exact key.trans (Result.ok_injective (known.symm.trans (known_new_nonlive dead)))
+  exact ⟨key.trans (Result.ok_injective (known.symm.trans (known_new_nonlive dead))),
+    (engine_new_pool_fields source).2⟩
+
+/-- Selecting a search mode changes only engine-local controls. Native discovery
+can retain a table and resume the first pass's word countdown. -/
+private theorem workerFeatures {en out : nbe.Engine} {pass : Option Usize}
+    {refusal : Option (error_ast.Error error.Diagnostic)}
+    (run : (if core.option.Option.is_none pass then do
+      let wide ← nbe.Engine.enable_wide_inference en
+      nbe.Engine.enable_probe_pool wide
+    else if core.option.Option.is_some refusal then nbe.Engine.compare_full_spines en
+    else Result.ok en) = .ok out) :
+    ∃ wide remaining pool, out = { en with
+      wide_inference := wide, wide_remaining := remaining, spine_search := pool } := by
+  split at run
+  · obtain ⟨mid, step, done⟩ := bind_eq_ok run
+    unfold nbe.Engine.enable_wide_inference at step
+    dsimp only at step
+    unfold nbe.Engine.enable_probe_pool at done
+    split at step <;> cases Result.ok_injective step <;> cases Result.ok_injective done <;>
+      exact ⟨_, _, _, rfl⟩
+  · split at run <;> cases Result.ok_injective run <;> exact ⟨_, _, _, rfl⟩
+
+/-- Publication drops the job's support index. All persistent frame readings
+and their ghost origins remain in the returned store. -/
+private theorem workerCheckedParts {t ev ctx s} (checked : CheckedStoreOK t ev ctx s) :
+    CheckedStoreOK t ev ctx (handback s) := by
+  obtain ⟨gen, holder, names, G, inv, empty⟩ := checked
+  refine ⟨gen, holder, names, G, ?_, empty⟩
+  exact inv.handback
+
+private theorem workerCapacity {s out : nbe.Store} {pass : Option Usize}
+    (run : (match pass with
+      | none => Result.ok s
+      | some capacity => nbe.Store.record_discarded_peak s capacity) = .ok out) :
+    ∃ size, out = { s with discarded_peak := size } := by
+  cases pass <;> cases Result.ok_injective run <;> exact ⟨_, rfl⟩
+
+private theorem workerCheckedCapacity {t ev ctx s} (checked : CheckedStoreOK t ev ctx s)
+    (size : Usize) (usage : nbe.wide.Usage) :
+    CheckedStoreOK t ev ctx { s with discarded_peak := size, support := usage } := by
+  obtain ⟨gen, holder, names, G, inv, empty⟩ := checked
+  refine ⟨gen, holder, names, G, ?_, empty⟩
+  exact inv.transport (hnat := inv.native) (by cases inv.clearable; constructor <;> assumption)
+    (fun _ _ h => h) rfl rfl (fun _ _ h => h) inv.cache.scopes inv.scopesValid inv.scopesBound inv.lastScopeValid
+
+private abbrev WorkerDeclarationArgs := term.Terms × env.Environment × synthetic.Context × nbe.Store ×
+  env.Decl × Option U32 × Bool × limits.Limits × term.TermsCheckpoint × Option Usize × Bool × Option WorkerError
+
+private abbrev WorkerResult := core.result.Result Unit WorkerError
+private abbrev WorkerDeclarationResult := Layered.Check.WorkerOutput
+private abbrev WorkerPass := term.Terms × nbe.Store × Option Usize × Bool × Option WorkerError
+private abbrev WorkerAction :=
+  (term.Terms × nbe.Store × Option Usize × WorkerResult) ⊕ WorkerPass
+private abbrev WorkerBody := MBody pureSignature Unit
+  (fun _ => WorkerDeclarationArgs) (fun _ => WorkerDeclarationResult)
+private abbrev WorkerCalls := Unit → WorkerDeclarationArgs → Core pureSignature WorkerDeclarationResult
+
+/-- Only the image crosses the rewind. Keep the actual term rewind run so the
+store-key proof needs no assumptions on the term arenas. -/
+private def WorkerReset (o : Option InputId) (st : nbe.Store) (t : term.Terms)
+    (ctx : synthetic.Context) (mark : term.TermsCheckpoint) (fresh : term.Terms) (selected : nbe.Store) : Prop :=
+  ∃ raw q rest,
+    AllReplies (LegalReply pureClosures o) q ∧
+    (let b := Twin.Body.Kernel.term.Terms.rewind t mark
+     b.eval b.entry q = .ok (fresh, rest)) ∧
+    (match st.seed with
+      | none => nbe.Store.Insts.CoreDefaultDefault.default
+      | some image => nbe.Store.pooled none image) = .ok raw ∧
+    raw.for_context ctx = .ok selected
+
+private theorem workerRewind_spec {o : Option InputId} {q rest : Cursor pureSignature}
+    {st selected : nbe.Store} {t fresh : term.Terms} {ctx : synthetic.Context}
+    {lim : limits.Limits} {mark : term.TermsCheckpoint} {pass : Option Usize}
+    {size : Usize} {result : WorkerResult}
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (run : let b := Twin.Body.Kernel.check.rewind_pass t mark st ctx lim pass
+      b.eval b.entry q = .ok (((selected, size, result), fresh), rest)) :
+    AllReplies (LegalReply pureClosures o) rest ∧ WorkerReset o st t ctx mark fresh selected ∧
+      (result = .Ok () ∨ ∃ e, limits.exceeded .Cancelled = .ok e ∧ result = .Err e) := by
+  dsimp only at run
+  rw [Twin.Body.Kernel.check.rewind_pass.eq_body] at run
+  obtain ⟨_, before, read, run⟩ := body_bind_ok run
+  obtain ⟨_, cut⟩ := body_prefix _ _ read
+  have beforeLegal := allReplies_suffix (cut ▸ legal)
+  iterate 2 obtain ⟨_, _, run⟩ := body_bind_lift_ok run
+  obtain ⟨_, image, run⟩ := body_bind_lift_ok run
+  cases Result.ok_injective image
+  obtain ⟨fresh', after, rewind, run⟩ := body_bind_ok run
+  obtain ⟨_, cut⟩ := body_prefix _ _ rewind
+  have legal := allReplies_suffix (cut ▸ beforeLegal)
+  obtain ⟨raw, _, init, run⟩ := body_bind_ok run
+  obtain ⟨_, cut⟩ := body_prefix _ _ init
+  have initSrc : (match st.seed with
+      | none => nbe.Store.Insts.CoreDefaultDefault.default
+      | some image => nbe.Store.pooled none image) = .ok raw := by
+    cases seed : st.seed <;> rw [seed] at init
+    · exact Leap.Host.Transfer.nbe.Store.Insts.CoreDefaultDefault.default_src legal init
+    · exact Leap.Host.Transfer.nbe.Store.pooled_src legal init
+  have legal := allReplies_suffix (cut ▸ legal)
+  obtain ⟨_, _, select, run⟩ := body_bind_ok run
+  have selectSrc := Leap.Host.Transfer.nbe.Store.for_context_src legal select
+  obtain ⟨_, cut⟩ := body_prefix _ _ select
+  have legal := allReplies_suffix (cut ▸ legal)
+  obtain ⟨_, _, run⟩ := body_bind_lift_ok run
+  obtain ⟨⟨answer, _⟩, _, poll, run⟩ := body_bind_ok run
+  obtain ⟨_, cut⟩ := body_prefix _ _ poll
+  obtain ⟨done, rfl⟩ := body_lift_ok run
+  cases Result.ok_injective done
+  refine ⟨allReplies_suffix (cut ▸ legal), ⟨raw, before, after, beforeLegal, rewind, initSrc, selectSrc⟩, ?_⟩
+  obtain ⟨flag, _, _, _, off, on⟩ := EvalPollSim.budget_check_cancel_poll poll
+  cases flag with
+  | false => exact .inl (off rfl).1
+  | true =>
+    obtain ⟨_, cancelled, eq, _⟩ := on rfl
+    exact .inr ⟨_, cancelled, eq⟩
+
+private def WorkerRestart (o : Option InputId) (st : nbe.Store) (t : term.Terms)
+    (ctx : synthetic.Context) (mark : term.TermsCheckpoint) (finished : WorkerResult)
+    (action : WorkerAction) : Prop :=
+  ∃ fresh selected size, WorkerReset o st t ctx mark fresh selected ∧
+    ((∃ next, action = .inr (fresh, selected, some size, false, next) ∧
+        ∀ e, next = some e → finished = .Err e) ∨
+      ∃ e, limits.exceeded .Cancelled = .ok e ∧ action = .inl (fresh, selected, some size, .Err e))
+
+private abbrev WorkerTransition :=
+  (term.Terms × nbe.Store × Option Usize × WorkerError) ⊕ WorkerPass
+
+private noncomputable def workerFinalChoice (st : nbe.Store) (t : term.Terms)
+    (ctx : synthetic.Context) (lim : limits.Limits) (mark : term.TermsCheckpoint)
+    (pass : Option Usize) (refusal : Option WorkerError) (expired : Bool)
+    (finished : WorkerResult) (frames : Bool) : WorkerBody WorkerAction :=
+  core.result.Result.casesOn finished
+    (fun _ => MBody.lift (.ok (.inl (t, st, pass, .Ok ()))))
+    fun err =>
+      (MBody.lift (workerChoice pass refusal expired frames err st)).bind fun decision =>
+      (Sum.casesOn (motive := fun _ => WorkerBody (nbe.Store ⊕ WorkerTransition)) decision
+        (fun p =>
+          (MBody.ofBody (Twin.Body.Kernel.check.rewind_pass t mark p.1 ctx lim pass)).bind fun a =>
+          MBody.lift (let ((clean, peak, poll), fresh) := a
+            match poll with
+            | .Ok _ => .ok (Sum.inr (Sum.inr (fresh, clean, some peak, false, p.2)) : nbe.Store ⊕ WorkerTransition)
+            | .Err e => .ok (.inr (.inl (fresh, clean, some peak, e)))))
+        (fun store => MBody.lift (.ok (.inl store)))).bind fun choice =>
+      MBody.lift (do
+        let action : WorkerTransition ← match choice with
+          | .inl s => .ok (.inl (t, s, pass, err))
+          | .inr act => .ok act
+        match action with
+        | .inl p =>
+          let (terms, store, peak, e) := p
+          .ok (.inl (terms, store, peak, .Err e))
+        | .inr p => .ok (.inr p))
+
+private theorem workerFinalChoice_spec {o : Option InputId} {q rest : Cursor pureSignature}
+    {calls : WorkerCalls} {st : nbe.Store} {t : term.Terms} {ctx : synthetic.Context}
+    {lim : limits.Limits} {mark : term.TermsCheckpoint} {pass : Option Usize}
+    {refusal : Option WorkerError} {expired : Bool} {finished : WorkerResult}
+    {frames : Bool} {action : WorkerAction}
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (run : let b := workerFinalChoice st t ctx lim mark pass refusal expired finished frames
+      b.evalWith calls b.entry q = .ok (action, rest)) :
+    AllReplies (LegalReply pureClosures o) rest ∧
+    (action = .inl (t, st, pass, finished) ∨ WorkerRestart o st t ctx mark finished action) := by
+  dsimp only [workerFinalChoice] at run
+  cases finished with
+  | Ok u =>
+    cases u
+    obtain ⟨done, rfl⟩ := MBody.evalWith_lift_ok run
+    exact ⟨legal, .inl (Result.ok_injective done).symm⟩
+  | Err err =>
+    obtain ⟨_, decision, run⟩ := bind_lift_ok run
+    obtain ⟨_, _, choice, run⟩ := MBody.evalWith_bind_ok run
+    obtain ⟨done, rfl⟩ := MBody.evalWith_lift_ok run
+    rcases worker_choice decision with ⟨rfl, _⟩ | ⟨next, rfl, retry⟩
+    · obtain ⟨direct, rfl⟩ := MBody.evalWith_lift_ok choice
+      cases Result.ok_injective direct
+      simp only [bind_ok] at done
+      exact ⟨legal, .inl (Result.ok_injective done).symm⟩
+    · obtain ⟨⟨⟨clean, peak, poll⟩, fresh⟩, _, reset, choice⟩ := bind_body_ok choice
+      obtain ⟨finish, rfl⟩ := MBody.evalWith_lift_ok choice
+      obtain ⟨legal, rewind, result⟩ := workerRewind_spec legal reset
+      refine ⟨legal, .inr ⟨fresh, clean, peak, rewind, ?_⟩⟩
+      rcases result with rfl | ⟨_, cancelled, rfl⟩ <;> cases Result.ok_injective finish <;>
+        simp only [bind_ok] at done <;> cases Result.ok_injective done
+      · exact .inl ⟨next, rfl, fun e eq => by rw [retry.saved e eq]⟩
+      · exact .inr ⟨_, cancelled, rfl⟩
+
+private noncomputable def workerDispatch (en : nbe.Engine) (ev : env.Environment) (ctx : synthetic.Context)
+    (lim : limits.Limits) (mark : term.TermsCheckpoint) (pass : Option Usize)
+    (refusal : Option WorkerError) (expired : Bool) (finished : WorkerResult) (pending : Option U32) : WorkerBody WorkerAction :=
+  Option.casesOn pending
+    ((MBody.lift en.budget.frames_exhausted).bind fun frames =>
+     (MBody.lift en.into_parts).bind fun p =>
+     (workerFinalChoice p.2 p.1 ctx lim mark pass refusal expired finished frames).bind fun action =>
+     MBody.lift (match action with
+       | .inl _ => .ok action
+       | .inr _ => .ok action))
+    fun op =>
+      (MBody.ofBody (Twin.Body.Kernel.limits.Budget.check_cancel en.budget)).bind fun polled =>
+      core.result.Result.casesOn polled.1
+        (fun _ =>
+          (MBody.lift (nbe.Engine.into_native_retry { en with budget := polled.2 })).bind fun p =>
+          (MBody.lift p.2.verdicts).bind fun v =>
+          (MBody.ofBody (Twin.Body.Kernel.native.authorized p.1 ev ctx v.1 op)).bind fun a =>
+          MBody.lift (.ok (.inr (a.2.1, v.2 a.2.2, pass, expired, refusal))))
+        (fun err => MBody.lift (do
+          let (terms, store) ← nbe.Engine.into_parts { en with budget := polled.2 }
+          .ok (.inl (terms, store, pass, .Err err))))
+
+/-- A returning dispatch either hands the job back, starts a deciding pass,
+or continues native discovery in the same pass. Only the last case keeps
+the job-local index. -/
+private theorem workerDispatch_spec {o : Option InputId} {q rest : Cursor pureSignature}
+    {calls : WorkerCalls} {en : nbe.Engine} {ev : env.Environment} {ctx : synthetic.Context}
+    {lim : limits.Limits} {mark : term.TermsCheckpoint} {pass : Option Usize}
+    {refusal : Option WorkerError} {expired : Bool} {finished : WorkerResult} {pending : Option U32} {action : WorkerAction}
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (run : let b := workerDispatch en ev ctx lim mark pass refusal expired finished pending
+      b.evalWith calls b.entry q = .ok (action, rest)) :
+    AllReplies (LegalReply pureClosures o) rest ∧
+    (action = .inl (en.t, handback en.s, pass, finished) ∨
+     (∃ e, limits.exceeded .Cancelled = .ok e ∧ action = .inl (en.t, handback en.s, pass, .Err e)) ∨
+     WorkerRestart o (handback en.s) en.t ctx mark finished action ∨
+     ∃ op settled terms native start,
+       AllReplies (LegalReply pureClosures o) start ∧
+       (let b := Twin.Body.Kernel.native.authorized en.t ev ctx en.s.native op
+        b.eval b.entry start = .ok ((settled, terms, native), rest)) ∧
+       action = .inr (terms, { en.s with native }, pass, expired, refusal)) := by
+  dsimp only [workerDispatch] at run
+  cases pending with
+  | none =>
+    obtain ⟨_, _, run⟩ := bind_lift_ok run
+    obtain ⟨_, parts, run⟩ := bind_lift_ok run
+    cases Result.ok_injective parts
+    obtain ⟨_, _, choice, run⟩ := MBody.evalWith_bind_ok run
+    obtain ⟨done, rfl⟩ := MBody.evalWith_lift_ok run
+    obtain ⟨after, direct | restart⟩ := workerFinalChoice_spec legal choice
+    · subst direct
+      exact ⟨after, .inl (Result.ok_injective done).symm⟩
+    · refine ⟨after, .inr (.inr (.inl ?_))⟩
+      split at done <;> cases Result.ok_injective done <;> exact restart
+  | some op =>
+    obtain ⟨⟨result, _⟩, start, poll, run⟩ := bind_body_ok run
+    obtain ⟨_, cut⟩ := body_prefix _ _ poll
+    have legal := allReplies_suffix (cut ▸ legal)
+    obtain ⟨flag, _, _, _, off, on⟩ := EvalPollSim.budget_check_cancel_poll poll
+    cases flag with
+    | true =>
+      obtain ⟨_, cancelled, eq, _⟩ := on rfl
+      subst result
+      obtain ⟨done, rfl⟩ := MBody.evalWith_lift_ok run
+      simp only [nbe.Engine.into_parts, bind_ok] at done
+      exact ⟨legal, .inr (.inl ⟨_, cancelled, (Result.ok_injective done).symm⟩)⟩
+    | false =>
+      obtain ⟨rfl, _⟩ := off rfl
+      obtain ⟨_, parts, run⟩ := bind_lift_ok run
+      cases Result.ok_injective parts
+      obtain ⟨_, verdicts, run⟩ := bind_lift_ok run
+      cases Result.ok_injective verdicts
+      obtain ⟨⟨settled, terms, native⟩, _, auth, run⟩ := bind_body_ok run
+      obtain ⟨done, rfl⟩ := MBody.evalWith_lift_ok run
+      obtain ⟨_, cut⟩ := body_prefix _ _ auth
+      exact ⟨allReplies_suffix (cut ▸ legal), .inr (.inr (.inr
+        ⟨op, settled, terms, native, start, legal, auth, (Result.ok_injective done).symm⟩))⟩
+
+private theorem workerReset_key {o : Option InputId} {st selected : nbe.Store} {t fresh : term.Terms}
+    {ctx : synthetic.Context} {mark : term.TermsCheckpoint}
+    (reset : WorkerReset o st t ctx mark fresh selected) :
+    selected.verdict_known = ctx.known ∧ selected.seed = st.seed := by
+  obtain ⟨raw, _, _, _, _, init, select⟩ := reset
+  have rawSeed : raw.seed = st.seed := by
+    cases seed : st.seed with
+    | none =>
+      rw [seed] at init
+      exact (store_default_spec init).2.2.2.2
+    | some image =>
+      rw [seed] at init
+      obtain ⟨_, rfl, _⟩ := pooled_fresh_frame init
+      rfl
+  obtain ⟨_, _, _, known, _, _, _, _, fields⟩ := store_for_context_spec select
+  unfold synthetic.Context.impl.known at known
+  obtain ⟨_, _, known⟩ := bind_eq_ok known
+  cases Result.ok_injective known
+  exact ⟨by rw [fields], (store_for_context_seed select).trans rawSeed⟩
 
 private theorem workerDeclarationLoop_key
     {t out : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+    {mark : term.TermsCheckpoint} {returned : env.Decl} {capacity : Option Usize}
+    {returnedLim : limits.Limits} {saved : Option WorkerError}
     {s store : nbe.Store} {decl : env.Decl} {value : Option U32}
     {isTheorem : Bool} {limits : limits.Limits}
     {verdict : core.result.Result Unit (error_ast.Error error.Diagnostic)}
@@ -580,30 +869,31 @@ private theorem workerDeclarationLoop_key
     (dead : ctx.live = false)
     (inputKey : s.verdict_known = ctx.known)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.check.check_declaration_loop t ev ctx s decl value isTheorem limits
-      b.eval b.entry q = .ok ((out, store, verdict), rest)) :
-    store.verdict_known = s.verdict_known := by
+    (run : let b := Twin.Body.Kernel.check.check_declaration_loop t ev ctx s decl value isTheorem limits mark none false none
+      b.eval b.entry q = .ok ((out, store, returned, returnedLim, capacity, saved, verdict), rest)) :
+    store.verdict_known = s.verdict_known ∧ store.seed = s.seed := by
   dsimp only at run
   rw [Twin.Body.Kernel.check.check_declaration_loop.eq_body] at run
   refine Body.mutual_spec
-    (spec := fun (_ : Unit) (p : term.Terms × env.Environment × synthetic.Context × nbe.Store ×
-      env.Decl × Option U32 × Bool × Kernel.limits.Limits) qc
-      (out : term.Terms × nbe.Store × core.result.Result Unit (error_ast.Error error.Diagnostic)) _ =>
+    (spec := fun (_ : Unit) (p : WorkerDeclarationArgs) qc
+      (out : WorkerDeclarationResult) _ =>
       p.2.2.1.live = false →
       AllReplies (LegalReply pureSessionProgram.closures o) qc →
       p.2.2.2.1.verdict_known = p.2.2.1.known →
-      out.2.1.verdict_known = p.2.2.2.1.verdict_known)
-    _ ?_ () _ q (out, store, verdict) rest run dead legal inputKey
-  intro _ ⟨t, ev, ctx, store, d, value, isThm, limits⟩ calls ih q out rest run dead legal inputKey
+      out.2.1.verdict_known = p.2.2.2.1.verdict_known ∧ out.2.1.seed = p.2.2.2.1.seed)
+    _ ?_ () _ q (out, store, returned, returnedLim, capacity, saved, verdict) rest run dead legal inputKey
+  intro _ ⟨t, ev, ctx, store, d, value, isThm, limits, checkpoint, pass, prior, refusal⟩ calls ih q out rest run dead legal inputKey
   dsimp only at run dead inputKey ⊢
   iterate 2 obtain ⟨_, _, run⟩ := bind_lift_ok run
   obtain ⟨en, _, newRun, run⟩ := bind_body_ok run
-  have key := workerEngine_new_key dead newRun
+  obtain ⟨key, seed⟩ := workerEngine_new_key dead newRun
   obtain ⟨_, cut⟩ := body_prefix _ _ newRun
   have legal := allReplies_suffix (cut ▸ legal)
   obtain ⟨en₁, mode, run⟩ := bind_lift_ok run
   unfold nbe.Engine.native_on_demand at mode
   cases Result.ok_injective mode
+  obtain ⟨_, features, run⟩ := bind_lift_ok run
+  obtain ⟨wide, remaining, pool, rfl⟩ := workerFeatures features
   obtain ⟨depth, _, run⟩ := bind_lift_ok run
   obtain ⟨en₂, limited, run⟩ := bind_lift_ok run
   unfold nbe.Engine.limit_recursion at limited
@@ -613,27 +903,45 @@ private theorem workerDeclarationLoop_key
   obtain ⟨_, started, run⟩ := bind_lift_ok run
   obtain ⟨threshold, rfl⟩ := Layered.Check.attempt_fields started
   obtain ⟨⟨r, checked⟩, _, typed, run⟩ := bind_body_ok run
-  have checkedKey := (check_typed_verdict_knownP legal typed).trans key
+  have preserved := check_typed_verdict_keyP legal typed
+  have checkedKey := (congrArg Prod.fst preserved).trans key
+  have checkedSeed := (congrArg Prod.snd preserved).trans seed
   obtain ⟨_, cut⟩ := body_prefix _ _ typed
   have legal := allReplies_suffix (cut ▸ legal)
   obtain ⟨r', _, run⟩ := bind_lift_ok run
+  obtain ⟨observed, _, run⟩ := bind_lift_ok run
   obtain ⟨pending, _, run⟩ := bind_lift_ok run
-  obtain ⟨parts, partsEq, run⟩ := bind_lift_ok run
-  unfold nbe.Engine.into_parts at partsEq
-  cases Result.ok_injective partsEq
-  cases pending with
-  | none =>
-    have done := (MBody.evalWith_lift_ok run).1
-    cases Result.ok_injective done
-    exact checkedKey.trans inputKey.symm
-  | some op =>
-    obtain ⟨⟨verdicts, writeBack⟩, writeBackRun, run⟩ := bind_lift_ok run
-    unfold nbe.Store.verdicts at writeBackRun
-    cases Result.ok_injective writeBackRun
-    obtain ⟨⟨settledDecls, terms, native⟩, mid, authorized, run⟩ := bind_body_ok run
-    obtain ⟨_, cut⟩ := body_prefix _ _ authorized
-    exact (ih () _ mid out rest (MBody.evalWith_call_ok run) dead
-      (allReplies_suffix (cut ▸ legal)) checkedKey).trans (checkedKey.trans inputKey.symm)
+  obtain ⟨action, mid, step, run⟩ := MBody.evalWith_bind_ok run
+  obtain ⟨legalNext, route⟩ := workerDispatch_spec (en := checked) (ev := ev) (ctx := ctx)
+    (lim := limits) (mark := checkpoint) (pass := pass) (refusal := refusal) (expired := prior || observed)
+    (finished := r') (pending := pending) legal step
+  obtain ⟨_, switch, run⟩ := bind_lift_ok run
+  have same := checkedKey.trans inputKey.symm
+  rcases route with done | ⟨_, _, done⟩ | restart | ⟨_, _, _, _, _, _, _, again⟩
+  · subst action
+    cases Result.ok_injective switch
+    cases Result.ok_injective (MBody.evalWith_lift_ok run).1
+    exact ⟨same, checkedSeed⟩
+  · subst action
+    cases Result.ok_injective switch
+    cases Result.ok_injective (MBody.evalWith_lift_ok run).1
+    exact ⟨same, checkedSeed⟩
+  · obtain ⟨_, _, _, reset, choice⟩ := restart
+    obtain ⟨key, image⟩ := workerReset_key reset
+    rcases choice with ⟨_, again, _⟩ | ⟨_, _, done⟩
+    swap
+    · subst action
+      cases Result.ok_injective switch
+      cases Result.ok_injective (MBody.evalWith_lift_ok run).1
+      exact ⟨key.trans inputKey.symm, image.trans checkedSeed⟩
+    · subst action
+      cases Result.ok_injective switch
+      obtain ⟨keyNext, seedNext⟩ := ih () _ mid out rest (MBody.evalWith_call_ok run) dead legalNext key
+      exact ⟨keyNext.trans (key.trans inputKey.symm), seedNext.trans (image.trans checkedSeed)⟩
+  · subst action
+    cases Result.ok_injective switch
+    obtain ⟨keyNext, seedNext⟩ := ih () _ mid out rest (MBody.evalWith_call_ok run) dead legalNext checkedKey
+    exact ⟨keyNext.trans same, seedNext.trans checkedSeed⟩
 
 /-- The returning checker store keeps the queued context’s native verdict key. -/
 theorem check_job_verdict_knownP
@@ -642,15 +950,15 @@ theorem check_job_verdict_knownP
     {o : Option InputId} {q : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (run : bodyAt (Twin.Body.Kernel.parse.check_job t ev s job) q = .ok (out, store, r)) :
-    store.verdict_known = job.context.known := by
+    store.verdict_known = job.context.known ∧ store.seed = s.seed := by
   obtain ⟨tail, run⟩ := of_bodyAt run
   rw [Twin.Body.Kernel.parse.check_job.eq_body] at run
   obtain ⟨ctx, ctxEq, run⟩ := body_bind_lift_ok run
   change Result.ok job.context = .ok ctx at ctxEq
   cases Result.ok_injective ctxEq
   obtain ⟨selected, _, select, run⟩ := body_bind_ok run
-  obtain ⟨known, _, _, knownRun, _, _, _, _, selectedFields⟩ :=
-    store_for_context_spec (Leap.Host.Transfer.nbe.Store.for_context_src legal select)
+  have selectedSrc := Leap.Host.Transfer.nbe.Store.for_context_src legal select
+  obtain ⟨known, _, _, knownRun, _, _, _, _, selectedFields⟩ := store_for_context_spec selectedSrc
   unfold synthetic.Context.impl.known at knownRun
   obtain ⟨_, _, knownRun⟩ := bind_eq_ok knownRun
   cases Result.ok_injective knownRun
@@ -669,20 +977,42 @@ theorem check_job_verdict_knownP
   obtain ⟨_, asserted, run⟩ := body_bind_lift_ok run
   have dead : job.context.live = false := by
     simpa using (Layered.Terms.massert_ok (b := (!job.context.live) = true) asserted)
-  obtain ⟨⟨mid, checked, verdict⟩, _, check, run⟩ := body_bind_ok run
-  have key := (workerDeclarationLoop_key dead selectedKey legal check).trans selectedKey
+  obtain ⟨_, _, run⟩ := body_bind_lift_ok run
+  obtain ⟨⟨mid, checked, _, _, pass, saved, verdict⟩, _, check, run⟩ := body_bind_ok run
+  obtain ⟨key, seed⟩ := workerDeclarationLoop_key dead selectedKey legal check
+  obtain ⟨_, cut⟩ := body_prefix _ _ check
+  have legal := allReplies_suffix (cut ▸ legal)
+  obtain ⟨⟨_, finalStore, peak, _⟩, _, finalize, run⟩ := body_bind_ok run
+  have finalKey : finalStore.verdict_known = job.context.known ∧ finalStore.seed = s.seed := by
+    cases saved with
+    | none =>
+      cases Result.ok_injective (body_lift_ok finalize).1
+      exact ⟨key.trans selectedKey, seed.trans (store_for_context_seed selectedSrc)⟩
+    | some err =>
+      obtain ⟨⟨⟨_, _, _⟩, _⟩, _, rewind, finalize⟩ := body_bind_ok finalize
+      obtain ⟨_, reset, _⟩ := workerRewind_spec legal rewind
+      obtain ⟨_, _, done⟩ := bind_eq_ok (body_lift_ok finalize).1
+      cases Result.ok_injective done
+      obtain ⟨known, image⟩ := workerReset_key reset
+      exact ⟨known, image.trans (seed.trans (store_for_context_seed selectedSrc))⟩
+  obtain ⟨_, capacity, run⟩ := body_bind_lift_ok run
+  obtain ⟨_, rfl⟩ := workerCapacity (pass := peak) capacity
   obtain ⟨_, _, _, run⟩ := body_bind_ok run
   obtain ⟨ret, _⟩ := body_lift_ok run
   cases Result.ok_injective ret
-  exact key
+  exact finalKey
 
 
 private theorem workerEngine_config_inv {rows : U32 → Option env.Decl} {en : nbe.Engine}
     {G : Ghost} {Δ : Ctx} (inv : Inv (engineWorld en) G Δ en) (outer : OuterOK rows en)
-    (depth : U32) (budget : limits.Budget) (threshold : Usize) :
-    let configured := { en with native := nbe.Native.OnDemand, depth_limit := depth, budget, region_at := threshold }
+    (wide : Bool) (remaining : U32) (pool : nbe.SpineSearch) (depth : U32) (budget : limits.Budget) (threshold : Usize) :
+    let configured := { en with
+      native := nbe.Native.OnDemand, wide_inference := wide, wide_remaining := remaining,
+      spine_search := pool, depth_limit := depth, budget, region_at := threshold }
     Inv (engineWorld configured) G Δ configured ∧ OuterOK rows configured := by
-  let configured := { en with native := nbe.Native.OnDemand, depth_limit := depth, budget, region_at := threshold }
+  let configured := { en with
+    native := nbe.Native.OnDemand, wide_inference := wide, wide_remaining := remaining,
+    spine_search := pool, depth_limit := depth, budget, region_at := threshold }
   change Inv (engineWorld configured) G Δ configured ∧ OuterOK rows configured
   have world : engineWorld configured = engineWorld en := engineWorld_congr rfl rfl rfl rfl
   have outer' : OuterOK rows configured :=
@@ -731,11 +1061,6 @@ private theorem workerCheckTyped_store_postP {o : Option InputId} {rows : U32 �
     fun n mem => names n (post.native ▸ mem), G',
     by rw [← world, ← post.env]; exact stored, finished⟩
 
-
-private abbrev WorkerDeclarationArgs := term.Terms × env.Environment × synthetic.Context × nbe.Store ×
-  env.Decl × Option U32 × Bool × limits.Limits
-
-private abbrev WorkerResult := core.result.Result Unit (error_ast.Error error.Diagnostic)
 
 private theorem workerBase_values_prefix {α : Type} [Leap.EndStatement.ArenaRecord α]
     {a : verified_arena.Arena α} (h : ArenaWF a) : a.base.values.val <+: arenaVals a := by
@@ -821,7 +1146,7 @@ private theorem workerEngine_seedP {cfg : limits.Config} {t : term.Terms} {fz : 
   rw [← sameWorld, restored] at restoredInv
   exact ⟨restored ▸ outer.with_budget en.budget, ⟨G', _, restoredInv, rfl, rfl, rfl⟩,
     sameT, sameEnv, sameCtx, knownEq, keyOut.trans (knownEq.trans key.symm),
-    native (key.trans knownEq.symm), engine_new_same_generation (en := src) new, locals⟩
+    native (key.trans knownEq.symm), (engine_new_pool_fields (en := src) new).1, locals⟩
 
 private theorem workerArenaExtends {α : Type} [ArenaRecord α] {a b : verified_arena.Arena α}
     (wa : ArenaWF a) (wb : ArenaWF b) (p : arenaVals a <+: arenaVals b) : ArenaExtends a b := by
@@ -969,6 +1294,27 @@ private theorem worker_staticWorld_snapshot {t : term.Terms} {ev ev' : env.Envir
       ((∃ op s, nameAt ev n = .ok s ∧ native.Op.of s = .ok (some op)) ∧ _)
     exact propext (and_congr (exists_congr fun op => ops n op) (receipt n))
 
+/-- The immutable seed is justified in the worker's entry terms and environment
+snapshot. This is independent of the live verdicts in the selected store. -/
+private theorem workerForkSeed {inp : parse.Input} {k : Model.K} {g : RepGhost}
+    {t : term.Terms} {ev : env.Environment} {job : parse.Job} {st : nbe.Store}
+    (hrep : FlushInput inp k g) (mem : job ∈ inp.jobs.val)
+    (ht : TermsPhysOK t) (fork : TermsForkEq t inp.t)
+    (keys : FlushNameKeysOK ev) (snap : EnvSnapshotOf ev inp.env)
+    (seed : SeedOK inp.t inp.env st) : SeedOK t ev st := by
+  intro image present
+  let src := hrep.phys.terms
+  have valid := hrep.jobs.jobs job mem
+  have namesEq := arenaCell_agree valid.env.namesWF keys.tables.1 snap.2.2.1
+  have keysEq := arenaCell_agree hrep.phys.keys.tables.flush.2.1 keys.tables.2.1 snap.2.2.2
+  have levels := arenaCell_agree src.levels.mem ht.levels.mem fork.1.2.2.2
+  apply (seed image present).grow (fork.2.1.symm.extends src.store.terms.store ht.store.terms.store)
+    (fun i x hit => by rwa [levels])
+    (fun i x hit => index_cell_iff.mpr (keysEq.symm ▸ index_cell_iff.mp hit))
+    (fun i x hit => index_cell_iff.mpr (namesEq.symm ▸ index_cell_iff.mp hit))
+  intro _ d hit
+  exact ⟨d, by rwa [snap.1], RowKept.refl d⟩
+
 private theorem workerSelectedStore_seed {s₀ : parse.Input} {k : Model.K} {g : RepGhost}
     {t : term.Terms} {ev : env.Environment} {job : parse.Job} {st selected : nbe.Store}
     (hrep : FlushInput s₀ k g) (mem : job ∈ s₀.jobs.val)
@@ -1041,11 +1387,18 @@ private theorem workerCheckedPool {s₀ : parse.Input} {k : Model.K} {g : RepGho
     (fork : TermsForkEq t s₀.t) (pre : TermsPrefix t child)
     (rows : EnvRows ev g.rows) (names : FlushNameKeysOK ev) (snap : EnvSnapshotOf ev s₀.env)
     (checked : CheckedStoreOK child ev job.context st)
-    (key : st.verdict_known = job.context.known)
+    (seed : SeedOK s₀.t s₀.env st) (key : st.verdict_known = job.context.known)
     (finish : (out = st ∧ TermArenasEq child.scope t.scope ∧
         arenaCell child.u.levels = arenaCell t.u.levels) ∨
       st.release_values = .ok out ∨ st.clear = .ok out) :
-    StorePoolEntryOK s₀ g.rows out := by
+    WorkerStoreOK s₀ g.rows out := by
+  refine ⟨?_, seed.of_eq ?_⟩
+  case refine_2 =>
+    rcases finish with ⟨rfl, _, _⟩ | release | clear
+    · rfl
+    · exact store_release_values_seed release
+    · obtain ⟨_, _, _, _, inv, _⟩ := checked
+      exact (store_clear_spec inv.clearable clear).2.2.2.2
   let jobs := hrep.jobs
   let valid := jobs.jobs job jobMem
   let src := hrep.phys.terms
@@ -1123,6 +1476,124 @@ private theorem HintIndexOK.of_backing_prefix {t t' : term.Terms}
   have old := h hi ((packedHintsKept back).symm.trans hit)
   exact ⟨Nat.le_trans old.1 (termLen_le_of_prefix ht.store.terms.store ht'.store.terms.store pre),
     old.2.1, old.2.2⟩
+
+/-- A deciding pass returns to the declaration's original checkpoint, including when
+several native discoveries have extended the term and level arenas in the meantime. -/
+private theorem workerRetryRewind {base child fresh : term.Terms} {mark : term.TermsCheckpoint}
+    {ev : env.Environment} {ctx : synthetic.Context} {rows : U32 → Option env.Decl}
+    (phys : TermsPhysOK base) (flat : LevelMapBaseOK base)
+    (envOK : EnvOK base ev ctx rows) (closed : DeclsClosed base ev)
+    (checked : TermsPhysOK child) (pre : TermsPrefix base child)
+    (back : Layered.Stateful.TermsBackingKept base child) (maps : Layered.Session.MapKeep base child)
+    (cp : base.checkpoint = .ok mark) (rewind : child.rewind mark = .ok fresh) :
+    TermsPhysOK fresh ∧ TermsPrefix base fresh ∧ Layered.Stateful.TermsBackingKept base fresh ∧
+    Layered.Session.MapKeep base fresh ∧ LevelMapBaseOK fresh ∧
+    TermArenasEq fresh.scope base.scope ∧ arenaCell fresh.u.levels = arenaCell base.u.levels ∧
+    EnvOK fresh ev ctx rows ∧ DeclsClosed fresh ev ∧
+    staticWorld fresh ev ctx ctx.known = staticWorld base ev ctx ctx.known := by
+  have bound : child.scope.base_len.val ≤ termLen base.scope := by
+    rw [baseLenKept back]
+    exact phys.store.terms.freeBounds.baseLen
+  obtain ⟨after, arenas, levels⟩ := terms_rewind_store_frame phys checked pre bound cp rewind
+  have nodes := arenas.cells_eq after.store.terms.store phys.store.terms.store
+  have cells := arenaCell_agree phys.levels.mem after.levels.mem levels
+  have len := arenaLen_agree phys.levels.mem after.levels.mem levels
+  have kept : Layered.Session.MapKeep base fresh := (terms_rewind_map_flat rewind).trans maps
+  exact ⟨after, TermsPrefix.of_arenasEq (Layered.Check.TermsPrefix.refl base) arenas levels,
+    back.trans (terms_rewind_backing_kept rewind), kept, flat.of_mapKeep kept, arenas, cells,
+    envOK_of_cells_eq envOK rfl rfl rfl envOK.namesWF rfl (fun _ => rfl) (congrFun nodes) len,
+    declsClosed_of_agree closed nodes (fun _ => rfl) (fun _ h => h) closed.partialShape,
+    staticWorld_of_cells arenas phys.store.terms.store after.store.terms.store cells⟩
+
+private theorem workerRetryNames {base fresh : term.Terms} {ev : env.Environment}
+    (phys : TermsPhysOK base) (after : TermsPhysOK fresh)
+    (names : TermNamesIn base ev.names) (hints : HintIndexOK base.scope.hints base.scope ev.names)
+    (pre : TermsPrefix base fresh) (back : Layered.Stateful.TermsBackingKept base fresh)
+    (arenas : TermArenasEq fresh.scope base.scope) (levels : arenaCell fresh.u.levels = arenaCell base.u.levels) :
+    TermNamesIn fresh ev.names ∧ HintIndexOK fresh.scope.hints fresh.scope ev.names ∧
+      (TermStringsUtf8 base → TermStringsUtf8 fresh) := by
+  have nodes := arenas.cells_eq after.store.terms.store phys.store.terms.store
+  exact ⟨⟨fun i u hu => names.levels i u (by rwa [← levels]),
+          fun i nd hd => names.nodes i nd (by rwa [← nodes])⟩,
+    HintIndexOK.of_backing_prefix hints phys after pre back, TermStringsUtf8.of_arenas phys after arenas⟩
+
+/-- The restarted store has no dynamic entries. Its receipts come from the image
+captured for the batch, or from the empty default map for an unseeded store. -/
+private theorem workerRetryRaw {base fresh : term.Terms} {ev : env.Environment}
+    {old raw : nbe.Store} (image : SeedOK base ev old)
+    (run : (match old.seed with
+      | none => nbe.Store.Insts.CoreDefaultDefault.default
+      | some seed => nbe.Store.pooled none seed) = .ok raw) :
+    raw.seed = old.seed ∧ HolderOK base ev raw.verdict_known raw.native ∧
+    (∀ W reader, ∃ vs : NativeVerdicts, StoreInv W Ghost.init { raw with native := vs } reader) ∧
+    StorePhysOK raw fresh.scope ev.names := by
+  cases seed : old.seed with
+  | none =>
+    rw [seed] at run
+    obtain ⟨_, _, empty, _, noSeed⟩ := store_default_spec run
+    exact ⟨noSeed, fun _ _ _ mem => by simp [empty] at mem,
+      fun _ _ => ⟨_, (store_default_inv run).1⟩, storePhysOK_default run⟩
+  | some data =>
+    rw [seed] at run
+    obtain ⟨prior, rfl, copy, cloned, built⟩ := pooled_fresh_frame run
+    obtain ⟨_, holder, values⟩ := seed_pool_with_holder (image data seed) cloned built
+    have phys := storePhysOK_with_verdicts (sc := fresh.scope) (names := ev.names) built
+    refine ⟨rfl, holder, ?_, phys.termsIn, phys.names.lvlNames, phys.names.valNames⟩
+    intro W reader
+    obtain ⟨vs, inv⟩ := values W reader
+    exact ⟨vs, StoreInv.setSeed inv _⟩
+
+/-- The deciding pass selects the image verdicts in the original context.
+The seed is justified at the checkpoint, independently of any verdict obtained
+after the checkpoint. Only the restored cells are needed to select the store. -/
+private theorem workerRetrySelect {base fresh : term.Terms} {raw selected : nbe.Store}
+    {ev : env.Environment} {ctx : synthetic.Context} {rows : U32 → Option env.Decl}
+    (phys : TermsPhysOK base) (after : TermsPhysOK fresh) (envOK : EnvOK fresh ev ctx rows)
+    (arenas : TermArenasEq fresh.scope base.scope) (levels : arenaCell fresh.u.levels = arenaCell base.u.levels)
+    (known : KnownResolutions ev ctx ctx.known)
+    (holder : HolderOK base ev raw.verdict_known raw.native)
+    (values : ∀ W reader, ∃ vs : NativeVerdicts, StoreInv W Ghost.init { raw with native := vs } reader)
+    (physical : StorePhysOK raw fresh.scope ev.names) (run : raw.for_context ctx = .ok selected) :
+    selected.verdict_known = ctx.known ∧ StorePhysOK selected fresh.scope ev.names ∧
+    CheckedStoreOK fresh ev ctx selected := by
+  have receipts : HolderOK fresh ev raw.verdict_known raw.native :=
+    holder.grow (arenas.symm.extends phys.store.terms.store after.store.terms.store)
+      (fun i x hit => by rwa [levels]) (.refl _) (.refl _) (fun _ d h => ⟨d, h, RowKept.refl d⟩)
+  obtain ⟨key, _, valid⟩ := for_context_verdicts known receipts run
+  obtain ⟨_, _, _, _, _, _, _, _, fields⟩ := store_for_context_spec run
+  refine ⟨key, storePhysOK_for_context physical run, by rw [fields], valid, ?_, ?_⟩
+  · intro n hit
+    obtain ⟨d, hd⟩ := valid.has_decl hit
+    exact envOK.rowsNamed n d (Result.ok_injective ((envOK.table.map n).symm.trans hd))
+  · exact select_in_reader (G := Ghost.init) known receipts (fun _ => values _ _) (fun _ _ => rfl) run
+
+/-- Both a restart and the final handback select a clean store from the entry
+image. Its seed is valid at the original checkpoint even after native retries. -/
+private theorem workerRewindState {base child fresh : term.Terms} {mark : term.TermsCheckpoint}
+    {ev : env.Environment} {ctx : synthetic.Context} {rows : U32 → Option env.Decl}
+    {old raw selected : nbe.Store}
+    (phys : TermsPhysOK base) (flat : LevelMapBaseOK base)
+    (envOK : EnvOK base ev ctx rows) (closed : DeclsClosed base ev)
+    (checked : TermsPhysOK child) (pre : TermsPrefix base child)
+    (back : Layered.Stateful.TermsBackingKept base child) (maps : Layered.Session.MapKeep base child)
+    (cp : base.checkpoint = .ok mark) (rewind : child.rewind mark = .ok fresh)
+    (image : SeedOK base ev old) (known : KnownResolutions ev ctx ctx.known)
+    (init : (match old.seed with
+      | none => nbe.Store.Insts.CoreDefaultDefault.default
+      | some seed => nbe.Store.pooled none seed) = .ok raw)
+    (select : raw.for_context ctx = .ok selected) :
+    TermsPhysOK fresh ∧ TermsPrefix base fresh ∧ Layered.Stateful.TermsBackingKept base fresh ∧
+    Layered.Session.MapKeep base fresh ∧ LevelMapBaseOK fresh ∧
+    TermArenasEq fresh.scope base.scope ∧ arenaCell fresh.u.levels = arenaCell base.u.levels ∧
+    EnvOK fresh ev ctx rows ∧ DeclsClosed fresh ev ∧ SeedOK base ev selected ∧
+    selected.verdict_known = ctx.known ∧ StorePhysOK selected fresh.scope ev.names ∧
+    CheckedStoreOK fresh ev ctx selected := by
+  obtain ⟨after, preFresh, backing, kept, flat', arenas, levels, env', closed', _⟩ :=
+    workerRetryRewind phys flat envOK closed checked pre back maps cp rewind
+  obtain ⟨seed, holder, values, physical⟩ := workerRetryRaw (fresh := fresh) image init
+  exact ⟨after, preFresh, backing, kept, flat', arenas, levels, env', closed',
+    image.of_eq ((store_for_context_seed select).trans seed),
+    workerRetrySelect phys after env' arenas levels known holder values physical select⟩
 
 private theorem budget_finish_ok {b : limits.Budget} {r : WorkerResult}
     (h : b.finish r = .ok (.Ok ())) : r = .Ok () := by
@@ -1448,11 +1919,36 @@ private theorem workerEngine_seed_poolP {cfg : limits.Config} {t : term.Terms} {
     exact ⟨restored ▸ outer.with_budget en.budget, ⟨G', _, restoredInv, rfl, rfl, rfl⟩,
       sameT, sameEnv, sameCtx, knownEq, keyOut.trans knownEq, hholdOut, locals⟩
 
+private theorem workerBackingRefl (t : term.Terms) : Layered.Stateful.TermsBackingKept t t :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+   rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩
+
+private theorem workerRecovery_result {ordinary : WorkerError} {attempt poll result : WorkerResult}
+    (run : check.recovery_result ordinary attempt poll = .ok result) :
+    result = attempt ∨ ∃ e, result = .Err e ∧ (e = ordinary ∨ poll = .Err e) := by
+  unfold check.recovery_result at run
+  cases poll with
+  | Err err => exact .inr ⟨err, (Result.ok_injective run).symm, .inr rfl⟩
+  | Ok _ =>
+    cases attempt with
+    | Ok u =>
+      cases u
+      exact .inl (Result.ok_injective run).symm
+    | Err err =>
+      obtain ⟨_, _, run⟩ := bind_eq_ok run
+      obtain ⟨interrupted, _, run⟩ := bind_eq_ok run
+      cases interrupted
+      · exact .inr ⟨ordinary, (Result.ok_injective run).symm, .inl rfl⟩
+      · exact .inl (Result.ok_injective run).symm
+
 private theorem workerDeclarationLoop_cert_coreP
     {t out : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+    {mark : term.TermsCheckpoint} {returned : env.Decl} {capacity : Option Usize}
+    {returnedLim : limits.Limits} {saved : Option WorkerError}
     {s store : nbe.Store} {decl : env.Decl} {value : Option U32}
     {isTheorem : Bool} {lim : limits.Limits}
     {o : Option InputId} {q rest : Cursor pureSignature} {rows : U32 → Option env.Decl} {G : Ghost}
+    (checkpoint : t.checkpoint = .ok mark) (image : SeedOK t ev s)
     (dead : ctx.live = false) (phys : TermsPhysOK t) (flat : LevelMapBaseOK t)
     (envOK : EnvOK t ev ctx rows)
     (keysBase : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord ev.name_keys.base)
@@ -1467,34 +1963,42 @@ private theorem workerDeclarationLoop_cert_coreP
     (dTyBound : decl.ty.val < termLen t.scope)
     (dValBound : ∀ v, value = some v → v.val < termLen t.scope)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let body := Twin.Body.Kernel.check.check_declaration_loop t ev ctx s decl value isTheorem lim
-      body.eval body.entry q = .ok ((out, store, .Ok ()), rest)) :
+    (run : let body := Twin.Body.Kernel.check.check_declaration_loop t ev ctx s decl value isTheorem lim mark none false none
+      body.eval body.entry q = .ok ((out, store, returned, returnedLim, capacity, saved, .Ok ()), rest)) :
     Layered.Check.DeclDerivesCert (staticWorld t ev ctx ctx.known) decl value isTheorem := by
   dsimp only at run
   rw [Twin.Body.Kernel.check.check_declaration_loop.eq_body] at run
+  let base := t
+  have basePhys : TermsPhysOK base := phys
+  have baseFlat : LevelMapBaseOK base := flat
   refine Body.mutual_spec
     (spec := fun (_ : Unit) (p : WorkerDeclarationArgs) qc
-      (res : term.Terms × nbe.Store × WorkerResult) _ =>
-      let (t, ev, ctx, s, d, value, isThm, _) := p
+      (res : WorkerDeclarationResult) _ =>
+      let (t, ev, ctx, s, d, value, isThm, _, checkpoint, _, _, _) := p
+      base.checkpoint = .ok checkpoint → SeedOK base ev s →
+      EnvOK base ev ctx rows → DeclsClosed base ev →
+      TermsPrefix base t → Layered.Stateful.TermsBackingKept base t → Layered.Session.MapKeep base t →
       ctx.live = false → TermsPhysOK t → LevelMapBaseOK t →
       EnvOK t ev ctx rows →
       FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord ev.name_keys.base →
       KnownResolutions ev ctx ctx.known →
-      (∀ (t' : term.Terms), TermsPhysOK t' → TermsPrefix t t' → EnvOK t' ev ctx rows →
+      (∀ (t' : term.Terms), TermsPhysOK t' → TermsPrefix base t' → EnvOK t' ev ctx rows →
         ∀ n, (staticWorld t' ev ctx ctx.known).authorized n →
           NatReservedOK (staticWorld t' ev ctx ctx.known)) →
       (∃ G vs, StoreInv (staticWorld t ev ctx ctx.known) G { s with native := vs } ev ∧
         ∀ lid, G.locals s.context.val lid = none) →
       DeclsClosed t ev → HolderOK t ev s.verdict_known s.native →
-      d.unsafe_ = false → d.ty.val < termLen t.scope →
-      (∀ v, value = some v → v.val < termLen t.scope) →
+      d.unsafe_ = false → d.ty.val < termLen base.scope →
+      (∀ v, value = some v → v.val < termLen base.scope) →
       AllReplies (LegalReply pureSessionProgram.closures o) qc →
-      res.2.2 = .Ok () →
-      Layered.Check.DeclDerivesCert (staticWorld t ev ctx ctx.known) d value isThm)
-    _ ?_ () _ q (out, store, .Ok ()) rest run
+      res.2.2.2.2.2.2 = .Ok () →
+      Layered.Check.DeclDerivesCert (staticWorld base ev ctx ctx.known) d value isThm)
+    _ ?_ () _ q (out, store, returned, returnedLim, capacity, saved, .Ok ()) rest run
+    checkpoint image envOK closed (.refl _) (workerBackingRefl _) (.refl _)
     dead phys flat envOK keysBase knownRes safeNat ⟨G, storeVs.choose, storeVs.choose_spec, empty⟩ closed holder
     hsafe dTyBound dValBound legal rfl
-  intro _ ⟨t, ev, ctx, store, d, value, isThm, lim⟩ calls ih q res rest run
+  intro _ ⟨t, ev, ctx, store, d, value, isThm, lim, checkpoint, pass, prior, refusal⟩ calls ih q res rest run
+    baseCp image baseEnv baseClosed basePre baseBack baseMap
     dead phys flat envOK keysBase knownRes safeNat ⟨G, vs, storeInv, empty⟩ closed holder
     hsafe dTyBound dValBound legal okRes
   dsimp only at run dead phys flat envOK keysBase knownRes safeNat closed holder hsafe dTyBound dValBound okRes ⊢
@@ -1506,6 +2010,8 @@ private theorem workerDeclarationLoop_cert_coreP
   obtain ⟨en₁, mode, run⟩ := bind_lift_ok run
   unfold nbe.Engine.native_on_demand at mode
   cases Result.ok_injective mode
+  obtain ⟨_, features, run⟩ := bind_lift_ok run
+  obtain ⟨wide, remaining, pool, rfl⟩ := workerFeatures features
   obtain ⟨configured, _, run⟩ := bind_lift_ok run
   obtain ⟨en₂, limited, run⟩ := bind_lift_ok run
   unfold nbe.Engine.limit_recursion at limited
@@ -1518,24 +2024,31 @@ private theorem workerDeclarationLoop_cert_coreP
   obtain ⟨_, cut⟩ := body_prefix _ _ typed
   have legalAfterTyped := allReplies_suffix (cut ▸ legal)
   obtain ⟨finished, finishRun, run⟩ := bind_lift_ok run
+  obtain ⟨observed, _, run⟩ := bind_lift_ok run
   obtain ⟨pending, _, run⟩ := bind_lift_ok run
-  obtain ⟨parts, partsEq, run⟩ := bind_lift_ok run
-  unfold nbe.Engine.into_parts at partsEq
-  cases Result.ok_injective partsEq
+  obtain ⟨action, mid, step, run⟩ := MBody.evalWith_bind_ok run
+  obtain ⟨legalNext, route⟩ := workerDispatch_spec (en := checked) (ev := ev) (ctx := ctx)
+    (lim := lim) (mark := checkpoint) (pass := pass) (refusal := refusal) (expired := prior || observed)
+    (finished := finished) (pending := pending)
+    legalAfterTyped step
+  obtain ⟨_, switch, run⟩ := bind_lift_ok run
   have safeNat0 : ∀ n, (staticWorld t ev ctx ctx.known).authorized n →
       NatReservedOK (staticWorld t ev ctx ctx.known) :=
-    safeNat t phys (Layered.Check.TermsPrefix.refl t) envOK
+    safeNat t phys basePre envOK
   obtain ⟨outer, ⟨G', Δ, inv, hΔparams, hΔuns, _⟩, sameT, sameEnv, sameCtx, knownEq,
     keyOut, holderStart, noLocals⟩ :=
     workerEngine_seed_poolP dead frozenRun phys envOK knownRes safeNat0 ⟨vs, storeInv⟩ empty holder newRun
-  obtain ⟨invConfigured, outerConfigured⟩ := workerEngine_config_inv inv outer depth budget threshold
-  let start := { en with native := nbe.Native.OnDemand, depth_limit := depth, budget, region_at := threshold }
+  obtain ⟨invConfigured, outerConfigured⟩ := workerEngine_config_inv inv outer wide remaining pool depth budget threshold
+  let start := { en with
+    native := nbe.Native.OnDemand, wide_inference := wide, wide_remaining := remaining,
+    spine_search := pool, depth_limit := depth, budget, region_at := threshold }
   change Inv (engineWorld start) G' Δ start at invConfigured
   change OuterOK rows start at outerConfigured
   have startWorld : engineWorld start = staticWorld t ev ctx ctx.known :=
     engineWorld_eq_staticWorld sameT sameEnv sameCtx knownEq
-  cases pending with
-  | none =>
+  rcases route with done | ⟨_, _, cancelled⟩ | next
+  · subst action
+    cases Result.ok_injective switch
     have done := (MBody.evalWith_lift_ok run).1
     cases Result.ok_injective done
     dsimp only at okRes
@@ -1545,68 +2058,86 @@ private theorem workerDeclarationLoop_cert_coreP
     obtain ⟨G₂, hp, hcert⟩ := workerCheckTyped_certP invConfigured legal typed
     have cert := declCertificate_to_derivesCert hp hcert noLocals (hΔuns.trans hsafe)
       (hΔparams.trans (cloneVec_u32_val paramsRun))
-    exact startWorld ▸ cert
-  | some op =>
-    obtain ⟨⟨verdicts, writeBack⟩, writeBackRun, run⟩ := bind_lift_ok run
-    unfold nbe.Store.verdicts at writeBackRun
-    cases Result.ok_injective writeBackRun
-    obtain ⟨⟨settledDecls, terms, native'⟩, mid, authorized, run⟩ := bind_body_ok run
-    obtain ⟨_, cut⟩ := body_prefix _ _ authorized
-    have legalNext := allReplies_suffix (cut ▸ legalAfterTyped)
-    have checkedKey : checked.s.verdict_known = ctx.known :=
-      (check_typed_verdict_knownP legal typed).trans keyOut
-    have closed' : DeclsClosed start.t start.env := by rw [sameT, sameEnv]; exact closed
-    have holder' : HolderOK start.t start.env start.s.verdict_known start.s.native := by
-      rw [sameT, sameEnv]; exact holderStart
-    obtain ⟨G₂, post⟩ := workerCheckTyped_frameP invConfigured outerConfigured (sameT.symm ▸ flat) legal typed
-    have emptyOut : checked.locals.val = [] := by rw [post.sameLocals, noLocals]
-    obtain ⟨checkedClosed0, checkedHolder0, checkedStored, checkedEmpty⟩ :=
-      worker_readback_store outerConfigured post.toQuotePost emptyOut closed' holder'
-    have checkedWorld : engineWorld checked = staticWorld checked.t ev ctx ctx.known :=
-      engineWorld_eq_staticWorld rfl (post.env.trans sameEnv) (post.context.trans sameCtx) (post.known.trans knownEq)
-    have checkedPhys : TermsPhysOK checked.t := ⟨post.outer.store, post.outer.levels, post.outer.inst⟩
-    let before := outerConfigured.store.terms.store
-    let after := post.outer.store.terms.store
-    have checkedPre : TermsPrefix t checked.t := by
-      have hp : TermsPrefix start.t checked.t :=
-        ⟨arenaVals_prefix_of_extends before.packed after.packed post.xN.packed,
-          arenaVals_prefix_of_extends before.extra after.extra post.xN.extra,
-          arenaVals_prefix_of_extends before.level_args after.level_args post.xN.level_args,
-          arenaVals_prefix_of_extends before.wide_masks after.wide_masks post.xN.wide_masks,
-          arenaVals_prefix_of_extends before.nats after.nats post.xN.nats,
-          arenaVals_prefix_of_extends before.strs after.strs post.xN.strs,
-          arenaVals_prefix_of_extends outerConfigured.levels.mem post.outer.levels.mem post.xL⟩
-      rwa [sameT] at hp
-    have checkedFlat : LevelMapBaseOK checked.t :=
-      (sameT.symm ▸ flat).of_mapKeep (post.map arcGetMutLaw)
-    have checkedEnvOK : EnvOK checked.t ev ctx rows := by
-      have h := post.outer.env; rwa [post.env, sameEnv, post.context, sameCtx] at h
-    have checkedClosed : DeclsClosed checked.t ev := by
-      rwa [post.env, sameEnv] at checkedClosed0
-    have checkedHolder : HolderOK checked.t ev checked.s.verdict_known checked.s.native := by
-      rwa [post.env, sameEnv] at checkedHolder0
-    have checkedInv : StoreInv (staticWorld checked.t ev ctx ctx.known) G₂ checked.s ev := by
-      rw [← checkedWorld, ← sameEnv, ← post.env]; exact checkedStored
-    obtain ⟨checkedNodes, checkedLevels⟩ := workerPrefixExtends phys checkedPhys checkedPre
-    obtain ⟨termsPhys, termsPre, _, _, termsFlat, termsEnvOK, termsClosed,
-      termsHolder, _, termsWorld, termsInv, _, _, _⟩ :=
+    obtain ⟨nodes, levels⟩ := workerPrefixExtends basePhys phys basePre
+    exact DeclDerivesCert.restrict basePhys.store basePhys.levels baseEnv nodes levels
+      dTyBound dValBound (startWorld ▸ cert)
+  · subst action
+    cases Result.ok_injective switch
+    cases Result.ok_injective (MBody.evalWith_lift_ok run).1
+    cases okRes
+  have checkedImage : SeedOK base ev checked.s :=
+    image.of_eq ((congrArg Prod.snd (check_typed_verdict_keyP legal typed)).trans
+      (workerEngine_new_key dead newRun).2)
+  obtain ⟨checkedBack, checkedMap⟩ := check_typed_backingP legal typed
+  rw [sameT] at checkedBack checkedMap
+  have checkedKey : checked.s.verdict_known = ctx.known :=
+    (congrArg Prod.fst (check_typed_verdict_keyP legal typed)).trans keyOut
+  have closed' : DeclsClosed start.t start.env := by rw [sameT, sameEnv]; exact closed
+  have holder' : HolderOK start.t start.env start.s.verdict_known start.s.native := by
+    rw [sameT, sameEnv]; exact holderStart
+  obtain ⟨G₂, post⟩ := workerCheckTyped_frameP invConfigured outerConfigured (sameT.symm ▸ flat) legal typed
+  have emptyOut : checked.locals.val = [] := by rw [post.sameLocals, noLocals]
+  obtain ⟨checkedClosed0, checkedHolder0, checkedStored, checkedEmpty⟩ :=
+    worker_readback_store outerConfigured post.toQuotePost emptyOut closed' holder'
+  have checkedWorld : engineWorld checked = staticWorld checked.t ev ctx ctx.known :=
+    engineWorld_eq_staticWorld rfl (post.env.trans sameEnv) (post.context.trans sameCtx) (post.known.trans knownEq)
+  have checkedPhys : TermsPhysOK checked.t := ⟨post.outer.store, post.outer.levels, post.outer.inst⟩
+  let before := outerConfigured.store.terms.store
+  let after := post.outer.store.terms.store
+  have checkedPre : TermsPrefix t checked.t := by
+    have hp : TermsPrefix start.t checked.t :=
+      ⟨arenaVals_prefix_of_extends before.packed after.packed post.xN.packed,
+        arenaVals_prefix_of_extends before.extra after.extra post.xN.extra,
+        arenaVals_prefix_of_extends before.level_args after.level_args post.xN.level_args,
+        arenaVals_prefix_of_extends before.wide_masks after.wide_masks post.xN.wide_masks,
+        arenaVals_prefix_of_extends before.nats after.nats post.xN.nats,
+        arenaVals_prefix_of_extends before.strs after.strs post.xN.strs,
+        arenaVals_prefix_of_extends outerConfigured.levels.mem post.outer.levels.mem post.xL⟩
+    rwa [sameT] at hp
+  have checkedFlat : LevelMapBaseOK checked.t :=
+    (sameT.symm ▸ flat).of_mapKeep (post.map arcGetMutLaw)
+  have checkedEnvOK : EnvOK checked.t ev ctx rows := by
+    have h := post.outer.env; rwa [post.env, sameEnv, post.context, sameCtx] at h
+  have checkedClosed : DeclsClosed checked.t ev := by
+    rwa [post.env, sameEnv] at checkedClosed0
+  have checkedHolder : HolderOK checked.t ev checked.s.verdict_known checked.s.native := by
+    rwa [post.env, sameEnv] at checkedHolder0
+  have checkedInv : StoreInv (staticWorld checked.t ev ctx ctx.known) G₂ checked.s ev := by
+    rw [← checkedWorld, ← sameEnv, ← post.env]; exact checkedStored
+  rcases next with restart | ⟨_, _, terms, native', _, authLegal, authorized, again⟩
+  · obtain ⟨fresh, selected, size, ⟨raw, _, _, rewindLegal, rewind, init, select⟩, choice⟩ := restart
+    have rewound := Leap.Host.Transfer.term.Terms.rewind_src checkedPhys.store.terms.store
+      checkedFlat rewindLegal rewind
+    obtain ⟨freshPhys, freshPre, freshBack, freshMap, freshFlat, _, _,
+      freshEnv, freshClosed, freshImage, _, _, freshStore⟩ :=
+      workerRewindState basePhys baseFlat baseEnv baseClosed checkedPhys (basePre.trans checkedPre)
+        (baseBack.trans checkedBack) (baseMap.trans checkedMap) baseCp rewound
+        checkedImage knownRes init select
+    rcases choice with ⟨_, again, _⟩ | ⟨_, _, cancelled⟩
+    · subst action
+      cases Result.ok_injective switch
+      obtain ⟨_, freshHolder, _, ghost, freshInv, freshEmpty⟩ := freshStore
+      exact ih () _ mid res rest (MBody.evalWith_call_ok run)
+        baseCp freshImage baseEnv baseClosed freshPre freshBack freshMap
+        dead freshPhys freshFlat freshEnv keysBase knownRes safeNat
+        ⟨ghost, selected.native, freshInv, freshEmpty⟩ freshClosed freshHolder hsafe
+        dTyBound dValBound legalNext okRes
+    · subst action
+      cases Result.ok_injective switch
+      cases Result.ok_injective (MBody.evalWith_lift_ok run).1
+      cases okRes
+  · subst action
+    cases Result.ok_injective switch
+    obtain ⟨termsPhys, termsPre, termsBack, termsMap, termsFlat, termsEnvOK, termsClosed,
+      termsHolder, _, _, termsInv, _, _, _⟩ :=
       workerAuthorized_stepP dead checkedPhys checkedFlat checkedEnvOK keysBase knownRes
-        checkedClosed checkedHolder checkedKey checkedInv legalAfterTyped authorized
-    have lenLe1 : termLen t.scope ≤ termLen checked.t.scope :=
-      termLen_le_of_prefix phys.store.terms.store checkedPhys.store.terms.store checkedPre
-    have lenLe2 : termLen checked.t.scope ≤ termLen terms.scope :=
-      termLen_le_of_prefix checkedPhys.store.terms.store termsPhys.store.terms.store termsPre
-    have nextCert := ih () _ mid res rest (MBody.evalWith_call_ok run)
-      dead termsPhys termsFlat termsEnvOK keysBase knownRes
-      (fun t' ht' hpre' => safeNat t' ht' ((checkedPre.trans termsPre).trans hpre'))
-      ⟨G₂, native', termsInv, checkedEmpty⟩
-      termsClosed (checkedKey.symm ▸ termsHolder)
-      hsafe (lt_of_lt_of_le dTyBound (Nat.le_trans lenLe1 lenLe2))
-      (fun v hv => lt_of_lt_of_le (dValBound v hv) (Nat.le_trans lenLe1 lenLe2))
-      legalNext okRes
-    rw [termsWorld] at nextCert
-    exact DeclDerivesCert.restrict phys.store phys.levels envOK checkedNodes checkedLevels
-      dTyBound dValBound nextCert
+        checkedClosed checkedHolder checkedKey checkedInv authLegal authorized
+    exact ih () _ mid res rest (MBody.evalWith_call_ok run)
+      baseCp (checkedImage.of_eq rfl) baseEnv baseClosed
+      ((basePre.trans checkedPre).trans termsPre)
+      ((baseBack.trans checkedBack).trans termsBack) ((baseMap.trans checkedMap).trans termsMap)
+      dead termsPhys termsFlat termsEnvOK keysBase knownRes safeNat ⟨G₂, native', termsInv, checkedEmpty⟩
+      termsClosed (checkedKey.symm ▸ termsHolder) hsafe dTyBound dValBound legalNext okRes
 
 private theorem workerTermClosed_lt_termLen {t : term.Terms} {e : U32}
     (ht : TermsPhysOK t) (hc : TermClosed t e) : e.val < termLen t.scope := by
@@ -1637,7 +2168,7 @@ theorem check_declaration_soundP
     (he : k.entries[idx]? = some e)
     (hsnapT : TermsPhysOK t ∧ TermsForkEq t s.t)
     (hsnapE : EnvRows ev g.rows ∧ EnvSnapshotOf ev s.env ∧ FlushNameKeysOK ev)
-    (hst : StorePoolEntryOK s g.rows st)
+    (hst : WorkerStoreOK s g.rows st)
     (hgen : st.generation = none ∨ st.generation = some job.context.generation)
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (hrun : bodyAt (Leap.Host.Twin.Body.Kernel.check.check_declaration t ev job.context st job.decl job.value job.theorem job.limits) q = .ok (t', st', .Ok ())) :
@@ -1650,7 +2181,10 @@ theorem check_declaration_soundP
   obtain ⟨_, asserted, run⟩ := body_bind_lift_ok run
   have dead : job.context.live = false := by
     simpa using (Layered.Terms.massert_ok (b := (!job.context.live) = true) asserted)
-  obtain ⟨⟨mid, checked, r⟩, _, loop, run⟩ := body_bind_ok run
+  obtain ⟨mark, checkpoint, run⟩ := body_bind_lift_ok run
+  obtain ⟨⟨mid, checked, _, _, _, saved, result⟩, _, loop, run⟩ := body_bind_ok run
+  obtain ⟨⟨_, _, _, r⟩, _, finalize, run⟩ := body_bind_ok run
+  obtain ⟨_, _, run⟩ := body_bind_lift_ok run
   obtain ⟨final, _, formatted, run⟩ := body_bind_ok run
   obtain ⟨done, _⟩ := body_lift_ok run
   cases Result.ok_injective done
@@ -1663,6 +2197,19 @@ theorem check_declaration_soundP
       obtain ⟨done', _⟩ := body_lift_ok formatted
       cases Result.ok_injective done'
   subst rOk
+  have success : result = .Ok () := by
+    cases saved with
+    | none =>
+      cases Result.ok_injective (body_lift_ok finalize).1
+      rfl
+    | some err =>
+      obtain ⟨⟨⟨_, _, _⟩, _⟩, _, _, finalize⟩ := body_bind_ok finalize
+      obtain ⟨_, recovery, done⟩ := bind_eq_ok (body_lift_ok finalize).1
+      cases Result.ok_injective done
+      rcases workerRecovery_result recovery with accepted | ⟨_, bad, _⟩
+      · exact accepted.symm
+      · cases bad
+  subst result
   have hjobMem : job ∈ s.jobs.val := List.mem_of_getElem? hj
   have valid : JobOK s g.rows job := hrep.jobs.jobs job hjobMem
   let src := hrep.phys.terms
@@ -1681,7 +2228,7 @@ theorem check_declaration_soundP
     rw [resolve_name_map hsnapE.2.1.2.1]
     exact valid.known i txt m atText atSlot
   have receipts : HolderOK t ev st.verdict_known st.native := by
-    apply hst.holder.grow (fork.2.1.symm.extends src.store.terms.store ht.store.terms.store)
+    apply hst.1.holder.grow (fork.2.1.symm.extends src.store.terms.store ht.store.terms.store)
       (fun i x hit => by rwa [levels])
       (fun i x hit => index_cell_iff.mpr (keysEq.symm ▸ index_cell_iff.mp hit))
       (fun i x hit => index_cell_iff.mpr (namesEq.symm ▸ index_cell_iff.mp hit))
@@ -1702,7 +2249,7 @@ theorem check_declaration_soundP
     · unfold PartialShape; rw [hsnapE.2.1.1]; exact hrep.partialShape
   have hGInv : ∃ G vs, StoreInv (staticWorld t ev job.context job.context.known) G { st with native := vs } ev ∧
       ∀ lid, G.locals st.context.val lid = none := by
-    rcases hst with ⟨_, _, values⟩ | ⟨tag, tagGen, _, _, _, _, read⟩
+    rcases hst.1 with ⟨_, _, values⟩ | ⟨tag, tagGen, _, _, _, _, read⟩
     · obtain ⟨vs, hinvVs⟩ := values (staticWorld t ev job.context job.context.known) ev
       exact ⟨Ghost.init, vs, hinvVs, fun _ => rfl⟩
     · rcases hgen with hnone | hsome
@@ -1723,7 +2270,9 @@ theorem check_declaration_soundP
   have dValBoundS : ∀ v, job.value = some v → v.val < termLen s.t.scope := fun v hv =>
     workerTermClosed_lt_termLen src (valid.closed.2 v (by simp [hv]))
   have hlenEq : termLen t.scope = termLen s.t.scope := fork.1.2.2.1
-  have hcertT := workerDeclarationLoop_cert_coreP dead ht flat forkEnv hsnapE.2.2.tables.2.1.base known safeNat
+  have image := workerForkSeed hrep hjobMem ht fork hsnapE.2.2 hsnapE.2.1 hst.2
+  have hcertT := workerDeclarationLoop_cert_coreP checkpoint image dead ht flat forkEnv
+    hsnapE.2.2.tables.2.1.base known safeNat
     ⟨vs, storeInv⟩ empty closed receipts valid.safe.1 (hlenEq.symm ▸ dTyBoundS)
     (fun v hv => hlenEq.symm ▸ dValBoundS v hv) hq loop
   have hNodesExt : TermArenasExtend s.t.scope t.scope :=
@@ -1755,7 +2304,7 @@ theorem check_job_soundP
     (he : k.entries[idx]? = some e)
     (hsnapT : TermsPhysOK t ∧ TermsForkEq t s.t)
     (hsnapE : EnvRows ev g.rows ∧ EnvSnapshotOf ev s.env ∧ FlushNameKeysOK ev)
-    (hst : StorePoolEntryOK s g.rows st)
+    (hst : WorkerStoreOK s g.rows st)
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (hrun : bodyAt (Leap.Host.Twin.Body.Kernel.parse.check_job t ev st job) q = .ok (t', st', .Ok ())) :
     Model.Checks e.spelled (k.entries.take idx) e.decl e.rows := by
@@ -1773,9 +2322,9 @@ theorem check_job_soundP
   have actualCtx : job.context = ctx := Result.ok_injective hctx
   have actualDecl : job.decl = decl := Result.ok_injective hdecl
   subst ctx decl
-  obtain ⟨pool, gen⟩ := pool_for_job hrep.jobs (List.mem_of_getElem? hj) hst selectedSrc
+  obtain ⟨pool, gen⟩ := pool_for_job hrep.jobs (List.mem_of_getElem? hj) hst.1 selectedSrc
   exact check_declaration_soundP hrep hsafe hinv hj hidx he hsnapT hsnapE
-    pool (.inr gen) legal (bodyAt_of run)
+    ⟨pool, hst.2.of_eq (store_for_context_seed selectedSrc)⟩ (.inr gen) legal (bodyAt_of run)
 
 private theorem workerEngine_new_phys_fields {cfg : limits.Config}
     {t : term.Terms} {frozen : Option term.Frozen}
@@ -1832,15 +2381,33 @@ private theorem workerEngine_new_phys_fields {cfg : limits.Config}
       exact ⟨rfl, rfl⟩
   exact ⟨hs3.1.trans hs2.1, hs3.2.trans hs2.2, rfl, rfl⟩
 
-/-- Full native-retry loop postcondition for `check.check_declaration_loop`: calls
-`check_typed_worker_phys_runP` directly per attempt and proves all term, name, prefix, backing,
-level-map, hint-index, store, checked-store, strings, and loop-error invariants across arbitrary
-native retries. -/
+private theorem workerCancelled {e : error_ast.Error error.Diagnostic}
+    (h : limits.exceeded .Cancelled = .ok e) (names : verified_arena.Arena (alloc.sync.Arc Str))
+    (t : term.Terms) :
+    ∀ err, (core.result.Result.Err e : WorkerResult) = .Err err → ErrorPhysOK err names ∧
+      (TermStringsUtf8 t → ∀ storage, errorStorage err = some storage → TermStringsUtf8 storage.terms) := by
+  rintro err eq
+  cases eq
+  unfold limits.exceeded at h
+  obtain ⟨d, diag, h⟩ := bind_eq_ok h
+  cases Result.ok_injective h
+  unfold error.Diagnostic.resource at diag
+  obtain ⟨_, _, diag⟩ := bind_eq_ok diag
+  unfold error.Diagnostic.new at diag
+  cases Result.ok_injective diag
+  exact ⟨fun _ h => (nomatch h), fun _ _ h => nomatch h⟩
+
+/-- All native attempts preserve the entry prefix and the storage and error
+invariants. A deciding pass rewinds to the entry checkpoint, so its prefix
+is relative to the original terms even after native discovery. -/
 private theorem workerDeclarationLoop_full_postP
     {t out : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+    {mark : term.TermsCheckpoint} {returned : env.Decl} {capacity : Option Usize}
+    {returnedLim : limits.Limits} {saved : Option WorkerError}
     {s store : nbe.Store} {decl : env.Decl} {value : Option U32}
     {isTheorem : Bool} {lim : limits.Limits} {verdict : WorkerResult}
     {o : Option InputId} {q rest : Cursor pureSignature} {rows : U32 → Option env.Decl} {G : Ghost}
+    (checkpoint : t.checkpoint = .ok mark) (image : SeedOK t ev s)
     (dead : ctx.live = false) (phys : TermsPhysOK t) (tNames : TermNamesIn t ev.names)
     (flat : LevelMapBaseOK t) (hhint : HintIndexOK t.scope.hints t.scope ev.names)
     (storePhys : StorePhysOK s t.scope ev.names)
@@ -1857,22 +2424,32 @@ private theorem workerDeclarationLoop_full_postP
     (closed : DeclsClosed t ev) (holder : HolderOK t ev s.verdict_known s.native)
     (names : ∀ n, (n, true) ∈ s.native.contents.entries → n.val < arenaLen ev.names)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let body := Twin.Body.Kernel.check.check_declaration_loop t ev ctx s decl value isTheorem lim
-      body.eval body.entry q = .ok ((out, store, verdict), rest)) :
+    (run : let body := Twin.Body.Kernel.check.check_declaration_loop t ev ctx s decl value isTheorem lim mark none false none
+      body.eval body.entry q = .ok ((out, store, returned, returnedLim, capacity, saved, verdict), rest)) :
     TermsPhysOK out ∧ TermNamesIn out ev.names ∧ TermsPrefix t out ∧
       Layered.Stateful.TermsBackingKept t out ∧ Layered.Session.MapKeep t out ∧
       LevelMapBaseOK out ∧ HintIndexOK out.scope.hints out.scope ev.names ∧
       StorePhysOK store out.scope ev.names ∧ CheckedStoreOK out ev ctx store ∧
       (TermStringsUtf8 t → TermStringsUtf8 out) ∧
+      (∀ err, saved = some err → SettlementErrorOK t ev.names err) ∧
       (∀ err, verdict = .Err err → ErrorPhysOK err ev.names ∧
         (TermStringsUtf8 t → ∀ storage, errorStorage err = some storage →
           TermStringsUtf8 storage.terms)) := by
   dsimp only at run
   rw [Twin.Body.Kernel.check.check_declaration_loop.eq_body] at run
+  let base := t
+  have basePhys : TermsPhysOK base := phys
+  have baseFlat : LevelMapBaseOK base := flat
   refine Body.mutual_spec
     (spec := fun (_ : Unit) (p : WorkerDeclarationArgs) qc
-      (res : term.Terms × nbe.Store × WorkerResult) _ =>
-      let (t, ev, ctx, s, d, _value, _isThm, _) := p
+      (res : WorkerDeclarationResult) _ =>
+      let (t, ev, ctx, s, d, _value, _isThm, _, checkpoint, _, _, refusal) := p
+      base.checkpoint = .ok checkpoint → SeedOK base ev s →
+      EnvOK base ev ctx rows → DeclsClosed base ev →
+      TermsPrefix base t → Layered.Stateful.TermsBackingKept base t → Layered.Session.MapKeep base t →
+      TermNamesIn base ev.names → HintIndexOK base.scope.hints base.scope ev.names →
+      (TermStringsUtf8 base → TermStringsUtf8 t) →
+      (∀ err, refusal = some err → SettlementErrorOK base ev.names err) →
       ctx.live = false → TermsPhysOK t → TermNamesIn t ev.names →
       LevelMapBaseOK t → HintIndexOK t.scope.hints t.scope ev.names →
       StorePhysOK s t.scope ev.names →
@@ -1880,7 +2457,7 @@ private theorem workerDeclarationLoop_full_postP
       FlushNameKeysOK ev → ContextNamesIn ctx ev.names →
       (∀ p ∈ d.params.val, p.val < arenaLen ev.names) →
       KnownResolutions ev ctx ctx.known →
-      (∀ (t' : term.Terms), TermsPhysOK t' → TermsPrefix t t' → EnvOK t' ev ctx rows →
+      (∀ (t' : term.Terms), TermsPhysOK t' → TermsPrefix base t' → EnvOK t' ev ctx rows →
         ∀ n, (staticWorld t' ev ctx ctx.known).authorized n →
           NatReservedOK (staticWorld t' ev ctx ctx.known)) →
       (∃ G, StoreInv (staticWorld t ev ctx ctx.known) G s ev ∧
@@ -1889,19 +2466,24 @@ private theorem workerDeclarationLoop_full_postP
       DeclsClosed t ev → HolderOK t ev s.verdict_known s.native →
       (∀ n, (n, true) ∈ s.native.contents.entries → n.val < arenaLen ev.names) →
       AllReplies (LegalReply pureSessionProgram.closures o) qc →
-      TermsPhysOK res.1 ∧ TermNamesIn res.1 ev.names ∧ TermsPrefix t res.1 ∧
-        Layered.Stateful.TermsBackingKept t res.1 ∧ Layered.Session.MapKeep t res.1 ∧
+      TermsPhysOK res.1 ∧ TermNamesIn res.1 ev.names ∧ TermsPrefix base res.1 ∧
+        Layered.Stateful.TermsBackingKept base res.1 ∧ Layered.Session.MapKeep base res.1 ∧
         LevelMapBaseOK res.1 ∧ HintIndexOK res.1.scope.hints res.1.scope ev.names ∧
         StorePhysOK res.2.1 res.1.scope ev.names ∧ CheckedStoreOK res.1 ev ctx res.2.1 ∧
-        (TermStringsUtf8 t → TermStringsUtf8 res.1) ∧
-        (∀ err, res.2.2 = .Err err → ErrorPhysOK err ev.names ∧
-          (TermStringsUtf8 t → ∀ storage, errorStorage err = some storage →
+        (TermStringsUtf8 base → TermStringsUtf8 res.1) ∧
+        (∀ err, res.2.2.2.2.2.1 = some err → SettlementErrorOK base ev.names err) ∧
+        (∀ err, res.2.2.2.2.2.2 = .Err err → ErrorPhysOK err ev.names ∧
+          (TermStringsUtf8 base → ∀ storage, errorStorage err = some storage →
             TermStringsUtf8 storage.terms)))
-    _ ?_ () _ q (out, store, verdict) rest run
+    _ ?_ () _ q (out, store, returned, returnedLim, capacity, saved, verdict) rest run
+    checkpoint image envOK closed (.refl _) (workerBackingRefl _) (.refl _)
+    tNames hhint id (fun _ h => nomatch h)
     dead phys tNames flat hhint storePhys envOK envNames keys ctxNames paramNames
     knownRes safeNat ⟨G, storeInv, empty⟩
     key generation closed holder names legal
-  intro _ ⟨t, ev, ctx, store, d, value, isThm, lim⟩ calls ih q res rest run
+  intro _ ⟨t, ev, ctx, store, d, value, isThm, lim, checkpoint, pass, prior, refusal⟩ calls ih q res rest run
+    baseCp image baseEnv baseClosed basePre baseBack baseMap
+    baseNames baseHints inputStrings savedOK
     dead phys tNames flat hhint storePhys envOK envNames keys ctxNames paramNames
     knownRes safeNat ⟨G, storeInv, empty⟩
     key generation closed holder names legal
@@ -1914,6 +2496,8 @@ private theorem workerDeclarationLoop_full_postP
   obtain ⟨en₁, mode, run⟩ := bind_lift_ok run
   unfold nbe.Engine.native_on_demand at mode
   cases Result.ok_injective mode
+  obtain ⟨_, features, run⟩ := bind_lift_ok run
+  obtain ⟨wide, remaining, pool, rfl⟩ := workerFeatures features
   obtain ⟨configured, _, run⟩ := bind_lift_ok run
   obtain ⟨en₂, limited, run⟩ := bind_lift_ok run
   unfold nbe.Engine.limit_recursion at limited
@@ -1926,18 +2510,24 @@ private theorem workerDeclarationLoop_full_postP
   obtain ⟨_, cut⟩ := body_prefix _ _ typed
   have legalAfterTyped := allReplies_suffix (cut ▸ legal)
   obtain ⟨finished, finishRun, run⟩ := bind_lift_ok run
+  obtain ⟨observed, _, run⟩ := bind_lift_ok run
   obtain ⟨pending, _, run⟩ := bind_lift_ok run
-  obtain ⟨parts, partsEq, run⟩ := bind_lift_ok run
-  unfold nbe.Engine.into_parts at partsEq
-  cases Result.ok_injective partsEq
+  obtain ⟨action, mid, step, run⟩ := MBody.evalWith_bind_ok run
+  obtain ⟨legalNext, route⟩ := workerDispatch_spec (en := checked) (ev := ev) (ctx := ctx)
+    (lim := lim) (mark := checkpoint) (pass := pass) (refusal := refusal) (expired := prior || observed)
+    (finished := finished) (pending := pending)
+    legalAfterTyped step
+  obtain ⟨_, switch, run⟩ := bind_lift_ok run
   have safeNat0 : ∀ n, (staticWorld t ev ctx ctx.known).authorized n →
       NatReservedOK (staticWorld t ev ctx ctx.known) :=
-    safeNat t phys (Layered.Check.TermsPrefix.refl t) envOK
+    safeNat t phys basePre envOK
   obtain ⟨outer, ⟨G', Δ, inv, -, -, -⟩, sameT, sameEnv, sameCtx, knownEq,
     keyOut, nativeEq, genOut, noLocals⟩ :=
     workerEngine_seedP dead frozenRun phys envOK knownRes.knownOK safeNat0 storeInv empty key newRun
-  obtain ⟨invConfigured, outerConfigured⟩ := workerEngine_config_inv inv outer depth budget threshold
-  let start := { en with native := nbe.Native.OnDemand, depth_limit := depth, budget, region_at := threshold }
+  obtain ⟨invConfigured, outerConfigured⟩ := workerEngine_config_inv inv outer wide remaining pool depth budget threshold
+  let start := { en with
+    native := nbe.Native.OnDemand, wide_inference := wide, wide_remaining := remaining,
+    spine_search := pool, depth_limit := depth, budget, region_at := threshold }
   change Inv (engineWorld start) G' Δ start at invConfigured
   change OuterOK rows start at outerConfigured
   obtain ⟨sourceBudget, _, newSrc⟩ := workerEngine_new_normalize_budget_src dead newRun
@@ -2010,27 +2600,64 @@ private theorem workerDeclarationLoop_full_postP
     have h := checkedErrW startWorkerNames err herr
     exact ⟨checkedEnvEq ▸ h.1, h.2⟩
   rw [sameT] at checkedStrings checkedErr
-  cases pending with
-  | none =>
-    have done := (MBody.evalWith_lift_ok run).1
-    cases Result.ok_injective done
-    exact ⟨checkedPhys, checkedNames, checkedPre, checkedBack, checkedMap, checkedFlat,
-      checkedHints, checkedStorePhys, checkedStore, checkedStrings,
-      budget_finish_error_post finishRun checkedErr⟩
-  | some op =>
-    obtain ⟨⟨verdicts, writeBack⟩, writeBackRun, run⟩ := bind_lift_ok run
-    unfold nbe.Store.verdicts at writeBackRun
-    cases Result.ok_injective writeBackRun
-    obtain ⟨⟨settledDecls, terms, native'⟩, mid, authorized, run⟩ := bind_body_ok run
-    obtain ⟨_, cut⟩ := body_prefix _ _ authorized
-    have legalNext := allReplies_suffix (cut ▸ legalAfterTyped)
+  have checkedImage : SeedOK base ev checked.s :=
+    image.of_eq ((congrArg Prod.snd (check_typed_verdict_keyP legal typed)).trans
+      (workerEngine_new_key dead newRun).2)
+  have returnedPhys : StorePhysOK (handback checked.s) checked.t.scope ev.names :=
+    ⟨checkedStorePhys.termsIn, checkedStorePhys.names.lvlNames, checkedStorePhys.names.valNames⟩
+  have returnedStore := workerCheckedParts checkedStore
+  rcases route with done | ⟨_, cancelled, done⟩ | restart | ⟨_, _, terms, native', _, authLegal, authorized, again⟩
+  · subst action
+    cases Result.ok_injective switch
+    cases Result.ok_injective (MBody.evalWith_lift_ok run).1
+    refine ⟨checkedPhys, checkedNames, basePre.trans checkedPre, baseBack.trans checkedBack,
+      baseMap.trans checkedMap, checkedFlat, checkedHints, returnedPhys, returnedStore,
+      checkedStrings ∘ inputStrings, savedOK, ?_⟩
+    intro err hit
+    obtain ⟨he, strings⟩ := budget_finish_error_post finishRun checkedErr err hit
+    exact ⟨he, strings ∘ inputStrings⟩
+  · subst action
+    cases Result.ok_injective switch
+    cases Result.ok_injective (MBody.evalWith_lift_ok run).1
+    exact ⟨checkedPhys, checkedNames, basePre.trans checkedPre, baseBack.trans checkedBack,
+      baseMap.trans checkedMap, checkedFlat, checkedHints, returnedPhys, returnedStore,
+      checkedStrings ∘ inputStrings, savedOK, workerCancelled cancelled _ _⟩
+  · obtain ⟨fresh, selected, size, ⟨raw, _, _, rewindLegal, rewind, init, select⟩, choice⟩ := restart
+    have rewound := Leap.Host.Transfer.term.Terms.rewind_src checkedPhys.store.terms.store
+      checkedFlat rewindLegal rewind
+    obtain ⟨freshPhys, freshPre, freshBack, freshMap, freshFlat, arenas, cells,
+      freshEnv, freshClosed, freshImage, freshKey, freshStorePhys, freshStore⟩ :=
+      workerRewindState basePhys baseFlat baseEnv baseClosed checkedPhys (basePre.trans checkedPre)
+        (baseBack.trans checkedBack) (baseMap.trans checkedMap) baseCp rewound
+        checkedImage knownRes init select
+    obtain ⟨freshNames, freshHints, freshStrings⟩ := workerRetryNames basePhys freshPhys
+      baseNames baseHints freshPre freshBack arenas cells
+    rcases choice with ⟨next, again, saved⟩ | ⟨_, cancelled, done⟩
+    · subst action
+      cases Result.ok_injective switch
+      obtain ⟨gen, receipts, bounds, ghost, freshInv, freshEmpty⟩ := freshStore
+      have nextOK : ∀ err, next = some err → SettlementErrorOK base ev.names err := by
+        intro err eq
+        obtain ⟨he, strings⟩ := budget_finish_error_post finishRun checkedErr err (saved err eq)
+        exact (show SettlementErrorOK base ev.names err from ⟨he, strings ∘ inputStrings⟩)
+      exact ih () _ mid res rest (MBody.evalWith_call_ok run)
+        baseCp freshImage baseEnv baseClosed freshPre freshBack freshMap baseNames baseHints freshStrings nextOK
+        dead freshPhys freshNames freshFlat freshHints freshStorePhys freshEnv envNames keys ctxNames
+        paramNames knownRes safeNat ⟨ghost, freshInv, freshEmpty⟩ freshKey gen freshClosed receipts bounds legalNext
+    · subst action
+      cases Result.ok_injective switch
+      cases Result.ok_injective (MBody.evalWith_lift_ok run).1
+      exact ⟨freshPhys, freshNames, freshPre, freshBack, freshMap, freshFlat, freshHints, freshStorePhys,
+        freshStore, freshStrings, savedOK, workerCancelled cancelled _ _⟩
+  · subst action
+    cases Result.ok_injective switch
     have checkedKey : checked.s.verdict_known = ctx.known :=
-      (check_typed_verdict_knownP legal typed).trans (keyOut.trans key)
+      (congrArg Prod.fst (check_typed_verdict_keyP legal typed)).trans (keyOut.trans key)
     obtain ⟨checkedGen, checkedHolder, checkedBounds, G₂, checkedInv, checkedEmpty⟩ := checkedStore
     obtain ⟨termsPhys, termsPre, termsBack, termsMap, termsFlat, termsEnvOK, termsClosed,
       termsHolder, termsBounds, _, termsInv, termsArenas, termsLevelCells, termsNodeCells⟩ :=
       workerAuthorized_stepP dead checkedPhys checkedFlat checkedEnvOK keys.tables.2.1.base knownRes
-        checkedClosed checkedHolder checkedKey checkedInv legalAfterTyped authorized
+        checkedClosed checkedHolder checkedKey checkedInv authLegal authorized
     have termsNames : TermNamesIn terms ev.names :=
       ⟨fun i u hu => checkedNames.levels i u (by rw [← termsLevelCells]; exact hu),
        fun i nd hnd => checkedNames.nodes i nd (by rw [← termsNodeCells]; exact hnd)⟩
@@ -2040,21 +2667,60 @@ private theorem workerDeclarationLoop_full_postP
       ⟨StoreTermsIn.mono checkedStorePhys.termsIn
           (termLen_le_of_prefix checkedPhys.store.terms.store termsPhys.store.terms.store termsPre),
         ⟨checkedStorePhys.names.lvlNames, checkedStorePhys.names.valNames⟩⟩
-    obtain ⟨outPhys, outNames, outPre, outBack, outMap, outFlat, outHints,
-      outStorePhys, outChecked, outStrings, outErr⟩ :=
-      ih () _ mid res rest (MBody.evalWith_call_ok run)
-        dead termsPhys termsNames termsFlat termsHints termsStorePhys
-        termsEnvOK envNames keys ctxNames paramNames knownRes
-        (fun t' ht' hpre' => safeNat t' ht' ((checkedPre.trans termsPre).trans hpre'))
-        ⟨G₂, termsInv, checkedEmpty⟩
-        checkedKey checkedGen termsClosed (checkedKey.symm ▸ termsHolder) termsBounds
-        legalNext
     have stepStrings : TermStringsUtf8 t → TermStringsUtf8 terms := fun utf8 =>
       TermStringsUtf8.of_arenas checkedPhys termsPhys termsArenas (checkedStrings utf8)
-    exact ⟨outPhys, outNames, (checkedPre.trans termsPre).trans outPre,
-      (checkedBack.trans termsBack).trans outBack, (checkedMap.trans termsMap).trans outMap,
-      outFlat, outHints, outStorePhys, outChecked, fun utf8 => outStrings (stepStrings utf8),
-      fun err he => ⟨(outErr err he).1, fun utf8 => (outErr err he).2 (stepStrings utf8)⟩⟩
+    exact ih () _ mid res rest (MBody.evalWith_call_ok run)
+      baseCp (checkedImage.of_eq rfl) baseEnv baseClosed ((basePre.trans checkedPre).trans termsPre)
+      ((baseBack.trans checkedBack).trans termsBack) ((baseMap.trans checkedMap).trans termsMap)
+      baseNames baseHints (stepStrings ∘ inputStrings) savedOK
+      dead termsPhys termsNames termsFlat termsHints termsStorePhys termsEnvOK envNames keys ctxNames
+      paramNames knownRes safeNat ⟨G₂, termsInv, checkedEmpty⟩ checkedKey checkedGen termsClosed
+      (checkedKey.symm ▸ termsHolder) termsBounds legalNext
+
+/-- A full comparison always discards its temporary store. The final poll may
+interrupt even a successful check, and only the ordinary refusal or the
+attempt's own diagnostic can otherwise reach the formatter. -/
+private theorem workerRecovery_post {o : Option InputId} {q rest : Cursor pureSignature}
+    {base child fresh : term.Terms} {mark : term.TermsCheckpoint}
+    {ev : env.Environment} {ctx : synthetic.Context} {rows : U32 → Option env.Decl}
+    {st clean : nbe.Store} {lim : limits.Limits} {pass : Option Usize} {peak : Usize}
+    {ordinary : WorkerError} {attempt poll result : WorkerResult}
+    (phys : TermsPhysOK base) (flat : LevelMapBaseOK base)
+    (envOK : EnvOK base ev ctx rows) (closed : DeclsClosed base ev)
+    (names : TermNamesIn base ev.names) (hints : HintIndexOK base.scope.hints base.scope ev.names)
+    (checked : TermsPhysOK child) (afterFlat : LevelMapBaseOK child) (pre : TermsPrefix base child)
+    (back : Layered.Stateful.TermsBackingKept base child) (maps : Layered.Session.MapKeep base child)
+    (cp : base.checkpoint = .ok mark) (image : SeedOK base ev st)
+    (known : KnownResolutions ev ctx ctx.known)
+    (saved : SettlementErrorOK base ev.names ordinary)
+    (attemptOK : ∀ err, attempt = .Err err → SettlementErrorOK base ev.names err)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (reset : let b := Twin.Body.Kernel.check.rewind_pass child mark st ctx lim pass
+      b.eval b.entry q = .ok (((clean, peak, poll), fresh), rest))
+    (recovery : check.recovery_result ordinary attempt poll = .ok result) :
+    TermsPhysOK fresh ∧ TermNamesIn fresh ev.names ∧ TermsPrefix base fresh ∧
+      Layered.Stateful.TermsBackingKept base fresh ∧ Layered.Session.MapKeep base fresh ∧
+      LevelMapBaseOK fresh ∧ HintIndexOK fresh.scope.hints fresh.scope ev.names ∧
+      StorePhysOK clean fresh.scope ev.names ∧ CheckedStoreOK fresh ev ctx clean ∧
+      (TermStringsUtf8 base → TermStringsUtf8 fresh) ∧
+      (∀ err, result = .Err err → SettlementErrorOK base ev.names err) := by
+  obtain ⟨_, ⟨_, _, _, rewindLegal, rewind, init, select⟩, polled⟩ := workerRewind_spec legal reset
+  have rewindSrc := Leap.Host.Transfer.term.Terms.rewind_src checked.store.terms.store afterFlat rewindLegal rewind
+  obtain ⟨after, freshPre, freshBack, freshMap, freshFlat, arenas, cells, _, _, _, _, storePhys, store⟩ :=
+    workerRewindState phys flat envOK closed checked pre back maps cp rewindSrc image known init select
+  obtain ⟨freshNames, freshHints, strings⟩ :=
+    workerRetryNames phys after names hints freshPre freshBack arenas cells
+  refine ⟨after, freshNames, freshPre, freshBack, freshMap, freshFlat, freshHints, storePhys, store, strings, ?_⟩
+  intro err hit
+  rcases workerRecovery_result recovery with same | ⟨e, eq, source⟩
+  · exact attemptOK err (same.symm.trans hit)
+  cases eq
+  cases hit
+  rcases source with rfl | interrupted
+  · exact saved
+  rcases polled with pollOK | ⟨_, cancelled, eq⟩
+  · cases pollOK.symm.trans interrupted
+  · exact workerCancelled cancelled _ _ _ (eq.symm.trans interrupted)
 
 /-- Physical and store invariants for the job check on a legal cursor. -/
 theorem check_job_phys_frameP
@@ -2078,7 +2744,7 @@ theorem check_job_phys_frameP
     (hkeys : FlushNameKeysOK ev)
     (hsnap : EnvSnapshotOf ev s₀.env)
     (hst : StorePhysOK st t.scope ev.names)
-    (hpool : StorePoolEntryOK s₀ g.rows st)
+    (hpool : WorkerStoreOK s₀ g.rows st)
     (hctx : ContextNamesIn job.context ev.names)
     (hjobDecl : DeclNamesIn (arenaLen ev.names) job.decl)
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
@@ -2099,7 +2765,7 @@ theorem check_job_phys_frameP
   have selectedKey : selected.verdict_known = job.context.known := by rw [selectedFields]
   have selectedPhys := storePhysOK_for_context hst selectedSrc
   obtain ⟨envOK, knownRes, generation, holder, bounds, _, closed, G, inv, empty⟩ :=
-    workerSelectedStore_seed hrep hjobMem ht htEq hrows hkeys hsnap hpool selectedSrc
+    workerSelectedStore_seed hrep hjobMem ht htEq hrows hkeys hsnap hpool.1 selectedSrc
   have flat := hrep.phys.levelMapBase.of_mapKeep htEq.2.2
   obtain ⟨_, cut⟩ := body_prefix _ _ select
   have legal := allReplies_suffix (cut ▸ hq)
@@ -2116,7 +2782,15 @@ theorem check_job_phys_frameP
   obtain ⟨_, asserted, run⟩ := body_bind_lift_ok run
   have dead : job.context.live = false := by
     simpa using (Layered.Terms.massert_ok (b := (!job.context.live) = true) asserted)
-  obtain ⟨⟨mid, after, verdict⟩, loopTail, check, run⟩ := body_bind_ok run
+  obtain ⟨mark, checkpoint, run⟩ := body_bind_lift_ok run
+  obtain ⟨⟨mid, after, _, _, _, saved, attempt⟩, loopTail, check, run⟩ := body_bind_ok run
+  obtain ⟨_, cut⟩ := body_prefix _ _ check
+  have afterLegal := allReplies_suffix (cut ▸ legal)
+  obtain ⟨⟨finalTerms, finalStore, pass, verdict⟩, _, finalize, run⟩ := body_bind_ok run
+  obtain ⟨_, cut⟩ := body_prefix _ _ finalize
+  have formatLegal := allReplies_suffix (cut ▸ afterLegal)
+  obtain ⟨_, capacity, run⟩ := body_bind_lift_ok run
+  obtain ⟨size, rfl⟩ := workerCapacity (pass := pass) capacity
   obtain ⟨_, _, formatted, run⟩ := body_bind_ok run
   obtain ⟨ret, _⟩ := body_lift_ok run
   cases Result.ok_injective ret
@@ -2125,11 +2799,32 @@ theorem check_job_phys_frameP
       ∀ n, (staticWorld t' ev job.context job.context.known).authorized n →
         NatReservedOK (staticWorld t' ev job.context job.context.known) :=
     fun _ _ _ env' _ auth => auth.2.natReservedOK env' knownRes.knownOK
-  obtain ⟨outPhys, outNames, outPre, outBack, outMap, outFlat, outHints,
-    outStorePhys, outChecked, outStrings, loopErr⟩ :=
-    workerDeclarationLoop_full_postP dead ht hn flat hhint selectedPhys
+  have image := (workerForkSeed hrep hjobMem ht htEq hkeys hsnap hpool.2).of_eq (store_for_context_seed selectedSrc)
+  obtain ⟨midPhys, midNames, midPre, midBack, midMap, midFlat, midHints,
+    midStorePhys, midChecked, midStrings, savedOK, midErr⟩ :=
+    workerDeclarationLoop_full_postP checkpoint image dead ht hn flat hhint selectedPhys
       envOK hen hkeys hctx hjobDecl.2.1 knownRes safeNat inv empty selectedKey
       generation closed holder bounds legal check
+  have finalPost : TermsPhysOK finalTerms ∧ TermNamesIn finalTerms ev.names ∧ TermsPrefix t finalTerms ∧
+      Layered.Stateful.TermsBackingKept t finalTerms ∧ Layered.Session.MapKeep t finalTerms ∧
+      LevelMapBaseOK finalTerms ∧ HintIndexOK finalTerms.scope.hints finalTerms.scope ev.names ∧
+      StorePhysOK finalStore finalTerms.scope ev.names ∧ CheckedStoreOK finalTerms ev job.context finalStore ∧
+      (TermStringsUtf8 t → TermStringsUtf8 finalTerms) ∧
+      (∀ err, verdict = .Err err → SettlementErrorOK t ev.names err) := by
+    cases saved with
+    | none =>
+      cases Result.ok_injective (body_lift_ok finalize).1
+      exact ⟨midPhys, midNames, midPre, midBack, midMap, midFlat, midHints,
+        midStorePhys, midChecked, midStrings, midErr⟩
+    | some err =>
+      obtain ⟨⟨⟨_, _, _⟩, _⟩, _, reset, finalize⟩ := body_bind_ok finalize
+      obtain ⟨_, recovery, done⟩ := bind_eq_ok (body_lift_ok finalize).1
+      cases Result.ok_injective done
+      have seed := (workerDeclarationLoop_key dead selectedKey legal check).2
+      exact workerRecovery_post ht flat envOK closed hn hhint midPhys midFlat midPre midBack midMap
+        checkpoint (image.of_eq seed) knownRes (savedOK err rfl) midErr afterLegal reset recovery
+  obtain ⟨outPhys, outNames, outPre, outBack, outMap, outFlat, outHints,
+    outStorePhys, outChecked, outStrings, loopErr⟩ := finalPost
   have errPost : ∀ err, r = .Err err → ErrorPhysOK err ev.names ∧
       (TermStringsUtf8 t →
         ∀ storage, errorStorage err = some storage → TermStringsUtf8 storage.terms) := by
@@ -2140,9 +2835,6 @@ theorem check_job_phys_frameP
       intro _ impossible
       cases impossible
     | Err err =>
-      obtain ⟨_, cut⟩ := body_prefix _ _ check
-      have formatLegal : AllReplies (LegalReply pureSessionProgram.closures o) loopTail :=
-        allReplies_suffix (cut ▸ legal)
       obtain ⟨_, _, shape, formatted⟩ := body_bind_ok formatted
       obtain ⟨_, _, attach, formatted⟩ := body_bind_ok formatted
       obtain ⟨done, _⟩ := body_lift_ok formatted
@@ -2152,8 +2844,25 @@ theorem check_job_phys_frameP
       cases agrees
       exact declaration_error_format_postP outPhys outNames prior strings formatLegal shape attach
   exact ⟨outPhys, outNames, outPre, outBack, outMap, outFlat, outHints,
-    outStorePhys, outChecked, fun err he => (errPost err he).1, outStrings,
+    ⟨outStorePhys.termsIn, outStorePhys.names.lvlNames, outStorePhys.names.valNames⟩,
+    workerCheckedCapacity outChecked size _, fun err he => (errPost err he).1, outStrings,
     fun utf8 err he => (errPost err he).2 utf8⟩
+
+/-- The host selects the capacity reading. The accounting reset is independent
+of that reply and preserves the values, image and native receipts. -/
+private theorem workerFinishSize {s out : nbe.Store} {size : Usize}
+    {q rest : Cursor pureSignature}
+    (read : let b := Twin.Body.Kernel.nbe.Store.finish_job_size s
+      b.eval b.entry q = .ok ((size, out), rest)) :
+    ∃ usage, out = { s with discarded_peak := 0#usize, support := usage } := by
+  dsimp only at read
+  rw [Twin.Body.Kernel.nbe.Store.finish_job_size.eq_body] at read
+  obtain ⟨_, _, _, read⟩ := body_bind_ok read
+  obtain ⟨done, _⟩ := body_lift_ok read
+  obtain ⟨_, _, done⟩ := bind_eq_ok done
+  obtain ⟨usage, _, done⟩ := bind_eq_ok done
+  cases Result.ok_injective done
+  exact ⟨usage, rfl⟩
 
 /-- Physical invariants for a single worker check, with `JobCheckedOKP` on success. -/
 theorem check_one_phys_frameP
@@ -2179,7 +2888,7 @@ theorem check_one_phys_frameP
     (hkeys : FlushNameKeysOK ev)
     (hsnap : EnvSnapshotOf ev s₀.env)
     (hst : StorePhysOK st t.scope ev.names)
-    (hpool : StorePoolEntryOK s₀ g.rows st)
+    (hpool : WorkerStoreOK s₀ g.rows st)
     (hctx : ContextNamesIn job.context ev.names)
     (hcp : term.Terms.checkpoint t = .ok base)
     (hjobDecl : DeclNamesIn (arenaLen ev.names) job.decl)
@@ -2196,18 +2905,24 @@ theorem check_one_phys_frameP
   have afterLegal : AllReplies (LegalReply pureSessionProgram.closures o) after :=
     allReplies_suffix (cut ▸ hq)
   have didCheck := bodyAt_truncate (cut ▸ jobRun)
-  have key := check_job_verdict_knownP jobLegal didCheck
+  obtain ⟨key, seedEq⟩ := check_job_verdict_knownP jobLegal didCheck
+  have seed := hpool.2.of_eq seedEq
   have post := check_job_phys_frameP hrep hjobMem ht hn htEq hhint hrows hen hkeys hsnap
     hst hpool hctx hjobDecl jobLegal didCheck
   have childOK := post.terms
   have childLevelMap := checkedChildLevelMapBase hrep.phys.levelMapBase htEq post.mapKeep
   have childNames := post.names
   have pre := post.termsPrefix
-  have checkedPhys := post.store
-  have checkedOK := post.checked
-  obtain ⟨_, afterRead, read, run⟩ := body_bind_ok run
+  obtain ⟨⟨_, settled⟩, afterRead, read, run⟩ := body_bind_ok run
   obtain ⟨_, readCut⟩ := body_prefix _ _ read
   have afterLegal := allReplies_suffix (readCut ▸ afterLegal)
+  obtain ⟨usage, rfl⟩ := workerFinishSize read
+  let settled := { checked with discarded_peak := 0#usize, support := usage }
+  have checkedOK := workerCheckedCapacity post.checked 0#usize usage
+  have checkedPhys : StorePhysOK settled child.scope ev.names :=
+    ⟨post.store.termsIn, post.store.names.lvlNames, post.store.names.valNames⟩
+  have seed : SeedOK s₀.t s₀.env settled := seed.of_eq rfl
+  have key : settled.verdict_known = job.context.known := key
   obtain ⟨_, _, run⟩ := body_bind_lift_ok run
   obtain ⟨⟨action, budgetDone⟩, _, run⟩ := body_bind_lift_ok run
   dsimp only at run
@@ -2221,10 +2936,10 @@ theorem check_one_phys_frameP
     obtain ⟨_, _, done⟩ := bind_eq_ok done
     obtain ⟨decorated, contextRun, done⟩ := bind_eq_ok done
     cases Result.ok_injective done
-    obtain ⟨_, _, empty, untagged⟩ := store_default_spec defaulted
+    obtain ⟨_, _, empty, untagged, noSeed⟩ := store_default_spec defaulted
     refine ⟨childOK, childNames, pre, post.mapKeep, post.levelMapBase, post.hintIndex,
       storePhysOK_default defaulted,
-      .inl ⟨untagged, (fun _ _ _ mem => by simp [empty] at mem), ?_⟩,
+      ⟨.inl ⟨untagged, (fun _ _ _ mem => by simp [empty] at mem), ?_⟩, SeedOK.none noSeed⟩,
       (fun impossible => nomatch impossible), ?_, post.strings, ?_⟩
     · intro W reader
       exact ⟨_, (store_default_inv defaulted).1⟩
@@ -2246,7 +2961,7 @@ theorem check_one_phys_frameP
       exact ht.store.terms.freeBounds.baseLen
     have trimFrame {terms : term.Terms} {store : nbe.Store}
         (rewind : child.rewind base = .ok terms)
-        (trim : checked.release_values = .ok store ∨ checked.clear = .ok store) :
+        (trim : settled.release_values = .ok store ∨ settled.clear = .ok store) :
         CheckOnePost s₀ g t terms ev store job base o (.Ok ()) := by
       obtain ⟨termsOK, termsNames, eq, levels⟩ := terms_rewind_phys_frame ht hn childOK pre baseBound hcp rewind
       have flat : Layered.Session.MapKeep t terms :=
@@ -2263,7 +2978,7 @@ theorem check_one_phys_frameP
         · exact storePhysOK_clear clear
       exact ⟨termsOK, termsNames, TermsPrefix.of_arenasEq (Layered.Check.TermsPrefix.refl t) eq levels,
         flat, post.levelMapBase.of_mapKeep (terms_rewind_map_flat rewind), hints, storePhys,
-        workerCheckedPool hrep hjobMem ht childOK htEq pre hrows hkeys hsnap checkedOK key (.inr trim),
+        workerCheckedPool hrep hjobMem ht childOK htEq pre hrows hkeys hsnap checkedOK seed key (.inr trim),
         fun _ => ⟨fork, workerCheckpointEqual ht termsOK eq levels hcp, verified⟩,
         (fun _ e => nomatch e), TermStringsUtf8.of_arenas ht termsOK eq, fun _ _ e => nomatch e⟩
     have replayRewind {p tail : Cursor pureSignature} {out : term.Terms}
@@ -2272,7 +2987,7 @@ theorem check_one_phys_frameP
           b.eval b.entry p = .ok (out, tail)) : child.rewind base = .ok out :=
       Leap.Host.Transfer.term.Terms.rewind_src childOK.store.terms.store
         childLevelMap legal run
-    have clearFrame (run : let b := (Twin.Body.Kernel.nbe.Store.clear checked).bind (fun store =>
+    have clearFrame (run : let b := (Twin.Body.Kernel.nbe.Store.clear settled).bind (fun store =>
             (Twin.Body.Kernel.term.Terms.rewind child base).bind (fun terms =>
               Body.lift (Result.ok ((terms, store, core.result.Result.Ok ()), budgetDone))))
         b.eval b.entry afterRead = .ok (((t', st', r), budget'), rest)) :
@@ -2312,7 +3027,7 @@ theorem check_one_phys_frameP
         have levelCell := arenaCell_agree ht.levels.mem childOK.levels.mem levels
         refine ⟨childOK, childNames, pre, post.mapKeep, post.levelMapBase, post.hintIndex,
           ⟨checkedPhys.termsIn.mono ?_, checkedPhys.names⟩,
-          workerCheckedPool hrep hjobMem ht childOK htEq pre hrows hkeys hsnap checkedOK key
+          workerCheckedPool hrep hjobMem ht childOK htEq pre hrows hkeys hsnap checkedOK seed key
             (.inl ⟨rfl, eq, levelCell⟩),
           fun _ => ⟨fork, checkedCp, verified⟩, (fun _ e => nomatch e), post.strings, fun _ _ e => nomatch e⟩
         exact Nat.le_of_eq (fork.1.2.2.1.trans htEq.1.2.2.1)
@@ -2390,7 +3105,7 @@ theorem check_positions_phys_soundP
     (hkeys : FlushNameKeysOK ev)
     (hsnap : EnvSnapshotOf ev s₀.env)
     (hst : StorePhysOK st t.scope ev.names)
-    (hpool : StorePoolEntryOK s₀ g.rows st)
+    (hpool : WorkerStoreOK s₀ g.rows st)
     (hcp : term.Terms.checkpoint t = .ok base)
     (hjobs : ∀ j ∈ jobs.val, ContextNamesIn j.context ev.names ∧
       DeclNamesIn (arenaLen ev.names) j.decl)
@@ -2398,7 +3113,7 @@ theorem check_positions_phys_soundP
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (hrun : bodyAt (Leap.Host.Twin.Body.Kernel.parse.check_positions t ev st jobs order seg covered base budget) q = .ok ((t', st', r), covered', budget')) :
     TermsPhysOK t' ∧ TermNamesIn t' ev.names ∧ TermsPrefix t t' ∧
-    StorePhysOK st' s₀.t.scope ev.names ∧ StorePoolEntryOK s₀ g.rows st' ∧
+    StorePhysOK st' s₀.t.scope ev.names ∧ WorkerStoreOK s₀ g.rows st' ∧
     CoveredJobsCheckedP o s₀ g.rows ev jobs.val order.val covered'.val ∧
     (r = .Ok () → TermsForkEq t' t ∧ term.Terms.checkpoint t' = .ok base) ∧
     (∀ idx err, r = .Err (idx, err) → ErrorPhysOK err ev.names) ∧
@@ -2422,12 +3137,12 @@ theorem check_positions_phys_soundP
     js = jobs → ord = order → env = ev →
     TermsPhysOK terms → TermNamesIn terms ev.names → TermsForkEq terms t →
     HintIndexOK terms.scope.hints terms.scope ev.names →
-    StorePhysOK store terms.scope ev.names → StorePoolEntryOK s₀ g.rows store →
+    StorePhysOK store terms.scope ev.names → WorkerStoreOK s₀ g.rows store →
     term.Terms.checkpoint terms = Result.ok cp →
     CoveredJobsCheckedP o s₀ g.rows ev jobs.val order.val cov.val →
     AllReplies (LegalReply pureSessionProgram.closures o) cursor →
     TermsPhysOK out.1 ∧ TermNamesIn out.1 ev.names ∧ TermsPrefix t out.1 ∧
-    StorePhysOK out.2.1 s₀.t.scope ev.names ∧ StorePoolEntryOK s₀ g.rows out.2.1 ∧
+    StorePhysOK out.2.1 s₀.t.scope ev.names ∧ WorkerStoreOK s₀ g.rows out.2.1 ∧
     CoveredJobsCheckedP o s₀ g.rows ev jobs.val order.val out.2.2.2.1.val ∧
     (out.2.2.1 = core.result.Result.Ok () → TermsForkEq out.1 t ∧ term.Terms.checkpoint out.1 = Result.ok cp) ∧
     (∀ idx err, out.2.2.1 = core.result.Result.Err (idx, err) → ErrorPhysOK err ev.names) ∧
@@ -2556,7 +3271,7 @@ private theorem workerLoop_frame {R : Type}
     (hkeys : FlushNameKeysOK state.env)
     (hsnap : EnvSnapshotOf state.env s₀.env)
     (hst : StorePhysOK state.store state.terms.scope state.env.names)
-    (hpool : StorePoolEntryOK s₀ g.rows state.store)
+    (hpool : WorkerStoreOK s₀ g.rows state.store)
     (hcp : term.Terms.checkpoint state.terms = .ok state.base)
     (hjobs : ∀ j ∈ state.jobs.val, ContextNamesIn j.context state.env.names ∧
       DeclNamesIn (arenaLen state.env.names) j.decl)
@@ -2570,7 +3285,7 @@ private theorem workerLoop_frame {R : Type}
       state.ranges, state.terms, state.env, state.store, state.base, prog, alloc.vec.Vec.new _)
       body.eval body.entry q = .ok ((t', st', r, ranges', prog', covered), rest)) :
     StorePhysOK st' s₀.t.scope state.env.names ∧
-    StorePoolEntryOK s₀ g.rows st' ∧
+    WorkerStoreOK s₀ g.rows st' ∧
     CoveredJobsCheckedP o s₀ g.rows state.env state.jobs.val state.order.val covered.val ∧
     (∀ idx err, r = .Err (idx, err) → ErrorPhysOK err state.env.names) ∧
     (TermStringsUtf8 s₀.t → ∀ idx err, r = .Err (idx, err) →
@@ -2581,11 +3296,11 @@ private theorem workerLoop_frame {R : Type}
     jobs = state.jobs → order = state.order → env = state.env →
     TermsPhysOK terms → TermNamesIn terms state.env.names → TermsForkEq terms s₀.t →
     HintIndexOK terms.scope.hints terms.scope state.env.names →
-    StorePhysOK store terms.scope state.env.names → StorePoolEntryOK s₀ g.rows store →
+    StorePhysOK store terms.scope state.env.names → WorkerStoreOK s₀ g.rows store →
     term.Terms.checkpoint terms = Result.ok cp →
     CoveredJobsCheckedP o s₀ g.rows state.env state.jobs.val state.order.val covered.val →
     AllReplies (LegalReply pureSessionProgram.closures o) cursor →
-    StorePhysOK out.2.1 s₀.t.scope state.env.names ∧ StorePoolEntryOK s₀ g.rows out.2.1 ∧
+    StorePhysOK out.2.1 s₀.t.scope state.env.names ∧ WorkerStoreOK s₀ g.rows out.2.1 ∧
     CoveredJobsCheckedP o s₀ g.rows state.env state.jobs.val state.order.val out.2.2.2.2.2.val ∧
     (∀ idx err, out.2.2.1 = core.result.Result.Err (idx, err) → ErrorPhysOK err state.env.names) ∧
     (TermStringsUtf8 s₀.t → ∀ idx err, out.2.2.1 = core.result.Result.Err (idx, err) →
@@ -2662,7 +3377,7 @@ theorem worker_catch_cursor_soundP
     (hkeys : FlushNameKeysOK state.env)
     (hsnap : EnvSnapshotOf state.env s₀.env)
     (hst : StorePhysOK state.store state.terms.scope state.env.names)
-    (hpool : StorePoolEntryOK s₀ g.rows state.store)
+    (hpool : WorkerStoreOK s₀ g.rows state.store)
     (hcp : term.Terms.checkpoint state.terms = .ok state.base)
     (hjobs : ∀ j ∈ state.jobs.val, ContextNamesIn j.context state.env.names ∧
       DeclNamesIn (arenaLen state.env.names) j.decl)
@@ -2670,7 +3385,7 @@ theorem worker_catch_cursor_soundP
     (hrun : pureSessionProgram.closures.catchRun .workerCursor (state, prog, ()) q =
       .ok (((r, st', covered), prog'), [])) :
     StorePhysOK st' s₀.t.scope state.env.names ∧
-    StorePoolEntryOK s₀ g.rows st' ∧
+    WorkerStoreOK s₀ g.rows st' ∧
     CoveredJobsCheckedP o s₀ g.rows state.env state.jobs.val state.order.val covered.val ∧
     (∀ idx err, r = .Err (idx, err) → ErrorPhysOK err state.env.names) ∧
     (TermStringsUtf8 s₀.t → ∀ idx err, r = .Err (idx, err) →
@@ -2716,7 +3431,7 @@ theorem worker_catch_shared_soundP
     (hkeys : FlushNameKeysOK state.env)
     (hsnap : EnvSnapshotOf state.env s₀.env)
     (hst : StorePhysOK state.store state.terms.scope state.env.names)
-    (hpool : StorePoolEntryOK s₀ g.rows state.store)
+    (hpool : WorkerStoreOK s₀ g.rows state.store)
     (hcp : term.Terms.checkpoint state.terms = .ok state.base)
     (hjobs : ∀ j ∈ state.jobs.val, ContextNamesIn j.context state.env.names ∧
       DeclNamesIn (arenaLen state.env.names) j.decl)
@@ -2724,7 +3439,7 @@ theorem worker_catch_shared_soundP
     (hrun : pureSessionProgram.closures.catchRun .workerShared (state, prog, ()) q =
       .ok (((r, st', covered), prog'), [])) :
     StorePhysOK st' s₀.t.scope state.env.names ∧
-    StorePoolEntryOK s₀ g.rows st' ∧
+    WorkerStoreOK s₀ g.rows st' ∧
     CoveredJobsCheckedP o s₀ g.rows state.env state.jobs.val state.order.val covered.val ∧
     (∀ idx err, r = .Err (idx, err) → ErrorPhysOK err state.env.names) ∧
     (TermStringsUtf8 s₀.t → ∀ idx err, r = .Err (idx, err) →
@@ -2756,7 +3471,7 @@ private theorem worker_panic_outcome {o : Option InputId} {s₀ : parse.Input}
     (plain : errorStorage err = none) :
     WorkerOutcomeOKP o s₀ rows batch
       (.Err (idx, err), st, large, true, alloc.vec.Vec.new _) := by
-  obtain ⟨_, _, empty, untagged⟩ := store_default_spec fresh
+  obtain ⟨_, _, empty, untagged, _⟩ := store_default_spec fresh
   refine ⟨storePhysOK_default fresh, .inl ⟨untagged, (fun _ _ _ mem => by simp [empty] at mem), ?_⟩,
     by simp [CoveredJobsCheckedP, alloc.vec.Vec.new], ?_, ?_⟩
   · intro W reader
@@ -2792,8 +3507,8 @@ theorem work_run_soundP {o : Option InputId} {s₀ : parse.Input} {k : Model.K} 
     have orderRead : work.order = os := Result.ok_injective hos
     subst ev js os
     first
-    | rw [Twin.Body.Kernel.parse.worker_entry.i463611463.LeapRefinement.Host.Twin.Bodies.L037_0.eq_body] at run
-    | rw [Twin.Body.Kernel.parse.worker_entry.i443521468.LeapRefinement.Host.Twin.Bodies.L037_0.eq_body] at run
+    | rw [Twin.Body.Kernel.parse.worker_entry.i463611463.LeapRefinement.Host.Twin.Bodies.L038_0.eq_body] at run
+    | rw [Twin.Body.Kernel.parse.worker_entry.i443521468.LeapRefinement.Host.Twin.Bodies.L038_0.eq_body] at run
   all_goals
     obtain ⟨base, cp, run⟩ := body_bind_lift_ok run
     obtain ⟨budget, _, run⟩ := body_bind_lift_ok run
@@ -2813,14 +3528,14 @@ theorem work_run_soundP {o : Option InputId} {s₀ : parse.Input} {k : Model.K} 
         have result := sound (by simpa only [alloc.vec.Vec.deref, Slice.from_val] using jobsSub)
           terms names fork hints rows envNames keys snap store pool cp
           (by simpa only [alloc.vec.Vec.deref, Slice.from_val] using checked)
-        simpa only [alloc.vec.Vec.deref, Slice.from_val] using result
+        exact ⟨result.1, result.2.1.1, by simpa only [alloc.vec.Vec.deref, Slice.from_val] using result.2.2⟩
       | catchErr =>
         obtain ⟨err, errSrc, tail⟩ := body_bind_lift_ok tail
         obtain ⟨st, _, defaultRun, tail⟩ := body_bind_ok tail
         obtain ⟨hout, _⟩ := Leap.Host.PureRun.body_lift_ok tail
         cases Result.ok_injective hout
         exact worker_panic_outcome (Leap.Host.Transfer.nbe.Store.Insts.CoreDefaultDefault.default_src (Leap.Host.PureRun.SimpleReplies.allLegal hrest) defaultRun)
-          (error_str_fact s₀.t errSrc)
+          (diagnostic_str_fact s₀.t errSrc)
 
 /-- Physical growth and field transport shared by the session and module wrappers. -/
 structure FlushFrame (s out : parse.Input) (g : RepGhost) : Prop where
@@ -3233,14 +3948,14 @@ theorem recheck_run_phys_frameP
     (hkeys : FlushNameKeysOK state.batch.env)
     (hsnap : EnvSnapshotOf state.batch.env s₀.env)
     (hst : StorePhysOK state.store state.terms.scope state.batch.env.names)
-    (hpool : StorePoolEntryOK s₀ g.rows state.store)
+    (hpool : WorkerStoreOK s₀ g.rows state.store)
     (hcp : term.Terms.checkpoint state.terms = .ok state.base)
     (hjobs : ∀ j ∈ state.batch.jobs.val, ContextNamesIn j.context state.batch.env.names ∧
       DeclNamesIn (arenaLen state.batch.env.names) j.decl)
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (hrun : bodyAt (Leap.Host.Twin.Body.Kernel.parse.recheck_run state prog) q = .ok ((oerr, st'), prog')) :
     StorePhysOK st' s₀.t.scope state.batch.env.names ∧
-    StorePoolEntryOK s₀ g.rows st' ∧
+    WorkerStoreOK s₀ g.rows st' ∧
     (∀ idx err, oerr = some (idx, err) → ErrorPhysOK err state.batch.env.names) ∧
     (TermStringsUtf8 s₀.t → ∀ idx err, oerr = some (idx, err) →
       ∀ storage, errorStorage err = some storage → TermStringsUtf8 storage.terms) := by
@@ -3260,10 +3975,10 @@ theorem recheck_run_phys_frameP
     TermsForkEq args.2.1 s₀.t →
     HintIndexOK args.2.1.scope.hints args.2.1.scope state.batch.env.names →
     StorePhysOK args.2.2.1 args.2.1.scope state.batch.env.names →
-    StorePoolEntryOK s₀ g.rows args.2.2.1 →
+    WorkerStoreOK s₀ g.rows args.2.2.1 →
     term.Terms.checkpoint args.2.1 = .ok args.2.2.2.2.2.1 →
     AllReplies (LegalReply pureSessionProgram.closures o) cursor →
-    StorePhysOK out.2.1 s₀.t.scope state.batch.env.names ∧ StorePoolEntryOK s₀ g.rows out.2.1 ∧
+    StorePhysOK out.2.1 s₀.t.scope state.batch.env.names ∧ WorkerStoreOK s₀ g.rows out.2.1 ∧
     (∀ idx err, out.1 = some (idx, err) → ErrorPhysOK err state.batch.env.names) ∧
     (TermStringsUtf8 s₀.t → ∀ idx err, out.1 = some (idx, err) →
       ∀ storage, errorStorage err = some storage → TermStringsUtf8 storage.terms)
@@ -3346,30 +4061,12 @@ private theorem pooled_store_src {o : Option InputId} {q rest : Cursor pureSigna
   dsimp only at run
   rw [Twin.Body.Kernel.parse.Input.pooled_store.eq_body] at run
   obtain ⟨⟨old, stores⟩, pop, run⟩ := body_bind_lift_ok run
+  obtain ⟨_, copy, run⟩ := body_bind_lift_ok run
+  obtain ⟨_, _, pool, run⟩ := body_bind_ok run
+  have pooled := Leap.Host.Transfer.nbe.Store.pooled_src legal pool
   unfold parse.Input.pooled_store
-  rw [pop, bind_ok]
-  cases old with
-  | none =>
-    obtain ⟨copy, clone, run⟩ := body_bind_lift_ok run
-    obtain ⟨st', _, storeRun, tailRun⟩ := body_bind_ok run
-    rw [Twin.Body.Kernel.nbe.Store.with_verdicts.eq_body] at storeRun
-    obtain ⟨_, _, defaultRun, storeTail⟩ := body_bind_ok storeRun
-    have defaultSrc := Leap.Host.Transfer.nbe.Store.Insts.CoreDefaultDefault.default_src legal defaultRun
-    obtain ⟨storeOut, _⟩ := Leap.Host.PureRun.body_lift_ok storeTail
-    obtain ⟨out, _⟩ := Leap.Host.PureRun.body_lift_ok tailRun
-    have created : nbe.Store.with_verdicts s.base_verdicts.1 copy = .ok st' := by
-      unfold nbe.Store.with_verdicts
-      rw [defaultSrc, bind_ok]
-      exact storeOut
-    change Std.bind (std.collections.hash.map.HashMap.Insts.CoreCloneClone.clone
-      core.clone.CloneU32 core.clone.CloneBool rustc_hash.FxBuildHasher.Insts.CoreCloneClone
-      core.clone.CloneGlobal s.base_verdicts.2) (fun hm =>
-        Std.bind (nbe.Store.with_verdicts s.base_verdicts.1 hm) fun store =>
-          Result.ok (store, { s with stores := stores })) = _
-    rw [clone, bind_ok, created, bind_ok]
-    exact out
-  | some st' =>
-    exact (Leap.Host.PureRun.body_lift_ok run).1
+  simp only [pop, bind_ok, Aeneas.Std.uncurry_apply_pair, copy, pooled]
+  exact (body_lift_ok run).1
 
 private theorem deadContext_names_in {ev : env.Environment} {ctx : synthetic.Context}
     (dead : ctx.live = false) (known : KnownResolutions ev ctx ctx.known)
@@ -3639,7 +4336,7 @@ resume_proof recheck_phys_frame_proof := by
       refine ⟨act.withPool remaining, ?_⟩
       intro e he
       cases Option.some.inj he
-      have storage : errorStorage err = none := error_str_fact s₀.t plain
+      have storage : errorStorage (.Internal err) = none := diagnostic_str_fact s₀.t plain
       exact SettlementErrorOK.without_storage storage
     case' catchOk _ _ _ _ result caughtRun caught =>
       obtain ⟨childPhys, childNames, sameNodes, sameLevels, _, _, _, _, _, _⟩ :=
@@ -3703,7 +4400,7 @@ finish_proof recheck_phys_frame_proof := by
     · exact remaining st mem
     · have eq := List.mem_singleton.mp mem
       subst st
-      refine ⟨pooled, storePhysOK_mono core.terms.store.terms.store core.terms.store.terms.store
+      refine ⟨pooled.1, storePhysOK_mono core.terms.store.terms.store core.terms.store.terms.store
         act.batchEnvKeys.tables.1 core.keys.tables.1 physical (Layered.Check.TermsPrefix.refl _) ?_⟩
       exact ⟨by rw [act.batchEnvSnap.2.2.1], by rw [act.batchEnvSnap.2.2.2]⟩
   refine ⟨act.withPool poolOK, ?_⟩
@@ -3819,7 +4516,7 @@ private theorem settle_worker_outcomeP {o : Option InputId} {s₀ : parse.Input}
   | none =>
     obtain ⟨err, herr, hcall⟩ := bind_eq_ok hcall
     cases Result.ok_injective hcall
-    have plain : errorStorage err = none := error_str_fact s₀.t herr
+    have plain : errorStorage (.Internal err) = none := diagnostic_str_fact s₀.t herr
     refine ⟨by simp, by simp [CoveredJobsCheckedP, alloc.vec.Vec.new], ?_, ?_⟩
     · intro idx e hf
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj hf)
@@ -4210,7 +4907,7 @@ theorem settle_batch_loop_frameP
         apply hreg worker (hcons ▸ List.mem_cons_of_mem _ hw) work
         exact hsub _ hwork
 local notation "settleMapError" =>
-  Leap.Host.Twin.Body.Kernel.core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1.i355998548.LeapRefinement.Host.Twin.Bodies.L039_0
+  Leap.Host.Twin.Body.Kernel.core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1.i355998548.LeapRefinement.Host.Twin.Bodies.L040_0
 
 private theorem settle_batch_exitP
     {o : Option InputId} {used rest : Cursor pureSignature} {σ σ' : ReplyState}
@@ -4348,11 +5045,11 @@ private theorem settle_batch_exitP
               rw [List.getElem?_eq_getElem inside]
               exact congrArg some (seenTrue _ (List.getElem_mem inside))) hit
           · obtain ⟨_, text, htail⟩ := htail.lift_bind
-            exact finishErr active (noStorage _ (error_str_fact s₀.t text)) legal htail
+            exact finishErr active (noStorage (.Internal _) (diagnostic_str_fact s₀.t text)) legal htail
         · obtain ⟨_, text, htail⟩ := htail.lift_bind
-          exact finishErr active (noStorage _ (error_str_fact s₀.t text)) legal htail
+          exact finishErr active (noStorage (.Internal _) (diagnostic_str_fact s₀.t text)) legal htail
       · obtain ⟨_, text, htail⟩ := htail.lift_bind
-        exact finishErr active (noStorage _ (error_str_fact s₀.t text)) legal htail
+        exact finishErr active (noStorage (.Internal _) (diagnostic_str_fact s₀.t text)) legal htail
 
 private theorem released_spelling_agree {a b : parse.Input} (hE : EnvAgrees b.env a.env)
     (hloc : b.views.local = a.views.local) (hcur : b.views.current = a.views.current)
@@ -4790,7 +5487,7 @@ private theorem settleMapError_frameP
     FlushFrame s₀ { released with t := post } g ∧
       (r = .Ok () → verdict = .Ok () ∧ post = released.t) := by
   obtain ⟨rest, run⟩ := of_bodyAt run
-  rw [Twin.Body.Kernel.core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1.i355998548.LeapRefinement.Host.Twin.Bodies.L039_0.eq_body] at run
+  rw [Twin.Body.Kernel.core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1.i355998548.LeapRefinement.Host.Twin.Bodies.L040_0.eq_body] at run
   cases verdict with
   | Ok u =>
     obtain ⟨out, ret, run⟩ := body_bind_lift_ok run
@@ -5233,18 +5930,18 @@ local macro "replay_arena_freeze" kind:term " with " appendSource:ident " using 
 private theorem base_append_level_src {base : storage.Base (level_ast.Univ)}
     {tail : alloc.vec.Vec (level_ast.Univ)} {q rest : Cursor pureSignature}
     {out : storage.Base (level_ast.Univ) × alloc.vec.Vec (level_ast.Univ)}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i2962644282.LeapRefinement.Host.Twin.Bodies.L000_11 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i2962644282.LeapRefinement.Host.Twin.Bodies.L000_10 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append .level using Twin.Body.Kernel.storage.Base.append.i2962644282.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body
+  replay_base_append .level using Twin.Body.Kernel.storage.Base.append.i2962644282.LeapRefinement.Host.Twin.Bodies.L000_10.eq_body
 
 private theorem arena_freeze_level_src {o : Option InputId} {a : verified_arena.Arena (level_ast.Univ)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (level_ast.Univ)}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i2547216067.LeapRefinement.Host.Twin.Bodies.L000_11 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i2547216067.LeapRefinement.Host.Twin.Bodies.L000_10 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze .levelBase with base_append_level_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i2547216067.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body
+  replay_arena_freeze .levelBase with base_append_level_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i2547216067.LeapRefinement.Host.Twin.Bodies.L000_10.eq_body
 
 private theorem free_tail_loop_src {o : Option InputId} {q rest : Cursor pureSignature}
     {s out : scope_backend.Storage} {start stop i : Usize}
@@ -5268,9 +5965,8 @@ private theorem free_tail_loop_src {o : Option InputId} {q rest : Cursor pureSig
   by_cases inside : index < upper
   · replace run := (evalWith_dite_pos inside).symm.trans run
     obtain ⟨node, mid, read, run⟩ := bind_body_ok run
-    have readSource : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-        scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord inp.packed index = .ok node :=
-      Leap.Host.Accessors.arena_index_transfer .PackedNode (a := inp.packed) (i := index) hf legal read
+    have readSource : scope_backend.Storage.packed_uncached inp index = .ok node :=
+      Leap.Host.Transfer.scope_backend.Storage.packed_uncached_src hf legal read
     obtain ⟨front, eq⟩ := body_prefix _ _ read
     have afterRead : AllReplies (LegalReply pureSessionProgram.closures o) mid := by
       rw [eq] at legal
@@ -5342,18 +6038,18 @@ private theorem universes_freeze_src {o : Option InputId} {q rest : Cursor pureS
 private theorem base_append_packed_src {base : storage.Base (scope_backend.PackedNode)}
     {tail : alloc.vec.Vec (scope_backend.PackedNode)} {q rest : Cursor pureSignature}
     {out : storage.Base (scope_backend.PackedNode) × alloc.vec.Vec (scope_backend.PackedNode)}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i2092928578.LeapRefinement.Host.Twin.Bodies.L002_6 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i2092928578.LeapRefinement.Host.Twin.Bodies.L003_6 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append .packed using Twin.Body.Kernel.storage.Base.append.i2092928578.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_base_append .packed using Twin.Body.Kernel.storage.Base.append.i2092928578.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem arena_freeze_packed_src {o : Option InputId} {a : verified_arena.Arena (scope_backend.PackedNode)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (scope_backend.PackedNode)}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i3142323339.LeapRefinement.Host.Twin.Bodies.L002_6 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i3142323339.LeapRefinement.Host.Twin.Bodies.L003_6 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze .packedBase with base_append_packed_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i3142323339.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_arena_freeze .packedBase with base_append_packed_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i3142323339.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem base_append_pair_src {base : storage.Base (Array U32 2#usize)}
     {tail : alloc.vec.Vec (Array U32 2#usize)} {q rest : Cursor pureSignature}
@@ -5374,66 +6070,66 @@ private theorem arena_freeze_pair_src {o : Option InputId} {a : verified_arena.A
 private theorem base_append_level_args_src {base : storage.Base (U32)}
     {tail : alloc.vec.Vec (U32)} {q rest : Cursor pureSignature}
     {out : storage.Base (U32) × alloc.vec.Vec (U32)}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i1315402836.LeapRefinement.Host.Twin.Bodies.L002_6 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i1315402836.LeapRefinement.Host.Twin.Bodies.L003_6 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append .levelArgs using Twin.Body.Kernel.storage.Base.append.i1315402836.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_base_append .levelArgs using Twin.Body.Kernel.storage.Base.append.i1315402836.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem arena_freeze_level_args_src {o : Option InputId} {a : verified_arena.Arena (U32)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (U32)}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i82244405.LeapRefinement.Host.Twin.Bodies.L002_6 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i82244405.LeapRefinement.Host.Twin.Bodies.L003_6 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze .levelArgsBase with base_append_level_args_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i82244405.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_arena_freeze .levelArgsBase with base_append_level_args_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i82244405.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem base_append_wide_masks_src {base : storage.Base (U64)}
     {tail : alloc.vec.Vec (U64)} {q rest : Cursor pureSignature}
     {out : storage.Base (U64) × alloc.vec.Vec (U64)}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i590386116.LeapRefinement.Host.Twin.Bodies.L002_6 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i590386116.LeapRefinement.Host.Twin.Bodies.L003_5 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append .wideMasks using Twin.Body.Kernel.storage.Base.append.i590386116.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_base_append .wideMasks using Twin.Body.Kernel.storage.Base.append.i590386116.LeapRefinement.Host.Twin.Bodies.L003_5.eq_body
 
 private theorem arena_freeze_wide_masks_src {o : Option InputId} {a : verified_arena.Arena (U64)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (U64)}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i3878722405.LeapRefinement.Host.Twin.Bodies.L002_6 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i3878722405.LeapRefinement.Host.Twin.Bodies.L003_6 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze .wideMasksBase with base_append_wide_masks_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i3878722405.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_arena_freeze .wideMasksBase with base_append_wide_masks_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i3878722405.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem base_append_nats_src {base : storage.Base (alloc.sync.Arc num_bigint.biguint.BigUint)}
     {tail : alloc.vec.Vec (alloc.sync.Arc num_bigint.biguint.BigUint)} {q rest : Cursor pureSignature}
     {out : storage.Base (alloc.sync.Arc num_bigint.biguint.BigUint) × alloc.vec.Vec (alloc.sync.Arc num_bigint.biguint.BigUint)}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i3149401678.LeapRefinement.Host.Twin.Bodies.L002_6 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i3149401678.LeapRefinement.Host.Twin.Bodies.L003_6 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append .nats using Twin.Body.Kernel.storage.Base.append.i3149401678.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_base_append .nats using Twin.Body.Kernel.storage.Base.append.i3149401678.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem arena_freeze_nats_src {o : Option InputId} {a : verified_arena.Arena (alloc.sync.Arc num_bigint.biguint.BigUint)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (alloc.sync.Arc num_bigint.biguint.BigUint)}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i3901739823.LeapRefinement.Host.Twin.Bodies.L002_6 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i3901739823.LeapRefinement.Host.Twin.Bodies.L003_6 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze .natsBase with base_append_nats_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i3901739823.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_arena_freeze .natsBase with base_append_nats_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i3901739823.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem base_append_strs_src {base : storage.Base (alloc.sync.Arc String)}
     {tail : alloc.vec.Vec (alloc.sync.Arc String)} {q rest : Cursor pureSignature}
     {out : storage.Base (alloc.sync.Arc String) × alloc.vec.Vec (alloc.sync.Arc String)}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i3031011712.LeapRefinement.Host.Twin.Bodies.L002_6 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i3031011712.LeapRefinement.Host.Twin.Bodies.L003_5 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append .strs using Twin.Body.Kernel.storage.Base.append.i3031011712.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_base_append .strs using Twin.Body.Kernel.storage.Base.append.i3031011712.LeapRefinement.Host.Twin.Bodies.L003_5.eq_body
 
 private theorem arena_freeze_strs_src {o : Option InputId} {a : verified_arena.Arena (alloc.sync.Arc String)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (alloc.sync.Arc String)}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i303975177.LeapRefinement.Host.Twin.Bodies.L002_6 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i303975177.LeapRefinement.Host.Twin.Bodies.L003_5 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze .strsBase with base_append_strs_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i303975177.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_arena_freeze .strsBase with base_append_strs_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i303975177.LeapRefinement.Host.Twin.Bodies.L003_5.eq_body
 
 private noncomputable abbrev scopeFreezeTail (s : scope_backend.Storage) (packedReady : Bool) :
     Result (verified_arena.Arena (Array U32 2#usize) × verified_arena.Arena U32 ×
@@ -5598,10 +6294,10 @@ private theorem terms_freeze_src {o : Option InputId} {q rest : Cursor pureSigna
 private theorem base_append_name_src {base : storage.Base (alloc.sync.Arc Str)}
     {tail : alloc.vec.Vec (alloc.sync.Arc Str)} {q rest : Cursor pureSignature}
     {out : storage.Base (alloc.sync.Arc Str) × alloc.vec.Vec (alloc.sync.Arc Str)}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i1241205410.LeapRefinement.Host.Twin.Bodies.L000_0 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i1241205410.LeapRefinement.Host.Twin.Bodies.L000_1 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append .name using Twin.Body.Kernel.storage.Base.append.i1241205410.LeapRefinement.Host.Twin.Bodies.L000_0.eq_body
+  replay_base_append .name using Twin.Body.Kernel.storage.Base.append.i1241205410.LeapRefinement.Host.Twin.Bodies.L000_1.eq_body
 
 private theorem arena_freeze_name_src {o : Option InputId} {a : verified_arena.Arena (alloc.sync.Arc Str)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (alloc.sync.Arc Str)}
@@ -5622,10 +6318,10 @@ private theorem base_append_name_key_src {base : storage.Base (env.NameKey)}
 private theorem arena_freeze_name_key_src {o : Option InputId} {a : verified_arena.Arena (env.NameKey)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (env.NameKey)}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i1578364354.LeapRefinement.Host.Twin.Bodies.L000_0 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i1578364354.LeapRefinement.Host.Twin.Bodies.L000_1 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze .nameKeyBase with base_append_name_key_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i1578364354.LeapRefinement.Host.Twin.Bodies.L000_0.eq_body
+  replay_arena_freeze .nameKeyBase with base_append_name_key_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i1578364354.LeapRefinement.Host.Twin.Bodies.L000_1.eq_body
 
 
 private theorem arc_exclusive_mut_name_snap_src {o : Option InputId}
@@ -5634,11 +6330,11 @@ private theorem arc_exclusive_mut_name_snap_src {o : Option InputId}
     {r : storage.Base (alloc.sync.Arc Str) ×
       (storage.Base (alloc.sync.Arc Str) → alloc.sync.Arc (storage.Base (alloc.sync.Arc Str)))}
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (h : (Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.i2684689018.LeapRefinement.Host.Twin.Bodies.L000_1 a).eval
-      (Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.i2684689018.LeapRefinement.Host.Twin.Bodies.L000_1 a).entry q =
+    (h : (Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.i2684689018.LeapRefinement.Host.Twin.Bodies.L000_0 a).eval
+      (Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.i2684689018.LeapRefinement.Host.Twin.Bodies.L000_0 a).entry q =
       .ok (r, rest)) :
     verified_exclusive.arc_exclusive_mut a = .ok r := by
-  rw [Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.i2684689018.LeapRefinement.Host.Twin.Bodies.L000_1.eq_body] at h
+  rw [Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.i2684689018.LeapRefinement.Host.Twin.Bodies.L000_0.eq_body] at h
   obtain ⟨⟨ro, back⟩, _, hr, h⟩ := body_bind_ok h
   obtain ⟨_, hqe⟩ := body_read_ok hr
   obtain ⟨_, _, hok⟩ := hq _ (by rw [hqe]; exact List.mem_cons_self ..)
@@ -5699,11 +6395,11 @@ private theorem base_append_name_snap_src {base : storage.Base (alloc.sync.Arc S
 private theorem arena_freeze_name_snap_src {o : Option InputId} {a : verified_arena.Arena (alloc.sync.Arc Str)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (alloc.sync.Arc Str)}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i2003829803.LeapRefinement.Host.Twin.Bodies.L000_1 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i2003829803.LeapRefinement.Host.Twin.Bodies.L000_0 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
   dsimp only at run
-  rw [Twin.Body.Kernel.verified_arena.Arena.freeze.i2003829803.LeapRefinement.Host.Twin.Bodies.L000_1.eq_body] at run
+  rw [Twin.Body.Kernel.verified_arena.Arena.freeze.i2003829803.LeapRefinement.Host.Twin.Bodies.L000_0.eq_body] at run
   obtain ⟨empty, hEmpty, run⟩ := body_bind_lift_ok run
   unfold verified_arena.Arena.freeze
   rw [hEmpty, bind_ok]
@@ -5737,10 +6433,10 @@ private theorem arena_freeze_name_snap_src {o : Option InputId} {a : verified_ar
 private theorem base_append_name_key_snap_src {base : storage.Base env.NameKey}
     {tail : alloc.vec.Vec env.NameKey} {q rest : Cursor pureSignature}
     {out : storage.Base env.NameKey × alloc.vec.Vec env.NameKey}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i1654680587.LeapRefinement.Host.Twin.Bodies.L000_1 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i1654680587.LeapRefinement.Host.Twin.Bodies.L000_0 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append .nameKey using Twin.Body.Kernel.storage.Base.append.i1654680587.LeapRefinement.Host.Twin.Bodies.L000_1.eq_body
+  replay_base_append .nameKey using Twin.Body.Kernel.storage.Base.append.i1654680587.LeapRefinement.Host.Twin.Bodies.L000_0.eq_body
 
 private theorem arena_freeze_name_key_snap_src {o : Option InputId} {a : verified_arena.Arena env.NameKey}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena env.NameKey}
@@ -6688,7 +7384,7 @@ private theorem dispatch_step_workReady {s₀ s : parse.Input} {k : Model.K} {g 
     (hcFork : TermsForkEq child s₀.t)
     (hcHints : HintIndexOK child.scope.hints child.scope batch.env.names)
     (hPoolPhys : StorePhysOK store s₀.t.scope s₀.env.names)
-    (hPoolEntry : StorePoolEntryOK s₀ g.rows store)
+    (hPoolEntry : WorkerStoreOK s₀ g.rows store)
     (hFields : work.jobs = batch.jobs ∧ work.order = batch.order ∧ work.env = batch.env ∧
       work.terms = child ∧ work.store = store) :
     WorkReady s₀ g batch work := by
@@ -6765,7 +7461,7 @@ private theorem dispatch_loop1_phys_frameP
     (hreg : ∀ d ∈ dispatched.val, (∃ w, (d.handle, w) ∈ σ.handles) ∧
       ∀ w, (d.handle, w) ∈ σ.handles → WorkRunsOK o s₀ g.rows batch w)
     (hq : SimpleReplies pureSessionProgram.closures o σ used σ')
-    (hrun : BodyRun (Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L008_1
+    (hrun : BodyRun (Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L009_1
       iter s work dispatched) used rest (r, s')) :
     (∀ dVec, r = .Ok dVec →
       ActiveBatch s₀ k g batch s' dVec.val.length ∧
@@ -6792,7 +7488,7 @@ private theorem dispatch_loop1_phys_frameP
     have hu := List.append_cancel_right hcur
     subst consumed
     exact post σ σ' hq hact hwork hreg
-  erw [Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L008_1.eq_body] at hrun
+  erw [Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hrun
   refine Body.mutual_spec (spec := spec) _ ?_ () _ _ _ _ hrun
   intro _ args calls ih start out tail run
   rcases args with ⟨it, cur, wClos, disp⟩
@@ -6899,7 +7595,7 @@ private theorem dispatch_loop3_phys_frameP
     (hreg : ∀ d ∈ dispatched.val, (∃ w, (d.handle, w) ∈ σ.handles) ∧
       ∀ w, (d.handle, w) ∈ σ.handles → WorkRunsOK o s₀ g.rows batch w)
     (hq : SimpleReplies pureSessionProgram.closures o σ used σ')
-    (hrun : BodyRun (Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L008_1
+    (hrun : BodyRun (Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L009_1
       iter s work dispatched) used rest (r, s')) :
     (∀ dVec, r = .Ok dVec →
       ActiveBatch s₀ k g batch s' dVec.val.length ∧
@@ -6926,7 +7622,7 @@ private theorem dispatch_loop3_phys_frameP
     have hu := List.append_cancel_right hcur
     subst consumed
     exact post σ σ' hq hact hwork hreg
-  erw [Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L008_1.eq_body] at hrun
+  erw [Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hrun
   refine Body.mutual_spec (spec := spec) _ ?_ () _ _ _ _ hrun
   intro _ args calls ih start out tail run
   rcases args with ⟨it, cur, wClos, disp⟩
@@ -7106,7 +7802,7 @@ theorem dispatch_batch_phys_frameP
     · have hD : BodyRun _ _ _ _ := (body_dite_pos hOne).symm.trans dispRun
       obtain ⟨⟨dRes, s2⟩, loopRun, retLift⟩ := hD.bind_lift
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective retLift)
-      unfold Twin.Body.Kernel.parse.Input.dispatch.i957972759.LeapRefinement.Host.Twin.Bodies.L008_1 at loopRun
+      unfold Twin.Body.Kernel.parse.Input.dispatch.i957972759.LeapRefinement.Host.Twin.Bodies.L009_1 at loopRun
       exact dispatch_loop1_phys_frameP (batch := batch)
         (by simpa [alloc.vec.Vec.with_capacity] using hAct0)
         ⟨rfl, rfl, rfl⟩ (by simp [alloc.vec.Vec.with_capacity]) afterSnapLegal loopRun
@@ -7117,7 +7813,7 @@ theorem dispatch_batch_phys_frameP
       obtain ⟨_, _, hD⟩ := hD.lift_bind
       obtain ⟨⟨dRes, s2⟩, loopRun, retLift⟩ := hD.bind_lift
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective retLift)
-      unfold Twin.Body.Kernel.parse.Input.dispatch.i3750508433.LeapRefinement.Host.Twin.Bodies.L008_1 at loopRun
+      unfold Twin.Body.Kernel.parse.Input.dispatch.i3750508433.LeapRefinement.Host.Twin.Bodies.L009_1 at loopRun
       exact dispatch_loop3_phys_frameP (batch := batch)
         (by simpa [alloc.vec.Vec.with_capacity] using hAct0)
         ⟨rfl, rfl, rfl⟩ (by simp [alloc.vec.Vec.with_capacity]) afterColLegal loopRun
@@ -7129,7 +7825,11 @@ theorem dispatch_batch_phys_frameP
     exact hDispatch.1 dispatched1 rfl
   | Err e1 =>
     obtain ⟨self2, hRel, finalLift⟩ := bind_eq_ok finalLift
-    obtain ⟨e2, _, finalLift⟩ := bind_eq_ok finalLift
+    obtain ⟨_, _, finalLift⟩ := bind_eq_ok finalLift
+    obtain ⟨_, _, finalLift⟩ := bind_eq_ok finalLift
+    obtain ⟨_, _, finalLift⟩ := bind_eq_ok finalLift
+    obtain ⟨_, _, finalLift⟩ := bind_eq_ok finalLift
+    obtain ⟨_, _, finalLift⟩ := bind_eq_ok finalLift
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective finalLift)
     refine ⟨(fun _ _ he => by cases he), fun _ _ => ?_⟩
     exact (releasedBatch_post (hDispatch.2 e1 rfl) hRel).1
@@ -7148,7 +7848,7 @@ theorem check_queued_with_order_simP
   obtain ⟨empty, hempty, run⟩ := run.lift_bind
   cases empty
   · rw [dite_eq_right Bool.false_ne_true] at run
-    erw [Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L041_0.eq_body] at run
+    erw [Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L042_0.eq_body] at run
     obtain ⟨⟨settled, guarded⟩, body, ret⟩ := run.bind_lift
     have result : Result.ok (settled, { guarded with transaction_failed := false }) = .ok (r, out) := by
       simp only [core.mem.replace, entry.notFailed.1] at ret
@@ -7211,10 +7911,10 @@ theorem flush_with_order_simP
   obtain ⟨⟨checked, mid⟩, first, last, rfl, hcheck, hfinish⟩ := BodyRun.bind hrun
   obtain ⟨_, hfirst, _⟩ := SimpleReplies.split legal
   obtain ⟨frame, hok⟩ := check_queued_with_order_simP hrep safe inv hfirst hcheck
-  change BodyRun ((Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L042_0
+  change BodyRun ((Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L043_0
     checked mid).bind fun result => Body.lift (parse.transaction.Input.transaction_result mid result)) _ _ _ at hfinish
   obtain ⟨post, hand, htransaction⟩ := BodyRun.bind_lift hfinish
-  rw [Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L042_0.eq_body] at hand
+  rw [Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L043_0.eq_body] at hand
   cases checked with
   | Ok u =>
     cases u
@@ -7538,7 +8238,9 @@ private theorem rollback_idle_views_src {q rest : Cursor pureSignature}
   iterate 12
     obtain ⟨_, ran, run⟩ := body_bind_lift_ok run
     rw [ran, bind_ok]
-  obtain ⟨⟨imports, partials⟩, lists, run⟩ := body_bind_lift_ok run
+  obtain ⟨⟨owners, natives, undo⟩, journal, run⟩ := body_bind_lift_ok run
+  simp only [journal, bind_ok, Aeneas.Std.uncurry_apply_pair]
+  obtain ⟨⟨imports, partials, visibility⟩, lists, run⟩ := body_bind_lift_ok run
   simp only [lists, bind_ok, Aeneas.Std.uncurry_apply_pair]
   obtain ⟨cleared, clear, run⟩ := body_bind_lift_ok run
   have current : cleared.current = none := by
@@ -7927,16 +8629,16 @@ start_proof unpackedScopeTrimPass {o : Option InputId} {q rest : Cursor pureSign
   obtain ⟨a, q₁, run, h⟩ := body_bind_ok h
   have legal₁ := releaseCursorSuffix hq run
   have eq : a = (budget, s.t.scope.packed) := by
-    unpacked_arena_visit i4227463359.LeapRefinement.Host.Twin.Bodies.L000_10
-      i3134639538.LeapRefinement.Host.Twin.Bodies.L000_10
-      i4120713175.LeapRefinement.Host.Twin.Bodies.L000_10 at run with s.t.scope.packed, hq, hp
+    unpacked_arena_visit i4227463359.LeapRefinement.Host.Twin.Bodies.L000_9
+      i3134639538.LeapRefinement.Host.Twin.Bodies.L000_9
+      i4120713175.LeapRefinement.Host.Twin.Bodies.L000_9 at run with s.t.scope.packed, hq, hp
   subst a
   obtain ⟨a, q₂, run, h⟩ := body_bind_ok h
   have legal₂ := releaseCursorSuffix legal₁ run
   have eq : a = (budget, s.t.scope.extra) := by
-    unpacked_arena_visit i2163598328.LeapRefinement.Host.Twin.Bodies.L000_10
-      i734584529.LeapRefinement.Host.Twin.Bodies.L000_10
-      i1458559391.LeapRefinement.Host.Twin.Bodies.L000_10 at run with s.t.scope.extra, legal₁, he
+    unpacked_arena_visit i2163598328.LeapRefinement.Host.Twin.Bodies.L000_9
+      i734584529.LeapRefinement.Host.Twin.Bodies.L000_9
+      i1458559391.LeapRefinement.Host.Twin.Bodies.L000_9 at run with s.t.scope.extra, legal₁, he
   subst a
   obtain ⟨a, q₃, run, h⟩ := body_bind_ok h
   clear * - ha hw hn hs hb h run legal₂
@@ -7944,9 +8646,9 @@ start_proof unpackedScopeTrimPass {o : Option InputId} {q rest : Cursor pureSign
 resume_proof unpackedScopeTrimPass := by
   have legal₃ := releaseCursorSuffix legal₂ run
   have eq : a = (budget, s.t.scope.level_args) := by
-    unpacked_arena_visit i1273455923.LeapRefinement.Host.Twin.Bodies.L000_10
-      i1585774436.LeapRefinement.Host.Twin.Bodies.L000_10
-      i1685856456.LeapRefinement.Host.Twin.Bodies.L000_10 at run with s.t.scope.level_args, legal₂, ha
+    unpacked_arena_visit i1273455923.LeapRefinement.Host.Twin.Bodies.L000_9
+      i1585774436.LeapRefinement.Host.Twin.Bodies.L000_9
+      i1685856456.LeapRefinement.Host.Twin.Bodies.L000_9 at run with s.t.scope.level_args, legal₂, ha
   subst a
   obtain ⟨a, q₄, run, h⟩ := body_bind_ok h
   clear * - hw hn hs hb h run legal₃
@@ -7954,16 +8656,16 @@ resume_proof unpackedScopeTrimPass := by
 resume_proof unpackedScopeTrimPass := by
   have legal₄ := releaseCursorSuffix legal₃ run
   have eq : a = (budget, s.t.scope.wide_masks) := by
-    unpacked_arena_visit i3390629112.LeapRefinement.Host.Twin.Bodies.L000_10
-      i4002152244.LeapRefinement.Host.Twin.Bodies.L000_10
-      i1788638063.LeapRefinement.Host.Twin.Bodies.L000_10 at run with s.t.scope.wide_masks, legal₃, hw
+    unpacked_arena_visit i3390629112.LeapRefinement.Host.Twin.Bodies.L000_9
+      i4002152244.LeapRefinement.Host.Twin.Bodies.L000_9
+      i1788638063.LeapRefinement.Host.Twin.Bodies.L000_9 at run with s.t.scope.wide_masks, legal₃, hw
   subst a
   obtain ⟨a, q₅, run, h⟩ := body_bind_ok h
   have legal₅ := releaseCursorSuffix legal₄ run
   have eq : a = (budget, s.t.scope.nats) := by
-    unpacked_arena_visit i2867786309.LeapRefinement.Host.Twin.Bodies.L000_10
-      i3656721854.LeapRefinement.Host.Twin.Bodies.L000_10
-      i1688405007.LeapRefinement.Host.Twin.Bodies.L000_10 at run with s.t.scope.nats, legal₄, hn
+    unpacked_arena_visit i2867786309.LeapRefinement.Host.Twin.Bodies.L000_9
+      i3656721854.LeapRefinement.Host.Twin.Bodies.L000_9
+      i1688405007.LeapRefinement.Host.Twin.Bodies.L000_9 at run with s.t.scope.nats, legal₄, hn
   subst a
   obtain ⟨a, q₆, run, h⟩ := body_bind_ok h
   clear * - hs hb h run legal₅
@@ -7971,15 +8673,15 @@ resume_proof unpackedScopeTrimPass := by
 finish_proof unpackedScopeTrimPass := by
   have legal₆ := releaseCursorSuffix legal₅ run
   have eq : a = (budget, s.t.scope.strs) := by
-    unpacked_arena_visit i4170767556.LeapRefinement.Host.Twin.Bodies.L000_10
-      i3759648656.LeapRefinement.Host.Twin.Bodies.L000_10
-      i2189042690.LeapRefinement.Host.Twin.Bodies.L000_10 at run with s.t.scope.strs, legal₅, hs
+    unpacked_arena_visit i4170767556.LeapRefinement.Host.Twin.Bodies.L000_9
+      i3759648656.LeapRefinement.Host.Twin.Bodies.L000_9
+      i2189042690.LeapRefinement.Host.Twin.Bodies.L000_9 at run with s.t.scope.strs, legal₅, hs
   subst a
   obtain ⟨a, _, run, h⟩ := body_bind_ok h
   have eq : a = (budget, s.t.scope.free_bounds) := by
-    unpacked_arena_visit i2163598328.LeapRefinement.Host.Twin.Bodies.L000_10
-      i734584529.LeapRefinement.Host.Twin.Bodies.L000_10
-      i1458559391.LeapRefinement.Host.Twin.Bodies.L000_10 at run with s.t.scope.free_bounds, legal₆, hb
+    unpacked_arena_visit i2163598328.LeapRefinement.Host.Twin.Bodies.L000_9
+      i734584529.LeapRefinement.Host.Twin.Bodies.L000_9
+      i1458559391.LeapRefinement.Host.Twin.Bodies.L000_9 at run with s.t.scope.free_bounds, legal₆, hb
   subst a
   exact (Result.ok_injective (Leap.Host.PureRun.body_lift_ok h).1).symm
 
@@ -8213,20 +8915,20 @@ theorem rep_release_checking_memoryP {o : Option InputId} {q : Cursor pureSignat
 end ReleaseMemory
 
 /-- A returning run of the raw query loop changes only its term store. -/
-theorem queryLoopRecordUpdate {cfg : limits.Config} {s out : parse.Input} {params : alloc.vec.Vec U32}
+theorem queryLoopRecordUpdate {cfg : limits.Config} {live : synthetic.Context} {s out : parse.Input} {params : alloc.vec.Vec U32}
     {qry : parse.query.Query} {n : Usize} {st : nbe.Store}
     {r : core.result.Result parse.query.Answer (error_ast.Error error.Diagnostic)}
     {q rest : Cursor pureSignature}
-    (run : let b := Twin.Body.Kernel.parse.query.Input.query_loop0_loop0 s params qry n st cfg
+    (run : let b := Twin.Body.Kernel.parse.query.Input.query_loop0_loop0 s params qry n st cfg live
       b.eval b.entry q = .ok ((r, out), rest)) :
     out = { s with t := out.t } := by
   dsimp only at run
   rw [Twin.Body.Kernel.parse.query.Input.query_loop0_loop0.eq_body] at run
   refine Body.mutual_spec
-    (spec := fun (_ : Unit) (p : parse.Input × alloc.vec.Vec U32 × parse.query.Query × Usize × nbe.Store × limits.Config)
+    (spec := fun (_ : Unit) (p : parse.Input × alloc.vec.Vec U32 × parse.query.Query × Usize × nbe.Store × limits.Config × synthetic.Context)
       _ (result : core.result.Result parse.query.Answer (error_ast.Error error.Diagnostic) × parse.Input) _ =>
       result.2 = { p.1 with t := result.2.t }) _ ?_ () _ q (r, out) rest run
-  intro _ ⟨s, params, qry, n, store, c⟩ calls ih q result rest run
+  intro _ ⟨s, params, qry, n, store, c, live⟩ calls ih q result rest run
   dsimp only at run ⊢
   iterate 5 obtain ⟨_, _, _, run⟩ := MBody.evalWith_bind_ok run
   obtain ⟨wanted, _, run⟩ := bind_lift_ok run
@@ -8582,7 +9284,7 @@ private theorem queryLoopPost_of_step {s out : parse.Input} {t1 : term.Terms}
     exact hnext.answer a ha mq ma hqDen1 haDen
 
 /-- The query loop's body run on a legal cursor. -/
-theorem query_loop_simP {cfg : limits.Config}
+theorem query_loop_simP {cfg : limits.Config} {mask : Option (alloc.sync.Arc synthetic.OpaqueMask)}
     {o : Option InputId} {qc : Cursor pureSignature}
     {s s' : parse.Input}
     {k : Model.K}
@@ -8612,7 +9314,7 @@ theorem query_loop_simP {cfg : limits.Config}
           scope_backend.Storage.has_free_at s.t.scope a = .ok false ∧
           scope_backend.Storage.has_free_at s.t.scope b = .ok false)
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) qc)
-    (hrun : bodyAt (Leap.Host.Twin.Body.Kernel.parse.query.Input.query_loop0_loop0 s params q n st cfg) qc = .ok (r, s')) :
+    (hrun : bodyAt (Leap.Host.Twin.Body.Kernel.parse.query.Input.query_loop0_loop0 s params q n st cfg (liveContext mask)) qc = .ok (r, s')) :
     QueryLoopPost s s' k g q n ps r := by
   unfold bodyAt at hrun
   obtain ⟨⟨⟨r', s''⟩, rest0⟩, hrun, hret⟩ := bind_eq_ok hrun
@@ -8620,11 +9322,12 @@ theorem query_loop_simP {cfg : limits.Config}
   subst r'; subst s''
   rw [Twin.Body.Kernel.parse.query.Input.query_loop0_loop0.eq_body] at hrun
   refine Body.mutual_spec
-    (spec := fun (_ : Unit) (p : parse.Input × alloc.vec.Vec U32 × parse.query.Query × Usize × nbe.Store × limits.Config)
+    (spec := fun (_ : Unit) (p : parse.Input × alloc.vec.Vec U32 × parse.query.Query × Usize × nbe.Store × limits.Config × synthetic.Context)
       (qc : Cursor pureSignature)
       (result : core.result.Result parse.query.Answer (error_ast.Error error.Diagnostic) × parse.Input)
       (_ : Cursor pureSignature) =>
       ∀ (k : Model.K) (g : RepGhost) (ps : List Model.Name) (kn : nbe.Known),
+        p.2.2.2.2.2.2 = liveContext mask →
         FlushInput p.1 k g → SafeRowsFor p.1 k g → Model.Inv k → p.1.jobs.val = [] →
         List.Forall₂ (DenotesName p.1) p.2.1.val ps → ps.Nodup →
         StorePhysOK p.2.2.2.2.1 p.1.t.scope p.1.env.names →
@@ -8642,10 +9345,12 @@ theorem query_loop_simP {cfg : limits.Config}
               scope_backend.Storage.has_free_at p.1.t.scope b = .ok false) →
         AllReplies (LegalReply pureSessionProgram.closures o) qc →
         QueryLoopPost p.1 result.2 k g p.2.2.1 p.2.2.2.1 ps result.1)
-    _ ?_ () (s, params, q, n, st, cfg) qc (r, s') rest0 hrun
-    k g ps kn hrep hsafe hinv hquiesc hps hnd hst hhold hkn hkr hstate hqBound hnoFree hq
-  intro _ ⟨s, params, q, n, st, c⟩ calls ih qc ⟨r, out⟩ rest run
-    k g ps kn hrep hsafe hinv hquiesc hps hnd hst hhold hkn hkr hstate hqBound hnoFree hleg
+    _ ?_ () (s, params, q, n, st, cfg, liveContext mask) qc (r, s') rest0 hrun
+    k g ps kn rfl hrep hsafe hinv hquiesc hps hnd hst hhold hkn hkr hstate hqBound hnoFree hq
+  intro _ ⟨s, params, q, n, st, c, live⟩ calls ih qc ⟨r, out⟩ rest run
+    k g ps kn hlive hrep hsafe hinv hquiesc hps hnd hst hhold hkn hkr hstate hqBound hnoFree hleg
+  change live = liveContext mask at hlive
+  subst live
   dsimp only at run ⊢
   -- Step 1: core.mem.take s.t
   obtain ⟨⟨t0, _⟩, mid0, hTake, run⟩ := MBody.evalWith_bind_ok run
@@ -8676,7 +9381,7 @@ theorem query_loop_simP {cfg : limits.Config}
   subst he1
   let ck1 : check.Checker := { ck with en := { ck.en with native := .OnDemand } }
   let ck1₀ : check.Checker := { ck₀ with en := { ck₀.en with native := .OnDemand } }
-  have hqc : QueryChecker s.env params s.t st ck1₀ := ⟨_, v, ck₀, hClone, hNewSrc, rfl⟩
+  have hqc : QueryChecker mask s.env params s.t st ck1₀ := ⟨_, v, ck₀, hClone, hNewSrc, rfl⟩
   have hMod1 : EvalPollSim.CheckerEqModToken ck1 ck1₀ := by
     refine ⟨?_, hMod0.2⟩
     have h1 := hMod0.1
@@ -8697,7 +9402,7 @@ theorem query_loop_simP {cfg : limits.Config}
   have ho1 : OuterOK g.rows ck1.en := outerOK_of_eqModToken hMod1.1 ho₀
   have hck1T : ck1.en.t = s.t := hckT
   have hck1Env : ck1.en.env = s.env := hckEnv
-  have hck1Ctx : ck1.en.context = synthetic.Context.LIVE := by
+  have hck1Ctx : ck1.en.context = liveContext mask := by
     have h1 := hMod1.1; unfold EvalPollSim.EngineEqModToken at h1; rw [h1]; exact hctx₀
   have hck1Kn : ck1.en.known = kn := by
     have h1 := hMod1.1; unfold EvalPollSim.EngineEqModToken at h1; rw [h1]; exact hkn₀
@@ -8726,8 +9431,8 @@ theorem query_loop_simP {cfg : limits.Config}
       rw [hrep.phys.keys.tables.2.2.1, ← arenaVals_length hrep.phys.keys.tables.2.1]
       rw [arenaCell_eq_vals hrep.phys.keys.tables.2.1] at hk
       exact (List.getElem?_eq_some_iff.mp hk).1
-    have hctxNames : ContextNamesIn synthetic.Context.LIVE s.env.names := by
-      simp [ContextNamesIn, synthetic.Context.LIVE, KnownNamesIn, nbe.Known.NONE, Array.repeat]
+    have hctxNames : ContextNamesIn (liveContext mask) s.env.names := by
+      simp [ContextNamesIn, liveContext, synthetic.Context.LIVE, KnownNamesIn, nbe.Known.NONE, Array.repeat]
     unfold check.Checker.new check.Checker.with_safety at hNewSrc
     obtain ⟨st1, hSt1, hNewSrc⟩ := bind_eq_ok hNewSrc
     obtain ⟨en, hEn, hNewSrc⟩ := bind_eq_ok hNewSrc
@@ -8817,9 +9522,17 @@ theorem query_loop_simP {cfg : limits.Config}
   rw [hck1Kn] at hkn2
   -- Step 6: wanted + into_parts
   obtain ⟨wanted, hWanted, run⟩ := bind_lift_ok run
-  unfold nbe.Engine.impl.wanted at hWanted
-  have hwEq : wanted = ck2.en.wanted := (Result.ok_injective hWanted).symm
-  subst hwEq
+  have request : ∀ op, wanted = some op → ck2.en.wanted = some op := by
+    intro op eq
+    rw [eq] at hWanted
+    unfold nbe.Engine.impl.wanted at hWanted
+    dsimp only at hWanted
+    split at hWanted
+    · obtain ⟨spent, _, hWanted⟩ := bind_eq_ok hWanted
+      split at hWanted
+      · cases Result.ok_injective hWanted
+      · exact Result.ok_injective hWanted
+    · exact Result.ok_injective hWanted
   obtain ⟨⟨t1, st1⟩, hParts, run⟩ := bind_lift_ok run
   unfold check.Checker.into_parts nbe.Engine.into_parts at hParts
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hParts)
@@ -8830,7 +9543,7 @@ theorem query_loop_simP {cfg : limits.Config}
   have henvOK1 : EnvOK ck2.en.t s.env synthetic.Context.LIVE g.rows :=
     hrep.live.grow hgrow1_tmp.2.2.1 hrep.phys.terms.levels.mem hp2.terms.terms.levels.mem hgrow1_tmp.2.2.2.1
   revert run
-  cases hW : ck2.en.wanted with
+  cases hW : wanted with
   | none =>
     intro run
     dsimp only at run
@@ -8875,11 +9588,10 @@ theorem query_loop_simP {cfg : limits.Config}
     obtain ⟨_, hcutAuth⟩ := body_prefix _ _ hAuth
     have hlegAfterAuth : AllReplies (LegalReply pureSessionProgram.closures o) mid3 :=
       allReplies_suffix (hcutAuth ▸ hlegAfterAns)
-    -- Extract StoreInv on ck2.en.s from hretry2 op hW
-    obtain ⟨G2, hqp2⟩ := hretry2 op hW
+    obtain ⟨G2, hqp2⟩ := hretry2 op (request op hW)
     have hstoreInv2 : StoreInv (staticWorld ck2.en.t s.env synthetic.Context.LIVE kn) G2 ck2.en.s s.env := by
       have hw2 : engineWorld ck2.en = staticWorld ck2.en.t s.env synthetic.Context.LIVE kn :=
-        engineWorld_eq_staticWorld rfl henv2 hctx2 hkn2
+        (engineWorld_eq_staticWorld rfl henv2 hctx2 hkn2).trans (liveContext_world _ _ _ _)
       have hsi := hqp2.inv.toStoreInv (W := engineWorld ck2.en)
       rw [hw2, henv2] at hsi
       exact hsi
@@ -8908,18 +9620,18 @@ theorem query_loop_simP {cfg : limits.Config}
        fun h d hd hu hp => let ⟨row, hr, hden⟩ := hsafe.sound h d hd hu hp; ⟨row, hr, hden.mono hgrow2⟩⟩
     have hps2 : List.Forall₂ (DenotesName { s with t := t2 }) params.val ps :=
       hps.imp fun _ _ h => h.mono hgrow2
-    have hst1Phys : StorePhysOK { ck2.en.s with native := hm1 } ck2.en.t.scope s.env.names :=
+    have hst1Phys : StorePhysOK { handback ck2.en.s with native := hm1 } ck2.en.t.scope s.env.names :=
       ⟨⟨hp2.terms.storeTerms.1, hp2.terms.storeTerms.2⟩,
        ⟨henv2 ▸ hp2.names.storeNames.lvlNames, henv2 ▸ hp2.names.storeNames.valNames⟩⟩
-    have hst2Phys : StorePhysOK { ck2.en.s with native := hm1 } t2.scope s.env.names :=
+    have hst2Phys : StorePhysOK { handback ck2.en.s with native := hm1 } t2.scope s.env.names :=
       storePhysOK_mono hp2.terms.terms.store.terms.store hp3.store.terms.store
         hrep.phys.keys.tables.1 hrep.phys.keys.tables.1 hst1Phys hpre3 (NamesPrefix.refl _)
-    have hhold2' : HolderOK t2 s.env ({ ck2.en.s with native := hm1 }).verdict_known hm1 := by
+    have hhold2' : HolderOK t2 s.env ({ handback ck2.en.s with native := hm1 }).verdict_known hm1 := by
       change HolderOK t2 s.env ck2.en.s.verdict_known hm1
       rw [hvk1Eq]; exact hhold2
-    have hstate2 : QueryState g.rows s.env kn t2 { ck2.en.s with native := hm1 } :=
+    have hstate2 : QueryState g.rows s.env kn t2 { handback ck2.en.s with native := hm1 } :=
       ⟨hp3.store, hp3.levels, hp3.inst, henvOK2, hclosed2, hhold2 synthetic.Context.LIVE hkr.headsAt,
-       G2, hstoreInv3⟩
+       G2, hstoreInv3.handback⟩
     have hlenLe : termLen s.t.scope ≤ termLen t2.scope :=
       termLen_le_of_prefix hrep.phys.terms.store.terms.store hp3.store.terms.store hpre12
     have hqBound2 : match (generalizing := false) q with
@@ -8935,13 +9647,13 @@ theorem query_loop_simP {cfg : limits.Config}
             scope_backend.Storage.has_free_at t2.scope b = .ok false := by
       cases q with
       | Whnf e | Infer e =>
-        exact has_free_at_of_extends hgrow2.2.2.1 hnoFree
+        exact has_free_at_of_extends hrep.phys.terms.store.terms.store.packed hp3.store.terms.store.packed hgrow2.2.2.1 hnoFree
       | DefEq a b =>
-        exact ⟨has_free_at_of_extends hgrow2.2.2.1 hnoFree.1,
-          has_free_at_of_extends hgrow2.2.2.1 hnoFree.2⟩
-    have hnext := ih () ({ s with t := t2 }, params, q, n, { ck2.en.s with native := hm1 }, c)
+        exact ⟨has_free_at_of_extends hrep.phys.terms.store.terms.store.packed hp3.store.terms.store.packed hgrow2.2.2.1 hnoFree.1,
+          has_free_at_of_extends hrep.phys.terms.store.terms.store.packed hp3.store.terms.store.packed hgrow2.2.2.1 hnoFree.2⟩
+    have hnext := ih () ({ s with t := t2 }, params, q, n, { handback ck2.en.s with native := hm1 }, c, liveContext mask)
       mid3 (r, out) rest (MBody.evalWith_call_ok run)
-      k g ps kn hrep2 hsafe2 hinv hquiesc hps2 hnd hst2Phys hhold2' hkn hkr hstate2
+      k g ps kn rfl hrep2 hsafe2 hinv hquiesc hps2 hnd hst2Phys hhold2' hkn hkr hstate2
       hqBound2 hnoFree2 hlegAfterAuth
     have hstr12 : TermStringsUtf8 s.t → TermStringsUtf8 t2 := by
       intro hutf8 i str hcell
@@ -8983,22 +9695,8 @@ def QuerySimPost (s : parse.Input) (k : Model.K) (g : RepGhost) (ctr : Nat) (par
 /-- A name index accepted by `Input.valid_name` lies in the name arena and denotes a model name. -/
 private theorem query_validName_denotes {s : parse.Input} {nm : U32}
     (keys : NameKeysOK s.env) (hcall : declaration.Input.valid_name s nm = .ok (.Ok ())) :
-    ∃ n, DenotesName s nm n := by
-  unfold declaration.Input.valid_name at hcall
-  simp only [env.Environment.impl.names, lift, bind_ok] at hcall
-  obtain ⟨o, ho, hcall⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hcall
-  cases o with
-  | none =>
-    simp only [core.option.Option.is_none] at hcall
-    obtain ⟨e, -, hcall⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hcall
-    cases Result.ok_injective hcall
-  | some x =>
-    have hcell : Leap.EndStatement.arenaCell s.env.names nm.val = some x := by
-      rw [← arenaCell_of_try_get ho]
-      simp
-    have hlenN : nm.val < Leap.EndStatement.arenaLen s.env.names :=
-      keys.tables.1.some_lt hcell
-    exact denotesName_total_of_wf keys (by rw [← keys.tables.2.2.1]; exact hlenN)
+    ∃ n, DenotesName s nm n :=
+  denotesName_total_of_wf keys (by rw [← keys.tables.2.2.1]; exact Layered.Check.valid_name_ok hcall)
 
 private theorem query_validExpr_bound {s : parse.Input} {rows : U32 → Option env.Decl} {e : U32}
     (phys : FlushPhysical s rows) (hcall : declaration.Input.valid_expr s e = .ok (.Ok ())) :
@@ -9021,8 +9719,9 @@ private theorem query_validExpr_bound {s : parse.Input} {rows : U32 → Option e
       cases Result.ok_injective ho
     | some pn =>
       have hcell : Leap.EndStatement.arenaCell s.t.scope.packed e.val = some pn := by
-        rw [← arenaCell_of_try_get hp0]
-        simp
+        have h := phys.terms.store.terms.store.packed.try_packed_uncached_eq (UScalar.cast .Usize e)
+        rw [cast_usize_val] at h
+        exact Result.ok_injective (h.symm.trans hp0)
       exact phys.terms.store.terms.store.packed.some_lt hcell
 
 private theorem query_forall_denotesName {s : parse.Input} :
@@ -9295,13 +9994,7 @@ start_proof query_simP_proof {o : Option InputId} {used rest : Cursor pureSignat
         simpa [hslice] using hp'
       · cases (Prod.mk.inj (Result.ok_injective hnext)).1
     obtain ⟨hlt, hparamEq, hslice1, hi1⟩ := hstep
-    obtain ⟨vRes, mid, vRun, run1⟩ := bind_body_ok run0
-    obtain ⟨uV, hmid⟩ := body_prefix _ _ vRun
-    obtain ⟨uRest, hrest⟩ := member_prefix hpre _ _ run1
-    have hused : used = uV ++ uRest :=
-      List.append_cancel_right (by simpa [List.append_assoc, hrest] using hmid)
-    subst hused
-    obtain ⟨σMid, hqV, hqRest⟩ := SimpleReplies.split hq
+    obtain ⟨vRes, hvSrc, run1⟩ := bind_lift_ok run0
     cases vRes with
     | Err err =>
       dsimp only at run1
@@ -9311,8 +10004,6 @@ start_proof query_simP_proof {o : Option InputId} {used rest : Cursor pureSignat
     | Ok u =>
       cases u
       dsimp only at run1
-      have hvSrc := Leap.Host.Transfer.declaration.Input.valid_name_src
-        hrep.phys.keys.tables.1 (SimpleReplies.allLegal hqV) (body_truncate _ (hmid ▸ vRun))
       obtain ⟨nm, hnm⟩ := query_validName_denotes hrep.phys.keys hvSrc
       have hseen1 : ∀ x ∈ params.val.take iter1.i, ∃ nm, DenotesName s x nm := by
         rw [hi1, List.take_add_one]
@@ -9323,8 +10014,8 @@ start_proof query_simP_proof {o : Option InputId} {used rest : Cursor pureSignat
         · rw [List.getElem?_eq_getElem hlt] at hx
           simp only [Option.toList_some, List.mem_singleton] at hx
           exact ⟨nm, hx ▸ hparamEq ▸ hnm⟩
-      exact (ih () (iter1, s, params, qry, n) mid (outR, outS) tail (MBody.evalWith_call_ok run1)).2
-        uRest σMid σ' hrest hqRest rfl rfl rfl rfl hslice1 hseen1
+      exact (ih () (iter1, s, params, qry, n) (used ++ tail) (outR, outS) tail (MBody.evalWith_call_ok run1)).2
+        used σ σ' rfl hq rfl rfl rfl rfl hslice1 hseen1
   case' none =>
     dsimp only at run0
     have hge : params.val.length ≤ iter.i := by
@@ -9822,6 +10513,11 @@ finish_proof query_simP_proof := by
   obtain ⟨uSt, hqSt⟩ := body_prefix _ _ stRun
   obtain ⟨lim, qL, limRun, run9⟩ := MBody.evalWith_bind_ok run9
   obtain ⟨tk, hqL⟩ := body_read_ok (MBody.evalWith_ofBody_ok limRun)
+  obtain ⟨live, hlive, run9⟩ := bind_lift_ok run9
+  have heq : live = liveContext self3.views.current_opaque := by
+    rw [input_live_context] at hlive
+    exact (Result.ok_injective hlive).symm
+  subst live
   obtain ⟨uL, hloopL⟩ := member_prefix hpre _ _ run9
   have hloopTail : qSt = (⟨.limitsDeclaring, (), lim, tk⟩ :: uL) ++ tail := by rw [hqL, hloopL]; rfl
   set uLoop := (⟨.limitsDeclaring, (), lim, tk⟩ :: uL : Cursor pureSignature)

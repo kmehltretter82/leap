@@ -2,10 +2,12 @@
 #![forbid(unsafe_code)]
 use super::{MetaHost, terms};
 use crate::core::Core;
-use lean_rt::{interp::{R, Rt}, obj::*, typed::Erased, view::{IoResult, List, StRef}, views::{self as lean, ExprView}};
+use lean_rt::{interp::{R, Rt}, obj::*, typed::Erased, view::{IoResult, List, Prod, StRef}, views::{self as lean, ExprView}};
 
 type H<C> = MetaHost<C>;
 
+mod attr_support;
+pub(super) use attr_support::{GrindAttrSimprocsCache, SymbolPrioCache, ematch_record_entries};
 mod congruence;
 mod maps;
 mod ematch;
@@ -22,12 +24,68 @@ impl<T> super::phm::Keys<T> for ExprKeys {
     fn equal(&mut self, key: Ref<T>, other: Ref<T>) -> Result<bool, Self::Error> { Ok(key.same(other)) }
 }
 
-/// Lean's `ParentSet.insert`: retain its list order and its expression equality.
-fn parent_insert<C: Core>(rt: &mut Rt<H<C>>, parents: Ref<List<lean::Expr>>, parent: Ref<lean::Expr>) -> R<Obj<List<lean::Expr>>> {
+/// An index for a long `Grind.ParentSet`. A root's address selects a candidate
+/// but only the exact, retained list validates it, including after backtracking.
+pub(super) struct ParentIndex {
+    list: Obj<List<lean::Expr>>,
+    hashes: rustc_hash::FxHashSet<u32>,
+}
+
+const MAX_PARENT_LISTS: usize = 256;
+
+/// The hash checked by `terms::eq` for two Lean objects. A native handle can
+/// compare equal to a Lean object without going through that check.
+fn parent_hash(e: Ref<lean::Expr>) -> Option<u32> {
+    let o = e.erase();
+    (!o.is_external()).then(|| o.scalar_field::<u64>(o.num_objs(), 0) as u32)
+}
+
+/// Lean's `ParentSet.insert`. Only a missing hash proves absence. Collisions
+/// and native handles take the same ordered expression comparisons as Lean.
+fn parent_insert<C: Core>(
+    rt: &mut Rt<H<C>>, root: usize, parents: Ref<List<lean::Expr>>, parent: Ref<lean::Expr>,
+) -> R<Obj<List<lean::Expr>>> {
+    const INDEX_AT: usize = 32;
+    let hash = parent_hash(parent);
+    if let Some(h) = hash
+        && let Some(i) = rt.host.grind_parents.get_mut(&root)
+        && i.list.borrow().same(parents)
+        && i.hashes.insert(h)
+    {
+        i.list = Obj::<List<lean::Expr>>::cons(parent.to_owned(), parents.to_owned());
+        return Ok(i.list.clone());
+    }
+
+    let mut count = 0;
+    let mut all_heap = true;
     for existing in parents.iter() {
         if terms::eq(rt, parent, existing, false)? { return Ok(parents.to_owned()); }
+        all_heap &= !existing.erase().is_external();
+        count += 1;
     }
-    Ok(Obj::<List<lean::Expr>>::cons(parent.to_owned(), parents.to_owned()))
+    let list = Obj::<List<lean::Expr>>::cons(parent.to_owned(), parents.to_owned());
+    let cache = &mut rt.host.grind_parents;
+    if hash.is_some() && all_heap && count >= INDEX_AT {
+        if let Some(i) = cache.get_mut(&root)
+            && i.list.borrow().same(parents)
+        {
+            // A collision: the hash is already present, the expression is new.
+            i.list = list.clone();
+            return Ok(list);
+        }
+        // Give new roots the space left by discarded goals. Keep live indexes
+        // intact when many roots grow together or a saved goal is restored.
+        if cache.len() >= MAX_PARENT_LISTS && !cache.contains_key(&root) {
+            cache.retain(|_, i| !i.list.borrow().erase().is_sole_reference());
+            if cache.len() >= MAX_PARENT_LISTS { return Ok(list); }
+        }
+        let mut hashes = rustc_hash::FxHashSet::with_capacity_and_hasher(count + 1, Default::default());
+        hashes.extend(list.borrow().iter().map(|e| parent_hash(e).unwrap()));
+        cache.insert(root, ParentIndex { list: list.clone(), hashes });
+    } else {
+        cache.remove(&root);
+    }
+    Ok(list)
 }
 
 lean_rt::prim! {
@@ -40,7 +98,7 @@ lean_rt::prim! {
         let hash = (root.borrow().addr() >> 3) as u64;
         let old = super::phm::phm_find(map, hash, |other| Ok::<_, std::convert::Infallible>(root.borrow().same(other)))
             .unwrap().map(|(_, value)| value.to_owned()).unwrap_or_else(|| Obj::<List<lean::Expr>>::list_of(std::iter::empty()));
-        let parents = parent_insert(rt, old.borrow(), parent.borrow())?;
+        let parents = parent_insert(rt, root.borrow().addr(), old.borrow(), parent.borrow())?;
         drop(old);
         drop(found);
         drop(goal);
@@ -93,6 +151,30 @@ annotation_prims!(simp_match_discrs_only, simp_match_discrs_only_boxed, 0, Grind
 annotation_prims!(pre_match_cond, pre_match_cond_boxed, 1, GrindIsPreMatchCond, GrindIsPreMatchCondBoxed);
 annotation_prims!(match_cond, match_cond_boxed, 2, GrindIsMatchCond, GrindIsMatchCondBoxed);
 
+thread_local! {
+    static PARAM_CODE_ACTION: Obj<lean::Name> = Obj::<lean::Name>::of_str("grind.param.codeAction");
+}
+
+lean_rt::prim! {
+    /// Lean.Meta.Grind.save in EMatchTheorem.lean. The modifier search always runs in Lean.
+    /// For a silent parameter its only observable result is the first successful theorem:
+    /// the first pattern is necessarily new and later candidates cannot replace it.
+    fn save_pattern[C: Core](rt: H<C>) for lean_rt::overrides::GrindSave =>
+        (syntax, thm, is_param, min_indexable, state, mctx, ms, core, cs, world) -> Obj<IoResult<Prod<Any, lean::GrindSelectState>>> {
+        if !is_param || PARAM_CODE_ACTION.with(|key| super::options::bool_in(core.to_cold().options(), key.borrow(), false)) {
+            return rt.fallback_fn((syntax, thm, is_param, min_indexable, state, mctx, ms, core, cs, world));
+        }
+        let state = if state.borrow().thms().is_empty() {
+            let mut s = state.into_mut();
+            s.update_thms(|thms| thms.push(thm));
+            s.into_obj()
+        } else {
+            state
+        };
+        Ok(Obj::<IoResult<_>>::ok(Obj::pair(Obj::scalar(0), state)))
+    }
+}
+
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     congruence::register(rt);
     maps::register(rt);
@@ -107,6 +189,7 @@ pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     simprocs::register(rt);
     ematch::register(rt);
     rt.over_sig(register_parent::<C>());
+    rt.over_sig(save_pattern::<C>());
 }
 
 #[cfg(test)]

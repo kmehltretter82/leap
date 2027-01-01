@@ -3,33 +3,52 @@
 //! each module's output with stock's (the equivalence check); `leap build`'s builds a Lake plan with no stock input.
 pub(crate) mod artifacts;
 pub(crate) mod deps;
+pub(crate) mod early_errors;
 pub(crate) mod dependency_cache;
 pub(crate) mod cache;
 mod census;
+pub(crate) mod check;
 mod checkpoint;
+mod closure_names;
+pub(crate) use checkpoint::{commit_root, of_root, Waits, DEFER_ROOTS};
 pub(crate) use checkpoint::covers_workspace_hits;
+pub(crate) use driver::{ONLY_CACHED, ONLY_CACHED_STAGE};
+pub(crate) mod changes;
 pub(crate) mod compare_artifacts;
 pub(crate) mod const_section;
+mod completion;
 pub mod driver;
 pub mod equiv;
 pub(crate) mod export;
+pub(crate) mod executable;
+pub(crate) mod found;
 #[cfg(test)]
 mod format_fixtures;
+pub(crate) mod ilean;
+pub(crate) mod import_closure;
 pub(crate) mod interface;
 pub mod layout;
+pub mod leanchecker;
+pub(crate) mod leanchecker_stream;
+mod olean_safe;
 pub(crate) mod lsp_env;
 pub(crate) mod module_data;
 pub(crate) mod memory;
 mod options;
+pub(crate) mod output;
 pub(crate) mod startup_files;
+pub(crate) mod lean_path;
 pub(crate) mod plan;
 pub(crate) mod par;
 pub(crate) mod partial;
 pub(crate) mod plan_cache;
+pub(crate) mod program_streams;
 pub(crate) mod recovery;
+pub(crate) mod slim_image;
 pub(crate) mod toml_parse;
 pub(crate) mod toml_workspace;
 pub(crate) mod user_cache;
+pub(crate) mod views;
 pub mod write;
 
 use std::path::{Path, PathBuf};
@@ -79,24 +98,36 @@ impl Inputs {
 
     /// The build's dependency set, the modules of DEPS the build imports, and its layout over them.
     pub fn layout(&self) -> (deps::DependencySet, layout::Layout) {
+        let (set, layout, _) = self.layout_with_plan();
+        (set, layout)
+    }
+
+    /// Like [`Inputs::layout`], also returning the loaded [`plan::Plan`] and any precomputed native
+    /// fingerprints for `Inputs::Plan` so callers do not read and deserialize the plan file twice.
+    #[allow(clippy::type_complexity)]
+    pub fn layout_with_plan(
+        &self,
+    ) -> (deps::DependencySet, layout::Layout, Option<(plan::Plan, plan::RunPlanMeta)>) {
         let set = deps::DependencySet::load(self.deps());
         match self {
             Inputs::Stock { project, export, .. } => {
                 let set = set.within(export);
                 let layout = layout::Layout::new(&set, export, project);
-                (set, layout)
+                (set, layout, None)
             }
             // The set is the toolchain's, whose frontend's builtin initializers the parser runs whatever a module imports.
             Inputs::Plan { plan, .. } => {
-                let layout = layout::Layout::plan(&set, &plan::Plan::load(plan));
-                (set, layout)
+                let (loaded, run_meta) = plan::Plan::load_for_run(plan);
+                let layout = layout::Layout::plan(&set, &loaded);
+                (set, layout, Some((loaded, run_meta)))
             }
         }
     }
 }
 
 /// What follows a build's OUT argument: `--parser-bootstrap SET`, `--lake-workspace DIR`, `--toolchain`,
-/// `--header-references`, `--startup-only`, the modules to build, `--app-path FILE`, and last `--run-main ARG…`.
+/// `--header-references`, `--startup-only`, `--lean-file FILE`, `--file-name NAME`, the modules to build,
+/// `--app-path FILE`, and last `--run-main ARG…`.
 pub struct Targets<'a> {
     pub only: Vec<String>,
     /// The artifact set used to bootstrap the parser for a build of Lean core.
@@ -119,10 +150,30 @@ pub struct Targets<'a> {
     /// `--app-path FILE`: the program `--run-main` runs is the executable FILE (`IO.appPath`), not a script that runs
     /// this build again.
     pub app_path: Option<&'a std::path::Path>,
+    /// `--lean-file FILE`: the source FILE is one that `lean` checks ([`user_cache::UserCache::for_lean_file`]).
+    pub lean_file: Option<&'a std::path::Path>,
+    /// `--file-name NAME`: virtual `Core.Context.fileName` for the target module (e.g. `<stdin>` or a virtual path
+    /// passed with `--stdin`), keeping disk reads pointed at the module's source file while skipping user-cache reuse
+    /// for that virtual target.
+    pub file_name: Option<&'a str>,
+    /// `--json-messages FILE`: write `Lean.SerialMessage` JSON lines (with `fileName = FILE`) to `OUT/MODULE.messages.json` for the target module.
+    pub json_messages: Option<&'a str>,
+    /// `--emit-c FILE`: emit C output (`lean -c FILE`) for the target module upon clean elaboration.
+    pub emit_c_path: Option<&'a Path>,
+    /// `--emit-ilean FILE`: emit `.ilean` v5 JSON (`lean -i FILE`) for the target module upon clean elaboration.
+    pub emit_ilean_path: Option<&'a Path>,
+    /// `--lean-env JSON`: the changes of the environment that the target module's commands see, each a name with its value or none.
+    pub lean_env: Vec<(String, Option<String>)>,
+    /// `--no-user-cache`: disable reading and writing `~/.cache/leap` (used by `lean --setup`).
+    pub no_user_cache: bool,
+    /// `--load-dynlib FILE`: extra dynamic libraries loaded globally before elaboration (`lean --setup`).
+    pub dynlibs: Vec<std::path::PathBuf>,
+    /// `--check-only`: elaborate and kernel-check standalone targets without encoding or writing `.oleap` artifacts.
+    pub check_only: bool,
 }
 
 pub fn targets(rest: &[String]) -> Targets<'_> {
-    let mut t = Targets { only: Vec::new(), parser_bootstrap: None, lake_workspace: None, toolchain: false, header_references: false, startup_only: false, run_main: None, app_path: None };
+    let mut t = Targets { only: Vec::new(), parser_bootstrap: None, lake_workspace: None, toolchain: false, header_references: false, startup_only: false, run_main: None, app_path: None, lean_file: None, file_name: None, json_messages: None, emit_c_path: None, emit_ilean_path: None, lean_env: Vec::new(), no_user_cache: false, dynlibs: Vec::new(), check_only: false };
     let mut i = 0;
     while i < rest.len() {
         match rest[i].as_str() {
@@ -132,6 +183,15 @@ pub fn targets(rest: &[String]) -> Targets<'_> {
             "--header-references" => { t.header_references = true; i += 1; }
             "--startup-only" => { t.startup_only = true; i += 1; }
             "--app-path" => { t.app_path = Some(std::path::Path::new(&rest[i + 1])); i += 2; }
+            "--lean-file" => { t.lean_file = Some(std::path::Path::new(&rest[i + 1])); i += 2; }
+            "--file-name" => { t.file_name = Some(rest[i + 1].as_str()); i += 2; }
+            "--json-messages" => { t.json_messages = Some(rest[i + 1].as_str()); i += 2; }
+            "--emit-c" => { t.emit_c_path = Some(std::path::Path::new(&rest[i + 1])); i += 2; }
+            "--emit-ilean" => { t.emit_ilean_path = Some(std::path::Path::new(&rest[i + 1])); i += 2; }
+            "--lean-env" => { t.lean_env = serde_json::from_str(&rest[i + 1]).expect("the changes of the environment"); i += 2; }
+            "--no-user-cache" => { t.no_user_cache = true; i += 1; }
+            "--load-dynlib" => { t.dynlibs.push(std::path::PathBuf::from(&rest[i + 1])); i += 2; }
+            "--check-only" => { t.check_only = true; i += 1; }
             "--targets-file" => {
                 let text = std::fs::read_to_string(&rest[i + 1])
                     .unwrap_or_else(|e| panic!("{}: {e}", rest[i + 1]));

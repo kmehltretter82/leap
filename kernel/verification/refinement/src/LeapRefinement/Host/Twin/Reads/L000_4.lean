@@ -8,7 +8,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.native.spelling_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.Store.finish_job_size
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.View.class
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.View.delta_rank
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.View.identity_levels_loop

@@ -20,7 +20,7 @@ import LeapRefinement.Transfer.Twin.VerifiedLevelScope
 /-!
 # External-Callee Adapters & Polling Primitives for `EvalPollSim` (`EvalPollSimExt`)
 
-Zero-`sorry` foundation for the 150-member `L014_0` false-poll simulation:
+Zero-`sorry` foundation for the 151-member `L014_0` false-poll simulation:
 1. Token replacement (`withTokenBudget`, `withToken`, `withTokenChecker`) and `EvalTransferWF`
    transport lemmas.
 2. Sealed-source `CancelToken.poll`, `Budget.beat`, `Engine.heartbeat`, and `Engine.charge_probe`
@@ -111,6 +111,22 @@ theorem cancelToken_poll_sealed (t : limits.CancelToken) :
   unfold core.sync.atomic.AtomicBoolAlign1U8.load.source
   simp only [bind_ok]
 
+theorem budget_check_cancel_false_poll {b b' : limits.Budget}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    {q rest : Cursor pureSignature}
+    (run : (Twin.Body.Kernel.limits.Budget.check_cancel b).eval
+      (Twin.Body.Kernel.limits.Budget.check_cancel b).entry q = .ok ((r, b'), rest))
+    (hfalse : ∀ used, q = used ++ rest → AllFalsePolls used) :
+    ∀ tok, limits.Budget.check_cancel (withTokenBudget tok b) = .ok (r, withTokenBudget tok b') := by
+  obtain ⟨flag, token, ticket, cursor, pass, _⟩ := budget_check_cancel_poll run
+  have off : flag = false :=
+    hfalse [⟨.cancelPoll, b.cancel, (flag, token), ticket⟩] cursor _ (List.mem_singleton_self _) _ _ _ _ rfl
+  obtain ⟨rfl, rfl⟩ := pass off
+  intro tok
+  unfold limits.Budget.check_cancel
+  rw [cancelToken_poll_sealed, bind_ok]
+  rfl
+
 /-- A returning beat consumes one poll. A true reply returns the cancellation diagnostic
 with the token chosen by the host. -/
 theorem budget_beat_poll_split
@@ -159,9 +175,14 @@ theorem budget_beat_false_poll {b b' : limits.Budget}
   split at htail
   · rename_i hl
     simp only [hl] at htail ⊢
-    obtain ⟨e, he, hok⟩ := bind_eq_ok htail
-    cases Result.ok_injective hok
-    rw [he, bind_ok]
+    obtain ⟨spent, hs, htail⟩ := bind_eq_ok htail
+    have same : limits.Budget.frames_exhausted { b with cancel := tok₀ } = .ok spent := hs
+    rw [← hl, same, bind_ok, hl]
+    cases spent <;> simp only [Bool.false_eq_true, ↓reduceIte] at htail ⊢
+    all_goals
+      obtain ⟨e, he, hok⟩ := bind_eq_ok htail
+      cases Result.ok_injective hok
+      rw [he, bind_ok]
   · rename_i hl
     simp only [hl] at htail ⊢
     cases Result.ok_injective htail
@@ -253,18 +274,21 @@ theorem charge_probe_false_poll {en en' : nbe.Engine}
       simp only [hpr] at htail
       by_cases hzero : left = 0#u32
       · simp only [hzero, ↓reduceIte] at htail
-        obtain ⟨d, hd, htail⟩ := bind_eq_ok htail
-        obtain ⟨⟨f, self2⟩, hfail, hok⟩ := bind_eq_ok htail
-        cases Result.ok_injective hok
-        obtain ⟨hft, ht2, henv2, hctx2, hs2, -, -, -, -⟩ := engine_fail_withToken _ hfail
-        refine ⟨fun tok₀ => ?_, ht2.trans ht, henv2.trans henv, hctx2.trans hctx, hs2.trans hs, fun h => ?_⟩
-        · unfold nbe.Engine.charge_probe
-          rw [hhb' tok₀, bind_ok]
-          simp only [Aeneas.Std.uncurry_apply_pair]
-          simp only [withToken, hpr, hzero, ↓reduceIte, hd, bind_ok]
-          have hft' := hft tok₀
-          erw [hft', bind_ok]; rfl
-        · exact absurd (hpr.symm.trans (hrec h).2.2.2) (by simp)
+        obtain ⟨⟨mode, expired⟩, search, htail⟩ := bind_eq_ok htail
+        cases expired
+        all_goals
+          obtain ⟨d, hd, htail⟩ := bind_eq_ok htail
+          obtain ⟨⟨f, self2⟩, hfail, hok⟩ := bind_eq_ok htail
+          cases Result.ok_injective hok
+          obtain ⟨hft, ht2, henv2, hctx2, hs2, -, -, -, -⟩ := engine_fail_withToken _ hfail
+          refine ⟨fun tok₀ => ?_, ht2.trans ht, henv2.trans henv, hctx2.trans hctx, hs2.trans hs, fun h => ?_⟩
+          · unfold nbe.Engine.charge_probe
+            rw [hhb' tok₀, bind_ok]
+            simp only [Aeneas.Std.uncurry_apply_pair]
+            simp only [withToken, hpr, hzero, ↓reduceIte, search, bind_ok, hd, Aeneas.Std.uncurry_apply_pair]
+            have hft' := hft tok₀
+            erw [hft', bind_ok]; rfl
+          · exact absurd (hpr.symm.trans (hrec h).2.2.2) (by simp)
       · simp only [hzero, ↓reduceIte] at htail
         obtain ⟨i, hi, hok⟩ := bind_eq_ok htail
         cases Result.ok_injective hok

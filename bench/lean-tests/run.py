@@ -7,7 +7,7 @@ under `perf stat`: exit, output, pass, instructions), and for the files stock pa
 by stock (stock's reference for the module: stock writes no .olean for a file with errors, and only our messages and
 status are read) and stock's exports of Init, Std, Lean and those headers. They depend on the toolchain, the pinned
 tests and the exporter (PREP/key.json), not on the commit; run it under shared-write. `run.py exports STAGE` makes only
-the exports again, from the headers already in PREP, into STAGE (a remote-run job; what `land` runs when the export
+the exports again, from the headers already in PREP, into STAGE (a lane-run job; what `land` runs when the export
 identity changes, before it takes the write lock), and `run.py exchange STAGE` puts them in PREP's place (under it).
 
 `run.py build OUT K/N [PILE/NAME.lean...]` builds shard K of N of those files (of the files named, if any) with this
@@ -16,6 +16,7 @@ files, in a `leap-elab build` of its own (Lean runs each file in a process of it
 info message's text alone, a warning or error as `printMessageEndPos` prints it, `FILE:LINE:COL[-LINE:COL]:
 SEVERITY[(ERROR NAME)]: TEXT`), our exit status 1 when the build
 failed the module or logged an error.
+`run.py failed OUT` lists the tests that failed in OUT's shards, but for the known deviations.
 
 A test passes as Lean's test runner has it (the pile's run_test.sh): its output, with `?m.N` suffixes, reference URLs
 and measurements normalized, equals FILE.out.expected (or is empty without one, or is not checked with
@@ -566,6 +567,13 @@ def shard_targets(prep, shard, shards, files=()):
     return targets[shard::shards]
 
 
+def failed(out):
+    """The tests that failed in OUT (build's ours-K.jsonl), each PILE/FILE, without the known deviations."""
+    deviations = {line.split('\t')[0] for line in (HERE / 'deviations.tsv').read_text().splitlines()}
+    tests = {test_rel(r['dir'], r['name']) for f in out.glob('ours-*.jsonl') for r in map(json.loads, f.read_text().splitlines()) if not r['pass']}
+    return tests - deviations
+
+
 def target_rel(t):
     """A shard target's test, PILE/FILE (test_rel)."""
     q, _, case = t.replace('«', '').replace('»', '').partition('@')
@@ -574,7 +582,7 @@ def target_rel(t):
 
 
 def save_result(checkpoints, i, row):
-    # remote-run copies immutable numeric directories. The staging name stays outside its filter.
+    # lane-run copies immutable numeric directories. The staging name stays outside its filter.
     dest = checkpoints / str(i)
     stage = checkpoints / 'pending'
     stage.mkdir(exist_ok=True)
@@ -595,13 +603,13 @@ def build(out, shard, shards, files):
     checkpoints = Path(checkpoint_env) if checkpoint_env else None
     results = checkpoint_rows(checkpoints, len(targets)) if checkpoints else {}
     if checkpoints:
-        # The store's key, the shard's targets, after which remote-run copies the store back (follow.py); a run's
+        # The store's key, the shard's targets, after which lane-run copies the store back (follow.py); a run's
         # store is its own (daily.sh's OUT/checkpoints-K), so it holds no checkpoints of other targets.
         checkpoints.mkdir(parents=True, exist_ok=True)
         (checkpoints / 'key').write_text(hashlib.sha256(json.dumps(targets).encode()).hexdigest() + '\n')
     if results:
         print(f'Resuming shard {shard} with {len(results)} of {len(targets)} tests checkpointed', flush=True)
-    # Daily jobs use a temporary directory so remote-run only transfers completed rows.
+    # Daily jobs use a temporary directory so lane-run only transfers completed rows.
     temp = tempfile.TemporaryDirectory(dir=checkpoints.parent) if checkpoints else None
     work = Path(temp.name) if temp else out / f'work-{shard}'
     if not temp:
@@ -644,9 +652,12 @@ def build_shard(work, targets, checkpoints, results):
         (src / d / f'{n}.lean').symlink_to(pile_dir(d) / f'{n.replace("«", "").replace("»", "")}.lean')
     shutil.copy(PREP / 'header/LeanTestsAll.lean', src / 'LeanTestsAll.lean')
     (src / 'lakefile.toml').write_text(lakefile())
+    (src / 'lean-toolchain').write_text(f'{lean_version.TOOLCHAIN}\n')
     env = dict(os.environ, LEAN_PATH=f'{phb}:{LIB}', PATH=f'{TOOLCHAIN / "bin"}:{os.environ["PATH"]}',
-               LEAP_LEAN_PATH=f'{phb}:{LIB}:{ROOT / "leap/lean-meta/.lake/build/lib/lean"}')
-    # LEAP_BUILD_CHECKPOINTS is the shard's own result store (remote-run's), not a dependency run's: a build that sees
+               LEAN_TOOLCHAIN=lean_version.TOOLCHAIN,
+               LEAP_LEAN_PATH=f'{phb}:{LIB}:{ROOT / "leap/lean-meta/.lake/build/lib/lean"}',
+               LEAP_VERIFY_LS_INDEX='1')
+    # LEAP_BUILD_CHECKPOINTS is the shard's own result store (lane-run's), not a dependency run's: a build that sees
     # it runs as one of a dependency run's lanes.
     env.pop('LEAP_BUILD_CHECKPOINTS', None)
 
@@ -818,7 +829,9 @@ def build_shard(work, targets, checkpoints, results):
                     rf, ef = build / f'{row["module"]}.run', build / f'{row["module"]}.run-exit'
                     if runs and ef.is_file():
                         with open(rf, newline='', errors='replace') as f:
-                            run = (normalize_measurements(f.read()), ef.read_text().strip())
+                            # `signal N` is 128 + N in a shell, whose status Lean's tests expect.
+                            ended = re.sub(r'^signal (\d+)$', lambda n: str(128 + int(n[1])), ef.read_text().strip())
+                            run = (normalize_measurements(f.read()), ended)
         shutil.rmtree(build, ignore_errors=True)
         if checkpoints:
             logfile.unlink()
@@ -921,6 +934,9 @@ def build_shard(work, targets, checkpoints, results):
 if __name__ == '__main__':
     if sys.argv[1] == 'prepare':
         prepare()
+    elif sys.argv[1] == 'failed':
+        for test in sorted(failed(Path(sys.argv[2]))):
+            print(test)
     elif sys.argv[1] == 'exports':
         exports(Path(sys.argv[2]).resolve())
     elif sys.argv[1] == 'exchange':

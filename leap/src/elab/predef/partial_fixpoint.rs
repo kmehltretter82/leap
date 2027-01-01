@@ -486,14 +486,8 @@ impl<C: Core> Elab<C> {
         }
         self.add_and_compile_partial_rec(clique)?;
         // `cleanPreDef`, then `registerEqnsInfo` unless the clique is all theorems or all propositions.
-        let (mut fun_types, mut values) = (Vec::new(), Vec::new());
-        for p in clique {
-            let mut p = p.clone();
-            self.clean_pre_def(&mut p, true)?;
-            // The equation information outlives the declaration.
-            fun_types.push(self.m.st().persist(p.ty).expect("the persistent segment is full"));
-            values.push(self.m.st().persist(p.value).expect("the persistent segment is full"));
-        }
+        let mut cleaned = clique.to_vec();
+        for p in &mut cleaned { self.clean_pre_def(p, true)?; }
         for &nm in &names {
             self.ensure_eqn_reserved_names_available(nm)?;
         }
@@ -504,8 +498,13 @@ impl<C: Core> Elab<C> {
                 break;
             }
         }
-        if !clique.iter().all(|p| p.kind == DeclKind::Theorem) && !all_props {
-            let info = std::rc::Rc::new(EqnInfo {
+        // Nothing unfolds a definition with an open term, which the kernel refuses.
+        let closed = cleaned.iter().all(|p| !self.m.st_ref().is_open(p.ty) && !self.m.st_ref().is_open(p.value));
+        if !clique.iter().all(|p| p.kind == DeclKind::Theorem) && !all_props && closed {
+            // The equation information outlives the declaration.
+            let mut persist = |e| self.m.st().persist(e).expect("the persistent segment is full");
+            let (fun_types, values) = cleaned.iter().map(|p| (persist(p.ty), persist(p.value))).unzip();
+            let info = std::sync::Arc::new(EqnInfo {
                 decl_names: names.clone(),
                 non_rec: non_rec_name,
                 perms,
@@ -514,8 +513,9 @@ impl<C: Core> Elab<C> {
                 values,
                 lparams: clique[0].lparams.clone(),
             });
+            let owner = self.current_def_owner();
             for &nm in &names {
-                self.pf_eqn_infos.insert(nm, info.clone());
+                self.command.definitions.pf_eqn_infos.insert((nm, owner), info.clone());
                 self.m.info_mut().partial_fixpoint.insert(nm);
                 self.pend_entry(crate::record::Record::Tag(crate::record::Tag::PartialFixpoint, nm));
             }
@@ -543,17 +543,18 @@ impl<C: Core> Elab<C> {
     /// `PartialFixpoint.eqnInfoExt` entry is the `partialFixpoint` record), read off its definition: one function
     /// whose fixed parameters come first, `fun xs => fix α inst F h` (`lfp_monotone` for a lattice), its value `F`
     /// applied to the function at `xs`.
-    pub(in crate::elab) fn pf_eqn_info(&mut self, c: Name) -> Option<std::rc::Rc<EqnInfo>> {
-        if let Some(info) = self.pf_eqn_infos.get(&c) {
+    pub(in crate::elab) fn pf_eqn_info(&mut self, c: Name) -> Option<std::sync::Arc<EqnInfo>> {
+        let owner = self.def_owner(c);
+        if let Some(info) = self.command.definitions.pf_eqn_infos.get(&(c, owner)) {
             return Some(info.clone());
         }
         if !self.m.info().partial_fixpoint.contains(&c) {
             return None;
         }
         if let Some(info) = crate::elab::lean_meta::partial_fixpoint_eqn_info(self, c) {
-            let info = std::rc::Rc::new(info);
+            let info = std::sync::Arc::new(info);
             for &nm in &info.decl_names {
-                self.pf_eqn_infos.insert(nm, info.clone());
+                self.command.definitions.pf_eqn_infos.insert((nm, owner), info.clone());
             }
             return Some(info);
         }
@@ -606,8 +607,8 @@ impl<C: Core> Elab<C> {
             })
         })();
         self.m.set_lctx(saved);
-        let info = std::rc::Rc::new(r?);
-        self.pf_eqn_infos.insert(c, info.clone());
+        let info = std::sync::Arc::new(r?);
+        self.command.definitions.pf_eqn_infos.insert((c, owner), info.clone());
         Some(info)
     }
 

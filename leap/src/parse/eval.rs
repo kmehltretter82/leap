@@ -4,6 +4,7 @@
 //! read this way; a parser with its own `ParserFn` that is not one of the combinators becomes
 //! [`P::Unsupported`].
 use super::engine::{Antiquot, Arg, Ctx, First, Graph, Interp, Kinds, LeanParser, P, PInfo, Pid, St};
+use std::sync::Arc;
 use super::parsers::Src;
 use super::stx::{Info, Stx};
 use crate::env::Kind;
@@ -27,7 +28,7 @@ const OWN_FN: &str = "parser with its own function";
 #[derive(Clone)]
 pub enum V {
     Nat(u64),
-    Str(Rc<str>),
+    Str(Arc<str>),
     Name(Name),
     P(Pid),
     /// A `ParserFn` combinator applied to its arguments: the parser whose `fn` it is.
@@ -325,9 +326,9 @@ pub struct Eval<'a, 'b> {
     pub k: &'a Kinds,
     prims: &'a FxHashMap<Name, (Prim, usize)>,
     kn: &'a Known,
-    consts: &'a mut crate::shared::LaneMap<Name, V>,
+    consts: &'a mut crate::shared::LaneMap<(Name, u32), V>,
     /// The file's text, for the substrings of syntax values.
-    pub text: Rc<str>,
+    pub text: Arc<str>,
     /// The parser declarations being evaluated, innermost last.
     stack: Vec<Name>,
     /// The other declarations being unfolded, innermost last.
@@ -372,7 +373,7 @@ impl Builtins {
 /// Evaluated constants are local to the evaluator; builtin names are shared across commands.
 #[derive(Default)]
 pub struct Memo {
-    consts: crate::shared::LaneMap<Name, V>,
+    consts: crate::shared::LaneMap<(Name, u32), V>,
     builtins: Rc<OnceCell<Builtins>>,
 }
 
@@ -585,12 +586,14 @@ impl<'a, 'b> Eval<'a, 'b> {
 
     /// The node of the parser written in Lean `c` applied to `ps`, made once.
     pub(super) fn lean_parser(&mut self, c: Name, ps: Vec<Pid>) -> R<Pid> {
-        self.lean_application(LeanParser::Declaration(c), ps)
+        let (const_id, owner) = self.src.env_decl_id(c).unwrap_or((u32::MAX, Name::ANON));
+        self.lean_application(LeanParser::Declaration(c, const_id), owner, ps)
     }
 
-    pub(super) fn lean_application(&mut self, parser: LeanParser, ps: Vec<Pid>) -> R<Pid> {
+    pub(super) fn lean_application(&mut self, parser: LeanParser, owner: Name, ps: Vec<Pid>) -> R<Pid> {
+        for &p in &ps { super::parsers::complete_info(self.g, self.src, p)?; }
         let key = (parser, ps);
-        if let Some(p) = self.g.lean_app_get(&key) {
+        if let Some(p) = self.g.lean_app_get(&key, owner) {
             if matches!(self.g.node_view(p), super::flat_parsers::PView::Lean(h, _, _) if h == super::engine::UNBOUND_LEAN_HANDLE) {
                 let (h, _) = self.src.lean_eval(parser, &key.1, self.g)
                     .map_err(|e| format!("Lean parser {}: {e}", self.src.names().display(parser.name())))?;
@@ -601,7 +604,7 @@ impl<'a, 'b> Eval<'a, 'b> {
         let (h, info) = self.src.lean_eval(parser, &key.1, self.g)
             .map_err(|e| format!("Lean parser {}: {e}", self.src.names().display(parser.name())))?;
         let p = self.g.add(P::Lean(h, parser.name(), Rc::new(info)));
-        self.g.lean_app_insert(key, p);
+        self.g.lean_app_insert(key, owner, p);
         Ok(p)
     }
 
@@ -622,9 +625,6 @@ impl<'a, 'b> Eval<'a, 'b> {
     }
 
     fn constant(&mut self, n: Name) -> R<V> {
-        if let Some(v) = self.consts.get(&n) {
-            return Ok(v.clone());
-        }
         if let Some(&(p, arity)) = self.prims.get(&n) {
             let v = V::App(Head::Prim(p, arity as u8), self.empty_env.clone());
             return if arity == 0 { self.prim(p, Vec::new()) } else { Ok(v) };
@@ -641,7 +641,10 @@ impl<'a, 'b> Eval<'a, 'b> {
             Partial(Name, Expr, u8),
             Opaque,
         }
-        let c = self.src.env_get(n).ok_or_else(|| format!("unknown constant {}", self.src.names().display(n)))?;
+        let (const_id, owner, c) = self.src.env_get_id(n).ok_or_else(|| format!("unknown constant {}", self.src.names().display(n)))?;
+        if let Some(v) = self.consts.get(&(n, const_id)) {
+            return Ok(v.clone());
+        }
         let of = match &c.kind {
             Kind::Ctor { .. } => Of::Ctor,
             Kind::Rec { .. } => Of::Rec,
@@ -675,7 +678,7 @@ impl<'a, 'b> Eval<'a, 'b> {
             Of::Erased => V::Erased,
             Of::Def(value, is_parser) => {
                 if is_parser {
-                    return self.parser_const(n, value);
+                    return self.parser_const(n, const_id, owner, value);
                 }
                 self.trail.push(n);
                 let empty = self.empty_env.clone();
@@ -687,15 +690,15 @@ impl<'a, 'b> Eval<'a, 'b> {
             Of::Partial(imp, _, k) => V::App(Head::Partial(imp, k), self.empty_env.clone()),
             Of::Opaque => unreachable!(),
         };
-        self.consts.insert(n, v.clone());
+        self.consts.insert((n, const_id), v.clone());
         Ok(v)
     }
 
     /// A parser declaration: a node that refers to its definition, so that the definition may refer to it.
-    fn parser_const(&mut self, n: Name, value: Expr) -> R<V> {
+    fn parser_const(&mut self, n: Name, const_id: u32, owner: Name, value: Expr) -> R<V> {
         let hole = self.g.add(P::Hole(n));
-        self.g.decl_node_insert(hole, n);
-        self.consts.insert(n, V::P(hole));
+        self.g.decl_node_insert(hole, n, const_id, owner);
+        self.consts.insert((n, const_id), V::P(hole));
         self.stack.push(n);
         let empty = self.empty_env.clone();
         let r = self.eval(&empty, value).and_then(|v| self.to_parser(v));
@@ -864,7 +867,7 @@ impl<'a, 'b> Eval<'a, 'b> {
         let (n, args) = match x {
             Stx::Missing => ("Lean.Syntax.missing", vec![]),
             Stx::Atom(i, v) => ("Lean.Syntax.atom", vec![info(self, *i), V::Str(v.clone())]),
-            Stx::Ident(i, (a, b), v, pre) => {
+            Stx::Ident(i, raw, v, pre) => {
                 let mut l = ctor(self, "List.nil", vec![V::Erased]);
                 for p in pre.iter().rev() {
                     let p = match p {
@@ -879,7 +882,15 @@ impl<'a, 'b> Eval<'a, 'b> {
                     };
                     l = ctor(self, "List.cons", vec![V::Erased, p, l]);
                 }
-                ("Lean.Syntax.ident", vec![info(self, *i), substr(self, *a, *b), V::Name(*v), l])
+                let sub = match raw {
+                    crate::parse::stx::IdentRaw::Span(a, b) => substr(self, *a, *b),
+                    crate::parse::stx::IdentRaw::Text(t) => {
+                        let a = pos(self, 0);
+                        let b = pos(self, t.len() as u32);
+                        ctor(self, "Substring.Raw.mk", vec![V::Str(t.clone()), a, b])
+                    }
+                };
+                ("Lean.Syntax.ident", vec![info(self, *i), sub, V::Name(*v), l])
             }
             Stx::Node(i, k, a) => {
                 let mut l = ctor(self, "List.nil", vec![V::Erased]);
@@ -899,7 +910,7 @@ impl<'a, 'b> Eval<'a, 'b> {
             v => Err(format!("expected a natural number, got {}", self.show(&v))),
         }
     }
-    pub fn str(&mut self, t: &Th) -> R<Rc<str>> {
+    pub fn str(&mut self, t: &Th) -> R<Arc<str>> {
         match self.force(t)? {
             V::Str(s) => Ok(s),
             v => Err(format!("expected a string, got {} (under {:?})", self.show(&v), self.trail.iter().rev().take(4).map(|n| self.src.names().display(*n)).collect::<Vec<_>>())),
@@ -960,7 +971,10 @@ impl<'a, 'b> Eval<'a, 'b> {
                 };
                 let info = match self.force(&args[0])? {
                     V::PInfo(q) if q == f => return Ok(f),
-                    V::PInfo(q) => (*self.g.info(q)).clone(),
+                    V::PInfo(q) => {
+                        super::parsers::complete_info(self.g, self.src, q)?;
+                        (*self.g.info(q)).clone()
+                    }
                     V::App(Head::Ctor(_), ia) if ia.len() == 3 => {
                         let nil = Self::val(V::App(Head::Ctor(self.kn.list_nil), Rc::new(vec![Self::val(V::Erased)])));
                         let ct = self.force(&ia[0])?;
@@ -1147,7 +1161,7 @@ impl<'a, 'b> Eval<'a, 'b> {
             }
             SetExpected => {
                 let ex = self.list(&a[0])?;
-                let ex: Vec<Rc<str>> = ex.iter().map(|t| self.str(t)).collect::<R<_>>()?;
+                let ex: Vec<Arc<str>> = ex.iter().map(|t| self.str(t)).collect::<R<_>>()?;
                 let x = self.parser(&a[1])?;
                 return self.add(P::SetExpected(ex.into(), x));
             }
@@ -1187,7 +1201,7 @@ impl<'a, 'b> Eval<'a, 'b> {
             FieldIdxFn => V::Fn(self.g.add(P::FieldIdxFn)),
             WithForbiddens => {
                 let tks = self.array(&a[0])?;
-                let tks: Vec<Rc<str>> = tks.iter().map(|t| self.str(t)).collect::<R<_>>()?;
+                let tks: Vec<Arc<str>> = tks.iter().map(|t| self.str(t)).collect::<R<_>>()?;
                 let x = self.parser(&a[1])?;
                 return self.add(P::WithForbiddens(tks.into(), x));
             }
@@ -1263,7 +1277,9 @@ impl<'a, 'b> Eval<'a, 'b> {
             }
             NameToString => {
                 let n = self.name(&a[0])?;
-                V::Str(self.src.names().display(n).into())
+                let escape = self.bool(&a[1])?;
+                let names = self.src.names();
+                V::Str(if escape { crate::pretty::names::to_string(names, n) } else { names.display(n) }.into())
             }
             NameBeq => {
                 let (x, y) = (self.name(&a[0])?, self.name(&a[1])?);
@@ -1355,7 +1371,7 @@ pub struct Rt<'a, 'b> {
     src: &'a mut Src<'b>,
     k: &'a Kinds,
     /// The file's text.
-    text: Rc<str>,
+    text: Arc<str>,
     preds: &'a mut Preds,
 }
 
@@ -1368,7 +1384,7 @@ pub trait NsScope {
 }
 
 impl<'a, 'b> Rt<'a, 'b> {
-    pub fn new(src: &'a mut Src<'b>, k: &'a Kinds, text: Rc<str>, preds: &'a mut Preds) -> Rt<'a, 'b> {
+    pub fn new(src: &'a mut Src<'b>, k: &'a Kinds, text: Arc<str>, preds: &'a mut Preds) -> Rt<'a, 'b> {
         Rt { src, k, text, preds }
     }
 }
@@ -1383,6 +1399,9 @@ impl Interp for Rt<'_, '_> {
     fn names_mut(&mut self) -> &mut Names {
         self.src.names_mut()
     }
+    fn env_contains(&self, n: Name) -> bool {
+        self.src.env_contains(n) || self.src.boot().is_some_and(|(_, b)| b.contains(n))
+    }
     fn pred(&mut self, f: &V, arg: Arg) -> Result<bool, String> {
         let mut src = self.src.builtin();
         let mut e = Eval::new(&mut src, &mut self.preds.g, self.k, &mut self.preds.memo);
@@ -1396,6 +1415,9 @@ impl Interp for Rt<'_, '_> {
     fn is_parser_decl(&mut self, n: Name) -> bool {
         let parser_types: Vec<Name> = ["Lean.Parser.Parser", "Lean.Parser.TrailingParser", "Lean.ParserDescr", "Lean.TrailingParserDescr"].iter().map(|t| self.src.names_mut().of(t)).collect();
         self.src.env_get(n).is_some_and(|c| matches!(self.src.ex().get(c.ty), crate::expr::E::Const(t, _) if parser_types.contains(&t)))
+    }
+    fn decl_identity(&self, n: Name) -> Option<(u32, Name)> {
+        self.src.env_decl_id(n)
     }
     fn resolve_parser(&mut self, id: Name, opened: &[Name]) -> Vec<Name> {
         let resolved = self.src.resolve_global(id, opened);
@@ -1441,6 +1463,24 @@ impl Interp for Rt<'_, '_> {
 mod tests {
     use super::*;
     use crate::env::{Const, Env, Hints, Store};
+
+    #[test]
+    fn name_to_string_honors_the_escape_argument() {
+        let mut st = Store::empty();
+        let k = Kinds::new(&mut st.names);
+        let n = st.names.str(Name::ANON, "a.b");
+        let env = Env::new(vec![]);
+        let mut host = super::super::parsers::PlainStore { st: &mut st, env: &env, ns: &super::super::parsers::TopScope };
+        let mut src = Src::new(&mut host, None);
+        let mut g = Graph::default();
+        let mut memo = Memo::default();
+        let mut e = Eval::new(&mut src, &mut g, &k, &mut memo);
+        for (escape, expected) in [(true, "«a.b»"), (false, "a.b")] {
+            let args = vec![Eval::thunk(V::Name(n)), Eval::thunk(e.of_bool(escape))];
+            let V::Str(s) = e.prim(Prim::NameToString, args).unwrap() else { panic!("expected a string") };
+            assert_eq!(s.as_ref(), expected);
+        }
+    }
 
     #[test]
     fn command_predicates_read_the_current_environment() {

@@ -16,7 +16,14 @@ use crate::syntax::Syntax;
 #[derive(Clone)]
 pub(super) struct Discr {
     pub(super) expr: Expr,
-    pub(super) h: Option<Name>,
+    /// The identifier of `h : `.
+    pub(super) h: Option<Syntax>,
+}
+
+impl Discr {
+    pub(super) fn info(&self) -> DiscrInfo {
+        DiscrInfo { h_name: self.h.as_ref().and_then(Syntax::ident_name) }
+    }
 }
 
 /// Lean's `MatchAltView`: the patterns and right-hand side of one alternative.
@@ -36,14 +43,22 @@ struct DepElim {
 }
 
 impl<C: Core> Elab<C> {
+    /// Whether `elabMatchSyntax` takes the `match`: one with quotations as patterns.
+    pub(super) fn is_syntax_match(&self, stx: &Syntax) -> bool {
+        self.match_alt_views(&stx.arg(5)).iter().any(|a| a.patterns.iter().any(|p| self.is_quot(p) || p.kind() == self.k.named_pattern && self.is_quot(&p.arg(3))))
+    }
+
     /// `match` (Lean's `elabMatch`).
     pub(super) fn elab_match(&mut self, stx: &Syntax, expected: Option<Expr>) -> R<Expr> {
-        let alts = self.match_alt_views(&stx.arg(5));
-        // `elabMatchSyntax`: a match with quotation patterns is a syntax match (`match_syntax.expand`).
-        if alts.iter().any(|a| a.patterns.iter().any(|p| self.is_quot(p) || p.kind() == self.k.named_pattern && self.is_quot(&p.arg(3)))) {
-            let term = self.expand_syntax_match(stx)?;
-            return self.elab(&term, expected);
+        // `adaptExpander match_syntax.expand`.
+        if self.is_syntax_match(stx) {
+            let term = self.expand_syntax_match(stx)?.with_quotation_info(stx.synth_info(), stx);
+            return self.with_macro_expansion_info(stx, &term, |me| me.elab(&term, expected));
         }
+        if let Some(expanded) = self.expand_grouped_alts(stx, 5) {
+            return self.with_macro_expansion_info(stx, &expanded, |me| me.elab_term(&expanded, expected, true, true));
+        }
+        let alts = self.match_alt_views(&stx.arg(5));
         let discrs: Vec<Syntax> = stx.arg(3).args().iter().filter(|d| d.kind() == self.k.match_discr).cloned().collect();
         let motive = stx.arg(2);
         // `match d with | y => rhs` with `y` a pattern variable: `let y := d; rhs`.
@@ -54,7 +69,7 @@ impl<C: Core> Elab<C> {
             }
         }
         if motive.nargs() == 0 && !discrs.iter().all(|d| self.is_atomic_discr(&d.arg(1))) {
-            return self.expand_non_atomic_discrs(stx, &discrs, expected);
+            return self.elab_lifting_discrs(stx, 3, &discrs, |d| d.arg(1), |d, hole| d.set_arg(1, hole), expected);
         }
         if motive.nargs() > 0 && discrs.iter().any(|d| d.arg(0).nargs() > 0) {
             return err("match motive should not be provided when discriminants with equality proofs are used");
@@ -148,7 +163,7 @@ impl<C: Core> Elab<C> {
         let mut xs = Vec::with_capacity(n);
         let mut discrs = Vec::with_capacity(n);
         for _ in 0..n {
-            let x = Syntax::with_info(crate::syntax::Node::Ident(self.macro_scoped("x"), Vec::new()), info);
+            let x = Syntax::with_info(crate::syntax::Node::Ident(self.macro_scoped("x"), crate::syntax::IdentMeta::EMPTY), info);
             let discr = self.stx_with_info(info, r#"(Lean.Parser.Term.matchDiscr (null) (Lean.Parser.Term.explicit "@" $x))"#,
                 &[("x", One(x.clone()))]);
             xs.push(x);
@@ -205,8 +220,29 @@ impl<C: Core> Elab<C> {
         r
     }
 
-    /// The alternatives of a `match`, `| p₁ | p₂ => rhs` as one alternative per pattern sequence (Lean's
-    /// `expandMatchAlts?`).
+    /// Lean's `expandMatchAlts?`: the `match` `stx`, its alternatives the argument `alts`, with one alternative for each
+    /// pattern sequence of `| p₁ | p₂ => rhs`; none when each alternative has one.
+    pub(super) fn expand_grouped_alts(&self, stx: &Syntax, alts: usize) -> Option<Syntax> {
+        let grouped = stx.arg(alts).arg(0);
+        if grouped.args().iter().all(|alt| alt.arg(1).nargs() <= 1) { return None; }
+        let mut expanded = Vec::new();
+        for alt in grouped.args() {
+            let groups = alt.arg(1);
+            if groups.nargs() <= 1 {
+                expanded.push(alt.clone());
+            } else {
+                expanded.extend(groups.args().iter().step_by(2).map(|patterns| alt.set_arg(1, Syntax::node(self.k.null, vec![patterns.clone()]))));
+            }
+        }
+        // The quotation of a new `match`, its parts spliced in.
+        let info = stx.synth_info();
+        let at = |s: &Syntax| Syntax(s.0.clone(), info);
+        let expanded = at(&stx.arg(alts).set_arg(0, at(&Syntax::node(self.k.null, expanded))));
+        let args = stx.args().iter().enumerate().map(|(i, a)| if i == alts { expanded.clone() } else { at(a) }).collect();
+        Some(Syntax::with_info(crate::syntax::Node::Node(stx.kind(), args), info))
+    }
+
+    /// The alternatives of a `match`, `| p₁ | p₂ => rhs` as one alternative per pattern sequence.
     pub(super) fn match_alt_views(&self, alts: &Syntax) -> Vec<AltView> {
         let mut out = Vec::new();
         for alt in alts.arg(0).args() {
@@ -255,7 +291,9 @@ impl<C: Core> Elab<C> {
         let decl = Syntax::node(self.k.let_id_decl, vec![id, null(self, vec![]), null(self, vec![]), Syntax::atom(":="), d.clone()]);
         let decl = Syntax::node(self.k.let_decl, vec![decl]);
         let stx = Syntax::node(self.k.let_, vec![Syntax::atom("let"), self.empty_let_config(), decl, Syntax::atom(";"), rhs.clone()]);
-        self.elab_let(&stx, expected, super::binders::LetConfig::default())
+        // The `let` is elaborated as a term of its own.
+        let scope = self.fresh_macro_scope();
+        self.with_macro_scope(scope, |me| me.elab_let(&stx, expected, super::binders::LetConfig::default()))
     }
 
     /// Lean's `waitExpectedType`.
@@ -270,7 +308,7 @@ impl<C: Core> Elab<C> {
     /// Lean's `elabNoMatch`: `nomatch d₁, …, dₙ`, the match of the discriminants without alternatives, the
     /// non-atomic ones bound first by `let_mvar%`.
     pub(super) fn elab_no_match(&mut self, stx: &Syntax, expected: Option<Expr>) -> R<Expr> {
-        let discrs: Vec<Syntax> = stx.arg(1).args().iter().filter(|d| d.atom_val() != Some(",")).cloned().collect();
+        let discrs: Vec<Syntax> = stx.arg(1).args().iter().step_by(2).cloned().collect();
         if discrs.iter().all(|d| self.is_atomic_discr(d)) {
             let expected = self.wait_expected_type(expected)?;
             // Wait for the discriminants' types.
@@ -283,31 +321,7 @@ impl<C: Core> Elab<C> {
             let discrs: Vec<Syntax> = discrs.into_iter().map(|d| Syntax::node(self.k.match_discr, vec![null.clone(), d])).collect();
             return self.elab_match_aux(None, &discrs, Vec::new(), &null, expected);
         }
-        let mut new_discrs = Vec::new();
-        let mut lets = Vec::new();
-        for d in discrs {
-            if self.is_atomic_discr(&d) {
-                new_discrs.push(d);
-                continue;
-            }
-            let x = self.macro_scoped("x");
-            new_discrs.push(Syntax::node(self.k.synthetic_hole, vec![Syntax::atom("?"), Syntax::ident(x)]));
-            lets.push((x, d));
-        }
-        let mut sep = Vec::new();
-        for (i, d) in new_discrs.into_iter().enumerate() {
-            if i > 0 {
-                sep.push(Syntax::atom(","));
-            }
-            sep.push(d);
-        }
-        let mut args = stx.args().to_vec();
-        args[1] = Syntax::node(self.k.null, sep);
-        let mut body = Syntax::node(stx.kind(), args);
-        for (x, t) in lets.into_iter().rev() {
-            body = Syntax::node(self.k.let_mvar, vec![Syntax::atom("let_mvar%"), Syntax::atom("?"), Syntax::ident(x), Syntax::atom(":="), t, Syntax::atom(";"), body]);
-        }
-        self.elab_term(&body, expected, true, true)
+        self.elab_lifting_discrs(stx, 1, &discrs, |d| d.clone(), |_, hole| hole, expected)
     }
 
     /// Lean's `elabNoFun`: `nofun`, `fun a₁ … aₙ => nomatch a₁, …, aₙ` over the expected type's binders.
@@ -336,36 +350,30 @@ impl<C: Core> Elab<C> {
         d.is_ident() || (d.kind() == self.k.explicit && d.arg(1).is_ident()) || d.kind() == self.k.synthetic_hole
     }
 
-    /// Lean's `expandNonAtomicDiscrs?`: each non-atomic discriminant `t` bound as `let_mvar% ?x := t`.
-    fn expand_non_atomic_discrs(&mut self, stx: &Syntax, discrs: &[Syntax], expected: Option<Expr>) -> R<Expr> {
-        let mut new_discrs = Vec::new();
+    /// The macro expansion of `stx` whose argument `at`, the discriminants `discrs`, has a fresh `?x` in place of each
+    /// non-atomic term `t` (`expandNonAtomicDiscrs?`), under `let_mvar% ?x := t`: `term` is a discriminant's term and
+    /// `replace` the discriminant with another one.
+    fn elab_lifting_discrs(&mut self, stx: &Syntax, at: usize, discrs: &[Syntax], term: impl Fn(&Syntax) -> Syntax, replace: impl Fn(&Syntax, Syntax) -> Syntax, expected: Option<Expr>) -> R<Expr> {
+        let info = stx.synth_info();
+        let atom = |s| Syntax::atom(s).quoted_at(info);
+        let mut lifted = Vec::new();
         let mut lets = Vec::new();
         for d in discrs {
-            if self.is_atomic_discr(&d.arg(1)) {
-                new_discrs.push(d.clone());
+            let t = term(d);
+            if self.is_atomic_discr(&t) {
+                lifted.push(d.clone());
                 continue;
             }
-            let x = self.macro_scoped("x");
-            let hole = Syntax::node(self.k.synthetic_hole, vec![Syntax::atom("?"), Syntax::ident(x)]);
-            new_discrs.push(Syntax::node(d.kind(), vec![d.arg(0), hole]));
-            lets.push((x, d.arg(1)));
+            let x = Syntax::ident(self.macro_scoped("x")).quoted_at(info);
+            lifted.push(replace(d, Syntax::node(self.k.synthetic_hole, vec![atom("?"), x.clone()]).quoted_at(info)));
+            lets.push((x, t));
         }
-        let mut sep = Vec::new();
-        for (i, d) in new_discrs.into_iter().enumerate() {
-            if i > 0 {
-                sep.push(Syntax::atom(","));
-            }
-            sep.push(d);
-        }
-        let mut args = stx.args().to_vec();
-        args[3] = Syntax::node(self.k.null, sep);
-        let mut body = Syntax::node(stx.kind(), args);
+        let mut body = stx.set_arg(at, Syntax::sep(self.k.null, lifted, atom(", ")));
         for (x, t) in lets.into_iter().rev() {
-            body = Syntax::node(self.k.let_mvar, vec![Syntax::atom("let_mvar%"), Syntax::atom("?"), Syntax::ident(x), Syntax::atom(":="), t, Syntax::atom(";"), body]);
+            body = Syntax::node(self.k.let_mvar, vec![atom("let_mvar%"), atom("?"), x, atom(":="), t, atom(";"), body]).quoted_at(info);
         }
-        self.elab_term(&body, expected, true, true)
+        self.with_macro_expansion_info(stx, &body, |me| me.elab_term(&body, expected, true, true))
     }
-
 
     /// Lean's `elabMatchAux`.
     fn elab_match_aux(&mut self, generalizing: Option<bool>, discr_stxs: &[Syntax], mut alts: Vec<AltView>, motive: &Syntax, expected: Expr) -> R<Expr> {
@@ -393,7 +401,7 @@ impl<C: Core> Elab<C> {
         let mut res = self.mk_matcher(MkMatcherInput {
             name,
             match_type,
-            discr_infos: discrs.iter().map(|d| DiscrInfo { h_name: d.h }).collect(),
+            discr_infos: discrs.iter().map(Discr::info).collect(),
             lhss: lhss.clone(),
             is_splitter: None,
         })?;
@@ -548,23 +556,30 @@ impl<C: Core> Elab<C> {
             return Ok((discrs, mt, is_dep));
         }
         let mut discrs = Vec::new();
+        let mut names = Vec::new();
         for d in discr_stxs {
             let e = self.elab(&d.arg(1), None)?;
             let e = self.m.instantiate_mvars(e);
+            // `mkUserNameFor`.
+            let name = match self.m.st_ref().get(e) {
+                E::FVar(x) => self.m.local_name(self.m.lctx(), x),
+                _ => self.m.n("x"),
+            };
+            names.push(self.inaccessible(name));
             let h = if d.arg(0).nargs() == 0 {
                 None
             } else {
                 let h = d.arg(0).arg(0);
                 Some(match h.ident_name() {
-                    Some(n) => n,
-                    None => self.macro_scoped("h"),
+                    Some(_) => h,
+                    None => self.fresh_discr_ident(&h),
                 })
             };
             discrs.push(Discr { expr: e, h });
         }
         let mut mt = expected;
         let mut is_dep = false;
-        for d in discrs.iter().rev() {
+        for (d, name) in discrs.iter().zip(names).rev() {
             let body = self.m.kabstract(mt, d.expr, &Occurrences::All)?;
             if self.m.st_ref().has_loose_bvar(body, 0) {
                 is_dep = true;
@@ -572,16 +587,6 @@ impl<C: Core> Elab<C> {
             let dt = self.m.infer(d.expr)?;
             let dt = self.m.instantiate_mvars(dt);
             let dt = self.drop_unused_lets(dt);
-            let name = match self.m.st_ref().get(d.expr) {
-                E::FVar(x) => {
-                    let n = self.m.local_name(self.m.lctx(), x);
-                    self.inaccessible(n)
-                }
-                _ => {
-                    let x = self.m.n("x");
-                    self.inaccessible(x)
-                }
-            };
             mt = self.m.st().pi(name, BI::Default, dt, body);
         }
         Ok((discrs, mt, is_dep))
@@ -633,7 +638,8 @@ impl<C: Core> Elab<C> {
     fn elab_match_alt_views(&mut self, generalizing: Option<bool>, discrs: Vec<Discr>, match_type: Expr, alts: Vec<AltView>) -> R<(Vec<Discr>, Expr, Vec<(AltLhs, Expr)>, bool)> {
         let (mut discrs, mut match_type, mut alts) = (discrs, match_type, alts);
         let mut to_clear: Vec<u32> = Vec::new();
-        let mut first: Option<(super::app::ElabSaved<C>, crate::meta::Ex)> = None;
+        let base_trees = self.info.trees.len();
+        let mut first: Option<(super::app::ElabSaved<C>, Vec<super::info_tree::Tree>, crate::meta::Ex)> = None;
         loop {
             let s = self.save_elab();
             let (discrs2, to_clear2, match_type2, alts2, refined) = self.match_generalize(discrs.clone(), match_type, alts.clone(), generalizing)?;
@@ -651,10 +657,12 @@ impl<C: Core> Elab<C> {
                 }
             }
             let Some(ex) = failure else { return Ok((discrs2, match_type2, out, first.is_some() || refined)) };
-            let throw = |me: &mut Self, first: Option<(super::app::ElabSaved<C>, crate::meta::Ex)>, ex: crate::meta::Ex| -> R<(Vec<Discr>, Expr, Vec<(AltLhs, Expr)>, bool)> {
+            let throw = |me: &mut Self, first: Option<(super::app::ElabSaved<C>, Vec<super::info_tree::Tree>, crate::meta::Ex)>, ex: crate::meta::Ex| -> R<(Vec<Discr>, Expr, Vec<(AltLhs, Expr)>, bool)> {
                 match first {
-                    Some((st, e)) => {
-                        me.restore_elab(&st);
+                    Some((st, trees, e)) => {
+                        me.restore_elab_info(&st);
+                        me.info.trees.truncate(base_trees);
+                        me.info.trees.extend(trees);
                         Err(e)
                     }
                     None => Err(ex),
@@ -674,9 +682,10 @@ impl<C: Core> Elab<C> {
                 return throw(self, first, ex);
             }
             if first.is_none() {
-                first = Some((self.save_elab(), ex));
+                let saved_trees = self.info.trees[base_trees..].to_vec();
+                first = Some((self.save_elab(), saved_trees, ex));
             }
-            self.restore_elab(&s);
+            self.restore_elab_info(&s);
             let exprs: Vec<Expr> = discrs.iter().map(|d| d.expr).collect();
             let indices = self.match_collect_deps(&[index], &exprs)?;
             match self.update_match_type(&indices, match_type) {
@@ -704,7 +713,7 @@ impl<C: Core> Elab<C> {
                 .collect();
             let mut new_discrs = Vec::new();
             for &ix in &indices {
-                let h = discr.h.map(|_| self.macro_scoped("h"));
+                let h = discr.h.as_ref().map(|h| self.fresh_discr_ident(h));
                 new_discrs.push(Discr { expr: ix, h });
             }
             new_discrs.extend(discrs);
@@ -1147,14 +1156,21 @@ impl<C: Core> Elab<C> {
         Ok((AltLhs { reference: alt.lhs.clone(), fvar_decls: decls, patterns: pats }, rhs))
     }
 
+    /// Lean's `mkFreshDiscrIdentFrom`: a fresh `h` at the place of `stx`.
+    pub(super) fn fresh_discr_ident(&mut self, stx: &Syntax) -> Syntax {
+        Syntax::with_info(crate::syntax::Node::Ident(self.macro_scoped("h"), crate::syntax::IdentMeta::EMPTY), stx.synth_info())
+    }
+
     /// Lean's `withEqs`: `h : discr = pattern` for each discriminant named `h :`.
     pub(super) fn alt_eqs(&mut self, discrs: &[Discr], pats: &[Pattern]) -> R<Vec<Expr>> {
         let mut out = Vec::new();
         for (d, p) in discrs.iter().zip(pats) {
-            if let Some(h) = d.h {
+            if let Some(h) = &d.h {
                 let pe = self.pattern_expr(p);
                 let t = self.mk_eq_heq(d.expr, pe)?;
-                out.push(self.m.push_local(h, t, None, BI::Default, false));
+                let eq = self.m.push_local(h.ident_name().expect("an identifier"), t, None, BI::Default, false);
+                self.add_local_var_info(h, eq);
+                out.push(eq);
             }
         }
         Ok(out)
@@ -1205,7 +1221,7 @@ impl<C: Core> Elab<C> {
             let e = match r {
                 Ok(e) => e,
                 Err(ex) => {
-                    self.restore_elab(&saved);
+                    self.restore_elab_info(&saved);
                     self.messages = Default::default();
                     let retry = self.with_pattern_elab_config(|me| {
                         let expected = me.erase_indices(d)?;
@@ -1466,9 +1482,9 @@ impl<C: Core> Elab<C> {
     /// Lean's `withInPattern`: `f` with the `_inPattern` option, with which the delaborator shows inaccessible terms
     /// as `.(e)`.
     pub(crate) fn with_in_pattern<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        self.scope.options.push(("_inPattern".into(), "true".into()));
+        self.command.scope.options.push(("_inPattern".into(), "true".into()));
         let r = f(self);
-        self.scope.options.pop();
+        self.command.scope.options.pop();
         r
     }
 
@@ -1502,11 +1518,13 @@ impl<C: Core> Elab<C> {
         erase(self.m.st(), key, e)
     }
 
-    /// `Match.isNamedPattern?`: `namedPattern α x p h`.
-    fn named_pattern_args(&mut self, e: Expr) -> Option<Vec<Expr>> {
-        let (f, args) = self.m.st_ref().app_args(e);
+    /// `Match.isNamedPattern?`: the function and arguments of `namedPattern α x p h`, through metadata on it and on the function.
+    fn named_pattern(&mut self, e: Expr) -> Option<(Expr, Vec<Expr>)> {
         let np = self.m.n("namedPattern");
-        (self.m.st_ref().const_name(f) == Some(np) && args.len() == 4).then(|| args.to_vec())
+        let st = self.m.st_ref();
+        let consume = |mut e| { while let E::MData(_, inner) = st.get(e) { e = inner; } e };
+        let (f, args) = st.app_args(consume(e));
+        (args.len() == 4 && st.const_name(consume(f)) == Some(np)).then(|| (f, args.to_vec()))
     }
 
     /// Lean's `arrayLit?` and `listLit?`: recognize literal applications through metadata on their spines.
@@ -1570,7 +1588,7 @@ impl<C: Core> Elab<C> {
             }
             return Ok(self.mk_array_lit_pub(t, &ys));
         }
-        if let Some(args) = self.named_pattern_args(e) {
+        if let Some((f, args)) = self.named_pattern(e) {
             let (x, p, h) = (args[1], args[2], args[3]);
             let (xs, hs) = (self.m.st().strip_mdata(x), self.m.st().strip_mdata(h));
             if !matches!(self.m.st_ref().get(xs), E::FVar(_)) || !matches!(self.m.st_ref().get(hs), E::FVar(_)) {
@@ -1579,7 +1597,6 @@ impl<C: Core> Elab<C> {
             self.dep_add_var(st, xs);
             let p = self.dep_normalize(st, p, user_name)?;
             self.dep_add_var(st, hs);
-            let (f, _) = self.m.st_ref().app_args(e);
             return Ok(self.m.st().apps(f, &[args[0], x, p, h]));
         }
         if self.is_match_value(e)? {
@@ -1756,7 +1773,7 @@ impl<C: Core> Elab<C> {
             }
             return Ok(Pattern::ArrayLit(t, ps));
         }
-        if let Some(args) = self.named_pattern_args(e) {
+        if let Some((_, args)) = self.named_pattern(e) {
             let p = self.dep_to_pattern(args[2])?;
             return match (self.m.st_ref().get(args[1]), self.m.st_ref().get(args[3])) {
                 (E::FVar(x), E::FVar(h)) => Ok(Pattern::As(x, Box::new(p), h)),

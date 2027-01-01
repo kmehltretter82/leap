@@ -710,7 +710,10 @@ derive_teuc_wf Kernel.nbe.Engine.subst_level
 derive_teuc_wf Kernel.nbe.Engine.subst_list_loop
 derive_teuc_wf Kernel.nbe.Engine.subst_list
 derive_teuc_wf Kernel.nbe.Engine.eval_const_head
+derive_teuc_wf Kernel.limits.Budget.frames_exhausted
+derive_teuc_wf Kernel.limits.Budget.exhaust_frames
 derive_teuc_wf Kernel.nbe.Engine.fail_str
+derive_teuc_wf Kernel.nbe.Engine.frame_start
 derive_teuc_wf Kernel.nbe.Engine.collect_values_slice_loop0_loop0
 derive_teuc_wf Kernel.nbe.Engine.collect_values_slice_loop0_loop1
 derive_teuc_wf Kernel.nbe.Engine.collect_values_slice_loop0
@@ -740,6 +743,12 @@ derive_teuc_wf Kernel.nbe.Engine.sparse_key_loop1_loop0
 derive_teuc_wf Kernel.nbe.Engine.sparse_key_loop1_loop1
 derive_teuc_wf Kernel.nbe.Engine.sparse_key_loop1
 derive_teuc_wf Kernel.nbe.Engine.sparse_key
+derive_teuc_wf Kernel.nbe.Engine.project_wide
+derive_teuc_wf Kernel.nbe.Engine.wide_step
+derive_teuc_wf Kernel.nbe.Engine.scan_step
+derive_teuc_wf Kernel.nbe.Engine.scan_word_loop
+derive_teuc_wf Kernel.nbe.Engine.scan_word
+derive_teuc_wf Kernel.nbe.Engine.read_word
 derive_teuc_wf Kernel.nbe.Engine.fast_key_env_slow
 derive_teuc_wf Kernel.nbe.Engine.fast_key_env_inline
 derive_teuc_wf Kernel.nbe.Engine.impl.known
@@ -766,6 +775,11 @@ derive_teuc_wf Kernel.nbe.Engine.never_zero
 derive_teuc_wf Kernel.nbe.Engine.pi_uses_binder
 derive_teuc_wf Kernel.nbe.Engine.same_closure
 derive_teuc_wf Kernel.nbe.Engine.same_head
+derive_teuc_wf Kernel.nbe.Engine.absent_pair_loop
+derive_teuc_wf Kernel.nbe.Engine.absent_pair
+derive_teuc_wf Kernel.nbe.Engine.congruent_chain_loop0_loop0
+derive_teuc_wf Kernel.nbe.Engine.congruent_chain_loop0
+derive_teuc_wf Kernel.nbe.Engine.congruent_chain
 derive_teuc_wf Kernel.nbe.Engine.apply_stuck
 derive_teuc_wf Kernel.nbe.Engine.check_proj_opaque
 private noncomputable def sameOpaqueWFBody (en0 : nbe.Engine) (x y : nbe.V)
@@ -863,13 +877,13 @@ theorem nbe.Engine.same_opaque_atom_loop.teuc_wf
     (s : nbe.Store) (v : alloc.vec.Vec U32) (v1 : alloc.vec.Vec (U32 × Option U32))
     (v2 : alloc.vec.Vec (U32 × U32)) (t1 t2 : table.Table nbe.V)
     (v3 : alloc.vec.Vec (Option nbe.V)) (i : U32) (b : Bool) (k : nbe.Known)
-    (c1 : limits.Config) (o : Option Bool) (b1 : Bool) (n : nbe.Native)
+    (c1 : limits.Config) (o : Option Bool) (b1 : Bool) (n : nbe.Native) (wideInference : Bool) (wideRemaining : U32)
     (o1 : Option U32) (i1 i2 i3 : U32) (b2 : limits.Budget) (a : nbe.reduction.Admission)
     (b3 : Bool) (i4 : U32) (v4 : alloc.vec.Vec nbe.reduction.Evaluation) (i5 : Usize)
     (o2 : Option nbe.region.RegionFrame)
     (hm : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (hm1 : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (hm2 : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global)
+    (hm2 : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
     (o3 : Option U32) (b4 : Bool) (o4 : Option nbe.Failure) :
     ∀ (x y : nbe.V) (r : Bool × nbe.Engine),
       TEUCFrame.holds t₀ env₀ ctx₀ self →
@@ -877,8 +891,8 @@ theorem nbe.Engine.same_opaque_atom_loop.teuc_wf
       TEUCFrame.holds t₀ env₀ ctx₀ e →
       TEUCFrame.holds t₀ env₀ ctx₀ c →
       TEUCFrame.holds t₀ env₀ ctx₀ s →
-      nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2 v3 i b k c1 o b1 n o1 i1 i2 i3
-        b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 x y = Result.ok r →
+      nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2 v3 i b k c1 o b1 n wideInference wideRemaining o1 i1 i2 i3
+        b2 a b3 i4 v4 i5 o2 hm hm1 hm2 spineSearch retry o3 b4 o4 x y = Result.ok r →
       TEUCFrame.holds t₀ env₀ ctx₀ r := by
   partial_induct nbe.Engine.same_opaque_atom_loop
   intro fn ih x y r hself ht he hc hs h
@@ -887,9 +901,9 @@ theorem nbe.Engine.same_opaque_atom_loop.teuc_wf
         t := t, env := e, context := c, s := s, params := v, locals := v1,
         local_binders := v2, local_infer := t1, local_eval := t2, local_values := v3, scope := i,
         unsafe_ := b, known := k, config := c1, string_expansion_supported := o, eager := b1,
-        native := n, wanted := o1, d := i1, depth := i2, depth_limit := i3, budget := b2,
+        native := n, wide_inference := wideInference, wide_remaining := wideRemaining, wanted := o1, d := i1, depth := i2, depth_limit := i3, budget := b2,
         admission := a, in_whnf := b3, first_trial_env := i4, trial_evals := v4, region_at := i5,
-        region := o2, dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2,
+        region := o2, dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2, spine_search := spineSearch, retry := retry,
         probe := o3, aborted := b4, failure := o4 } := ⟨ht, he, hc, hs.1, hs.2⟩
   obtain ⟨b5, -, h0⟩ := bind_eq_ok h
   cases b5 with
@@ -920,6 +934,11 @@ derive_teuc_wf Kernel.nbe.Engine.extend_inner_loop
 derive_teuc_wf Kernel.nbe.Engine.extend_inner
 derive_teuc_wf Kernel.nbe.Engine.extend_scratch
 derive_teuc_wf Kernel.nbe.Engine.extend
+derive_teuc_wf Kernel.nbe.Engine.wide_suffix_loop0_loop0
+derive_teuc_wf Kernel.nbe.Engine.wide_suffix_loop0
+derive_teuc_wf Kernel.nbe.Engine.wide_suffix
+derive_teuc_wf Kernel.nbe.Engine.wide_key_loop
+derive_teuc_wf Kernel.nbe.Engine.wide_key
 derive_teuc_wf Kernel.nbe.Engine.eval_lam_args_loop0_loop0
 derive_teuc_wf Kernel.nbe.Engine.eval_under_args_mut_loop
 derive_teuc_wf Kernel.nbe.Engine.fail_depth_limit
@@ -954,9 +973,9 @@ derive_teuc_wf Kernel.nbe.region.Engine.exit_conv_region_loop
 derive_teuc_wf Kernel.nbe.region.Engine.exit_conv_region
 derive_teuc_wf Kernel.nbe.region.Engine.stamp_region_whnf_on_exit
 derive_teuc_wf Kernel.nbe.region.Engine.set_domain
+derive_teuc_wf Kernel.nbe.region.Engine.reinstall_plan_loop0_loop1
 derive_teuc_wf Kernel.nbe.region.Engine.reinstall_plan_loop0_loop0
 derive_teuc_wf Kernel.nbe.region.Engine.reinstall_plan_loop0
-derive_teuc_wf Kernel.nbe.region.Engine.reinstall_plan_loop1
 derive_teuc_wf Kernel.nbe.region.Engine.reinstall_plan
 derive_teuc_wf Kernel.nbe.region.Engine.transfer_region_loop2
 derive_teuc_wf Kernel.nbe.region.Engine.transfer_region_loop3

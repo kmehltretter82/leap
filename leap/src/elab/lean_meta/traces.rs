@@ -10,7 +10,9 @@ pub(super) fn begin_profile<C: Core>(rt: &mut Rt<MetaHost<C>>) -> lean_rt::inter
     // SAFETY: the header's `Options`, owned.
     let opts = options::header(rt)?;
     let out = lean_rt::calls::begin_frontend_profile(rt, opts, lean_rt::typed::Erased)?;
-    io_value(rt, out, "start the frontend profile").map(drop)
+    io_value(rt, out, "start the frontend profile").map(drop)?;
+    rt.io.forget_clock();
+    Ok(())
 }
 
 pub(crate) fn finish_profile<C: Core>(elab: &mut Elab<C>, name: &str) -> Result<(), String> {
@@ -58,6 +60,23 @@ pub(super) fn with_command_traces<C: Core, T>(
         if !traces.entries.is_empty() {
             let entries = Obj::array_of(traces.entries.into_iter());
             state.take_with(rt, |rt, st| Ok((lean_rt::calls::append_native_command_traces(rt, st, entries.borrow())?, ())))?;
+        }
+    }
+    Ok(result)
+}
+
+/// Traces from a tactic or term elaborator invoked from Lean belong to the calling Core state's trace state.
+pub(super) fn with_core_traces<C: Core, T>(
+    rt: &mut Rt<MetaHost<C>>, state: Ref<'_, lean_rt::view::StRef<lean_rt::views::CoreState>>, f: impl FnOnce(&mut Rt<MetaHost<C>>) -> T,
+) -> lean_rt::interp::R<T> {
+    let outer = std::mem::take(&mut rt.elab().traces);
+    let outer_floor = std::mem::replace(&mut rt.elab().trace_floor, 0);
+    let result = f(rt);
+    rt.elab().trace_floor = outer_floor;
+    if let Some(traces) = std::mem::replace(&mut rt.elab().traces, outer).0 {
+        if !traces.entries.is_empty() {
+            let entries = Obj::array_of(traces.entries.into_iter());
+            state.take_with(rt, |rt, st| Ok((lean_rt::calls::append_native_meta_traces(rt, st, entries.borrow())?, ())))?;
         }
     }
     Ok(result)
@@ -196,7 +215,8 @@ fn exprs<C: Core>(h: &mut MetaHost<C>, es: &[Expr]) -> Obj<lean_rt::view::Array<
 }
 
 fn meta_entry<C: Core>(
-    rt: &mut Rt<MetaHost<C>>, reference: &Syntax, event: crate::meta::trace::Event,
+    rt: &mut Rt<MetaHost<C>>, reference: Ref<'_, lean::Syntax>,
+    event: crate::meta::trace::Event,
 ) -> lean_rt::interp::R<Obj<lean::TraceElem>> {
     event.message.bind(rt, reference)?;
     let data = event.message.data(rt)?;
@@ -204,19 +224,23 @@ fn meta_entry<C: Core>(
         .collect::<lean_rt::interp::R<Vec<_>>>()?;
     let children = Obj::array_of(children.into_iter());
     let class = Obj::<lean_rt::views::Name>::of_str(event.class.name());
-    let reference = syntax::to_lean_owned(&mut rt.host, reference);
     let (start, stop) = (Obj::<lean_rt::view::Nat>::of_u64(event.start), Obj::<lean_rt::view::Nat>::of_u64(event.stop));
     let outcome = Obj::<lean_rt::view::Nat>::small(event.outcome as usize);
-    let entry = lean_rt::calls::native_meta_trace(rt, reference, class, data, outcome.borrow(), start, stop, event.heartbeats, children)?;
+    let entry = lean_rt::calls::native_meta_trace(rt, reference.to_owned(), class, data, outcome.borrow(), start, stop, event.heartbeats, children)?;
     env::retain_value(rt, entry.borrow())
 }
 
 pub(super) fn emit_meta<C: Core>(
-    rt: &mut Rt<MetaHost<C>>, reference: &Syntax, events: Vec<crate::meta::trace::Event>,
+    rt: &mut Rt<MetaHost<C>>, reference: Ref<'_, lean::Syntax>, events: Vec<crate::meta::trace::Event>,
 ) -> lean_rt::interp::R<()> {
     if events.is_empty() { return Ok(()); }
+    // Reconstruct diagnostic contexts without running a caller's unfolding
+    // predicate, which can re-enter MetaM and change the bindings being projected.
+    let suspended = rt.elab().m.suspend_can_unfold();
     let entries = events.into_iter().map(|event| meta_entry(rt, reference, event))
-        .collect::<lean_rt::interp::R<Vec<_>>>()?;
+        .collect::<lean_rt::interp::R<Vec<_>>>();
+    rt.elab().m.resume_can_unfold(suspended);
+    let entries = entries?;
     if let Some(messages::Caller::Core(cell)) = rt.host.message_scope.clone() {
         let entries = Obj::array_of(entries.into_iter());
         cell.borrow()
@@ -249,7 +273,8 @@ impl<C: Core> Elab<C> {
         let reference = self.get_ref().clone();
         let mut meta = Meta::enter(self).ok_or_else(|| crate::meta::Ex::error("tracing requires the Lean meta layer"))?;
         let rt = &mut meta.rt;
-        let result = emit_meta(rt, &reference, events);
+        let reference = syntax::to_lean_owned(&mut rt.host, &reference);
+        let result = emit_meta(rt, reference.borrow(), events);
         drop(meta);
         result.map_err(|Trap(s)| crate::meta::Ex::error(s))
     }

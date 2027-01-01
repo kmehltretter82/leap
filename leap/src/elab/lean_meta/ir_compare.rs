@@ -14,6 +14,7 @@ use lean_rt::interp::Rt;
 type H<C> = super::MetaHost<C>;
 
 mod name_constants;
+pub mod executable;
 use name_constants::Constants;
 
 /// A name in the IR, compared and hashed structurally.
@@ -718,13 +719,13 @@ impl IrDifference {
 pub fn ir_difference<C: Core>(
     rt: &mut Rt<H<C>>, module: &str, known: &[(Name, Name)],
 ) -> Result<IrDifference, String> {
-    let id = rt.host.exts.module_names.ids.get(module).copied()
+    let id = rt.host.exts.artifacts.module_names.ids.get(module).copied()
         .ok_or_else(|| format!("no IR entries of {module}"))?;
     ensure_module_ir_by_id(rt, id);
-    let mut ours: FxHashMap<String, Ref<'static>> = rt.host.exts.module_ir_entries.get(&id)
+    let mut ours: FxHashMap<String, Ref<'static>> = rt.host.exts.artifacts.module_ir_entries.get(&id)
         .ok_or_else(|| format!("no IR entries of {module}"))?
         .iter()
-        .map(|&(ext_id, arr)| (rt.host.exts.ext_names.name(ext_id).to_owned(), arr))
+        .map(|&(ext_id, arr)| (rt.host.exts.artifacts.ext_names.name(ext_id).to_owned(), arr.get()))
         .collect();
     let olean = rt.host.im.find_olean(module).map_err(|e| format!("{e}"))?
         .ok_or_else(|| format!("stock's .olean of {module} is not on the search path"))?;
@@ -736,32 +737,32 @@ pub fn ir_difference<C: Core>(
     const EXPORT: &str = "Lean.exportAttr";
     const EXTERN: &str = "Lean.externAttr";
     // Some code-generation metadata is in the private module data, not in the .ir entries.
-    if let Some(id) = rt.host.exts.module_names.ids.get(module).copied() {
+    if let Some(id) = rt.host.exts.artifacts.module_names.ids.get(module).copied() {
         ensure_module_entries_by_id(rt, id);
     }
     if stock_ir.is_some() {
         let private = Images::index_entries(olean[2].root().field(lean_rt::region::module_data::ENTRIES));
         for attr in [BUILTIN_INIT, EXPORT, EXTERN] {
             if let Some(&a) = private.get(attr) { stock.insert(attr.to_owned(), a); }
-            if let Some(ext_id) = rt.host.exts.ext_names.get(attr)
-                && let Some(a) = rt.host.exts.module_names.ids.get(module)
-                    .and_then(|id| rt.host.exts.module_entries.get(id))
+            if let Some(ext_id) = rt.host.exts.artifacts.ext_names.get(attr)
+                && let Some(a) = rt.host.exts.artifacts.module_names.ids.get(module)
+                    .and_then(|id| rt.host.exts.artifacts.module_entries.get(id))
                     .and_then(|p| lookup_entry_part(&p[2], ext_id))
             {
                 ours.insert(attr.to_owned(), a);
             }
         }
-    } else if let Some(id) = rt.host.exts.module_names.ids.get(module).copied() {
+    } else if let Some(id) = rt.host.exts.artifacts.module_names.ids.get(module).copied() {
         ensure_module_cold_entries_by_id(rt, id);
         // Legacy module: `Section::Ir` holds `Lean.IR.declMapExt`, while other private entries live in `Section::Entries`/`Section::ColdEntries`.
-        if let Some(private) = rt.host.exts.module_entries.get(&id).map(|p| &p[2]) {
+        if let Some(private) = rt.host.exts.artifacts.module_entries.get(&id).map(|p| &p[2]) {
             for &(ext_id, a) in private.iter() {
-                ours.entry(rt.host.exts.ext_names.name(ext_id).to_owned()).or_insert(a);
+                ours.entry(rt.host.exts.artifacts.ext_names.name(ext_id).to_owned()).or_insert(a.get());
             }
         }
-        if let Some(private) = rt.host.exts.module_cold_entries.get(&id).map(|p| &p[2]) {
+        if let Some(private) = rt.host.exts.artifacts.module_cold_entries.get(&id).map(|p| &p[2]) {
             for &(ext_id, a) in private.iter() {
-                ours.entry(rt.host.exts.ext_names.name(ext_id).to_owned()).or_insert(a);
+                ours.entry(rt.host.exts.artifacts.ext_names.name(ext_id).to_owned()).or_insert(a.get());
             }
         }
     }
@@ -891,10 +892,10 @@ pub fn ir_difference<C: Core>(
             }
             protected[1].extend(array(level.root().field(lean_rt::region::module_data::CONST_NAMES)).map(Sym::of));
         }
-        if let Some(id) = rt.host.exts.module_names.ids.get(module).copied() {
+        if let Some(id) = rt.host.exts.artifacts.module_names.ids.get(module).copied() {
             ensure_module_entries_by_id(rt, id);
-            if let Some(ext_id) = rt.host.exts.ext_names.get(ir)
-                && let Some(levels) = rt.host.exts.module_entries.get(&id)
+            if let Some(ext_id) = rt.host.exts.artifacts.ext_names.get(ir)
+                && let Some(levels) = rt.host.exts.artifacts.module_entries.get(&id)
             {
                 for level in levels {
                     if let Some(ds) = lookup_entry_part(level, ext_id) {
@@ -1042,6 +1043,38 @@ mod tests {
     fn capturing_pap_copy(caller: &str, callee: &str) -> Obj {
         let arg = Obj::ctor(0, [Obj::scalar(1)], 0);
         unary_copy(caller, Obj::ctor(7, [name(callee), Obj::array([arg].into_iter())], 0))
+    }
+
+    #[test]
+    fn executable_checks_forwarded_captures() {
+        let scoped = Obj::<LeanName>::num(Obj::of_str("f._lam_1._@.M._hyg"), Obj::<Nat>::small(2));
+        let boxed = lean_rt::name::mk_str(scoped.clone(), "_boxed");
+        let eager = "g._elam_2._at_.h.spec_1";
+        let a = [
+            constant(name("f._lam_0"), 0),
+            decl(scoped.clone().erase(), Obj::ctor(6, [name("f._lam_0"), Obj::array(std::iter::empty())], 0)),
+            decl(boxed.clone().erase(), Obj::ctor(6, [scoped.erase(), Obj::array(std::iter::empty())], 0)),
+        ];
+        let b = [
+            call(eager, boxed.erase()), capturing_pap_copy("anotherHelper", eager),
+            call("publicEntry", name("anotherHelper")), call("unrelated", name("publicEntry")),
+        ];
+        let empty = Obj::array(std::iter::empty());
+        let constants = Obj::array([name("publicEntry")].into_iter());
+        let mut graph = executable::Forwarders::default();
+        graph.module(0, empty.borrow(), a.iter().map(Obj::borrow), |_| [None; 2]);
+        graph.module(1, constants.borrow(), b.iter().map(Obj::borrow), |_| [Some("ours"), Some("stock")]);
+        let mut affected = FxHashMap::default();
+        graph.affected([decl_name(a[0].borrow())].into_iter().collect(), |name, owner, aliases| {
+            affected.insert(name, (owner, aliases));
+        });
+        assert_eq!(affected.len(), 4);
+        for d in &a[1..] {
+            assert_eq!(affected[&decl_name(d.borrow())], (0, [None; 2]));
+        }
+        for d in &b[..2] {
+            assert_eq!(affected[&decl_name(d.borrow())], (1, [Some("ours"), Some("stock")]));
+        }
     }
 
     #[test]

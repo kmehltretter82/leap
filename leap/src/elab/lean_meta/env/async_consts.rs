@@ -64,28 +64,48 @@ pub(super) struct EntryKey {
 pub(super) fn async_consts_map(exts: &mut Exts, consts: Ref<'_>, previous: Ref<'_>) -> Obj {
     let levels = [0usize, 1].map(|public| {
         let base = base_of(if previous.is_scalar() { previous } else { previous.field(public) }).map(Ref::to_owned);
-        let view = View {
-            consts: Some(consts.to_owned()),
-            public: public == 1,
-            base,
-            materialized: std::cell::Cell::new((0, 0)),
-            cache: lean_rt::obj::Holder::default(),
-            retired: exts.retired_objects.clone(),
-        };
-        let o = Obj::<lean_rt::containers::External<View>>::new(view).erase();
-        exts.async_views.push(State::of(o.borrow()));
-        o
+        view(exts, consts.to_owned(), public == 1, base)
     });
     Obj::ctor(0, levels, 0)
 }
 
+pub(super) fn view(exts: &mut Exts, consts: Obj, public: bool, base: Option<Obj>) -> Obj {
+    let view = View {
+        consts: Some(consts),
+        public,
+        base,
+        materialized: std::cell::Cell::new((0, 0)),
+        cache: lean_rt::obj::Holder::default(),
+        retired: exts.retired_objects.clone(),
+    };
+    let o = Obj::<lean_rt::containers::External<View>>::new(view).erase();
+    exts.async_views.push(State::of(o.borrow()));
+    o
+}
+
+pub(super) fn parts(o: Ref<'_>) -> (bool, Ref<'_>, Option<Ref<'_>>) {
+    let v = o.external::<View>().expect("async constants view").get();
+    (v.public, v.consts.as_ref().expect("view constants").borrow(), v.base.as_ref().map(Obj::borrow))
+}
+
+/// Whether `level` is Lean's empty `AsyncConsts` (`size := 0, revList := [], map := empty`),
+/// as left by `Environment.ofKernelEnv` (used by `resolve_environment` with `with_async_consts = false`).
+fn is_empty_lean_async_consts(level: Ref<'_>) -> bool {
+    !level.is_scalar()
+        && level.obj_tag() == 0
+        && level.num_objs() == 4
+        && level.field(0).same(Ref::scalar(0))
+        && level.field(1).is_scalar()
+        && level.field(2).is_scalar()
+}
+
 /// The base a collection `level` (borrowed) of an environment's `asyncConstsMap` gives the collections that follow it
-/// (borrowed): a view's base, the collection Lean code made, or `None`.
+/// (borrowed): a view's base, the non-empty collection Lean code made, or `None`.
 fn base_of<'a>(level: Ref<'a>) -> Option<Ref<'a>> {
     if level.is_scalar() { return None; }
     match view_of(level) {
         Some(view) => view.base.as_ref().map(Obj::borrow),
-        None => Some(level),
+        None => (!is_empty_lean_async_consts(level)).then_some(level),
     }
 }
 
@@ -98,11 +118,27 @@ pub(super) fn template_async_consts_map(map: Ref<'_>) -> Obj {
     Obj::ctor(0, levels, 0)
 }
 
-/// Whether the collection of `asyncConstsMap` environment `env` (borrowed) reads is one the engine makes, whose constants
-/// report no extension states (`AsyncConst.exts?`) and are not realized on another branch (`isRealized`).
+/// Whether `task` (`Environment.allRealizations`, field 7) is a completed `Task` holding an empty
+/// `NameMap` (`Std.TreeMap.empty`, scalar `0`), as left by `Environment.ofKernelEnv`.
+fn is_empty_all_realizations(task: Ref<'_>) -> bool {
+    !task.is_scalar()
+        && task.object_kind() == lean_rt::obj::ObjKind::Task
+        && task.task_result().is_some_and(|r| r.is_scalar())
+}
+
+/// Whether `env` (borrowed) has no Lean-side async constants or realizations that can report
+/// extension states (`AsyncConst.exts?`) or constants realized on another branch (`allRealizations`):
+/// `allRealizations` must be an empty completed task, and `asyncConstsMap` at `env`'s visibility
+/// level must be empty or an engine view with no Lean base.
 pub(super) fn reports_no_states(env: super::Env<'_>) -> bool {
-    let level = env.full().then(|| env.get().field(3).field(usize::from(env.exporting())));
-    level.and_then(view_of).is_some_and(|view| view.base.is_none())
+    if !env.full() || !is_empty_all_realizations(env.get().field(7)) {
+        return false;
+    }
+    let level = env.get().field(3).field(usize::from(env.exporting()));
+    match view_of(level) {
+        Some(view) => view.base.is_none(),
+        None => is_empty_lean_async_consts(level),
+    }
 }
 
 /// Field `i` of the collection view `o` (borrowed; the field is borrowed from it).
@@ -134,7 +170,7 @@ pub(in crate::elab::lean_meta) fn view_field<'a, C: Core>(rt: &mut Rt<H<C>>, o: 
 fn materialize<C: Core>(rt: &mut Rt<H<C>>, view: &View) -> R<Obj> {
     let level = view.public as usize;
     let consts = view.consts.as_ref().expect("live view constants").borrow();
-    let entries = async_entries(rt, consts, view.public);
+    let entries = async_entries(rt, consts, view.public)?;
     let mut keys = Vec::with_capacity(entries.len());
     for (n, branch) in &entries {
         let constant = key(rt, *n);
@@ -158,10 +194,10 @@ fn materialize<C: Core>(rt: &mut Rt<H<C>>, view: &View) -> R<Obj> {
     };
     let mut items = Vec::with_capacity(entries.len() - done);
     for (n, branch) in &entries[done..] {
-        let info = async_constant(rt, consts, *n, view.public).expect("a constant of the collection").into_obj();
-        let branch: Vec<Obj> = branch.iter().map(|&b| {
-            async_constant(rt, consts, b, view.public).expect("a constant of the branch").into_obj()
-        }).collect();
+        let info = async_constant(rt, consts, *n, view.public)?.expect("a constant of the collection").into_obj();
+        let branch = branch.iter().map(|&b| {
+            Ok(async_constant(rt, consts, b, view.public)?.expect("a constant of the branch").into_obj())
+        }).collect::<R<Vec<Obj>>>()?;
         items.push(Obj::ctor(0, [info, Obj::array_of(branch.into_iter()).erase()], 0));
     }
     let items = Obj::array_of(items.into_iter()).erase();
@@ -178,20 +214,20 @@ fn key<C: Core>(rt: &mut Rt<H<C>>, n: Name) -> (Name, Option<usize>) {
 }
 
 /// The constant `n` (borrowed) as an environment with constants `consts` at the given level sees it.
-fn async_constant<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, n: Name, public: bool) -> Option<State> {
-    if kernel_only_binding(rt, consts, n) { return None; }
-    if let Some(value) = retired_constant(rt, consts, n, public) { return value; }
-    if rt.host.exts.hidden_at(consts, n) { return None; }
-    if !public { return constant_info(&mut rt.host, n); }
-    if rt.elab().private_realizations.contains(&n) { return None; }
-    public_constant(&mut rt.host, n)
+fn async_constant<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, n: Name, public: bool) -> R<Option<State>> {
+    if kernel_only_binding(rt, consts, n) { return Ok(None); }
+    if let Some(value) = retired_constant(rt, consts, n, public) { return Ok(value); }
+    if hidden_at_env(rt, consts, n) { return Ok(None); }
+    if public && rt.elab().is_private_realization(n) { return Ok(None); }
+    super::super::proof_worker::Owners::demand(rt, n, public)?;
+    Ok(if public { public_constant(&mut rt.host, n) } else { constant_info(&mut rt.host, n) })
 }
 
 /// The current module's constants an environment with constants `consts` sees at a level, as its collection has them:
 /// in the order the module added them, each with its branch's constants, the theorem a branch elaborated where its
 /// branch began (Lean adds it with `addConstAsync` before elaborating its proof) and the branch's constants only with
 /// it.
-fn async_entries<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, public: bool) -> Vec<(Name, Vec<Name>)> {
+fn async_entries<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, public: bool) -> R<Vec<(Name, Vec<Name>)>> {
     let module = rt.elab().module;
     let mut names = rt.elab().m.module_constants(module, true);
     // Constants this snapshot of the command retains that the native index no longer has, in the order they were
@@ -204,7 +240,7 @@ fn async_entries<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, public: bool) -> V
     retained.sort_unstable();
     names.extend(retained.into_iter().map(|(_, n)| n));
     let names = declaration_order(rt, names);
-    let branches = rt.elab().proof_branches.clone();
+    let branches = rt.elab().command.proof_branches.clone();
     let mut theorem_of: FxHashMap<Name, Name> = FxHashMap::default();
     for &n in &names {
         if let Some(branch) = branches.get(&n) {
@@ -215,23 +251,22 @@ fn async_entries<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, public: bool) -> V
     let mut placed = FxHashSet::default();
     for n in names {
         let top = theorem_of.get(&n).copied().unwrap_or(n);
-        if placed.contains(&top) || async_constant(rt, consts, top, public).is_none() { continue; }
+        if placed.contains(&top) || async_constant(rt, consts, top, public)?.is_none() { continue; }
         if top == n && !branches.contains_key(&n) {
             placed.insert(n);
             out.push((n, Vec::new()));
             continue;
         }
-        if top != n && async_constant(rt, consts, n, public).is_none() { continue; }
+        if top != n && async_constant(rt, consts, n, public)?.is_none() { continue; }
         placed.insert(top);
         let mut seen = FxHashSet::default();
-        let branch = branches[&top]
-            .iter()
-            .copied()
-            .filter(|&b| seen.insert(b) && async_constant(rt, consts, b, public).is_some())
-            .collect();
+        let mut branch = Vec::new();
+        for &b in branches[&top].iter() {
+            if seen.insert(b) && async_constant(rt, consts, b, public)?.is_some() { branch.push(b); }
+        }
         out.push((top, branch));
     }
-    out
+    Ok(out)
 }
 
 /// `names` in the order Lean's `addDecl` adds them: an inductive block's constants as `Declaration.getNames` lists them,

@@ -266,6 +266,15 @@ fn extra_mod_uses_of_an_equation_proof_s_split_if_stay_in_its_realization() {
     check_project(&[("CompPoly", include_str!("../fixtures/extra_mod_uses_equation_simp_if.lean"))]);
 }
 
+/// A public matcher congruence equation realized via `simp` calls `SplitIf.simpIfTarget` inside
+/// `realizeConst`: its `Lean.Meta.Tactic.SplitIf` use must stay out of both local and exported
+/// `extraModUses` (`CompStark.Poseidon2.ArkLib`'s `getElem_applyM4`).
+#[test]
+fn extra_mod_uses_of_a_match_congr_realization_split_if_stay_in_its_realization() {
+    let uses = extra_mod_use_modules(include_str!("../fixtures/extra_mod_uses_match_congr_split_if.lean"));
+    assert!(!uses.iter().any(|m| m == "Lean.Meta.Tactic.SplitIf"), "SplitIf leaked into exported extraModUses: {uses:?}");
+}
+
 /// Lean code that elaborates a lemma through `evalTactic` inside a well-founded definition's `decreasing_by` records
 /// the lemma's module as an extra module use (Strata's `term_by_mem` in `EliminateExceptions`).
 #[test]
@@ -340,4 +349,87 @@ fn a_proof_branch_s_extra_mod_use_is_recorded_again_on_the_main_branch() {
     ]);
     let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
     assert!(messages.contains("private Init.Omega uses 2"), "{messages}");
+}
+
+/// A Lean tactic frame run from a native declaration (`theorem` / `def`, outside a Lean command elaborator) that
+/// triggers native work inside `withoutModifyingEnv'` sees the restored environment without the discarded record
+/// layers, and does not export the discarded `extraModUses`.
+#[test]
+fn extra_mod_uses_of_a_restored_tactic_frame() {
+    let project = check_project(&[("Aeneas", include_str!("../fixtures/extra_mod_uses_restored_tactic_frame.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out/Aeneas.messages")).unwrap();
+    assert!(messages.contains("restored lacks list=true omega=true, kept lacks list=false omega=false"), "{messages}");
+    let metadata = std::fs::read_to_string(project.0.join("out/Aeneas.jsonl")).unwrap();
+    let uses: Vec<String> = metadata.lines().filter_map(|line| {
+        let row: serde_json::Value = serde_json::from_str(line).unwrap();
+        let module = row["extraModUse"].as_array()?;
+        Some(module.iter().map(|part| part.as_str().unwrap()).collect::<Vec<_>>().join("."))
+    }).collect();
+    assert!(!uses.iter().any(|m| m == "Init.Data.List.Basic" || m == "Init.Omega"), "unexpected discarded extraModUses: {uses:?}");
+}
+
+/// A pending checked branch contributes its dependencies before a simp run on the main branch.
+/// A second run in the original environment records the first run's accumulated statistics.
+#[test]
+fn simp_records_dependencies_in_the_callers_checked_environment() {
+    check_project(&[("CompPoly", include_str!("../fixtures/simp_checked_mod_uses.lean"))]);
+}
+
+/// Lean records two dependencies before handing control to native simp. Check the exported
+/// sequence, since a local read in the command can see the right order even if export does not.
+#[test]
+fn simp_dependencies_follow_the_callers_entries_at_export() {
+    let uses = exported_mod_uses(include_str!("../fixtures/simp_mod_use_order.lean"));
+    assert_eq!(&uses[..3], ["Lean.Elab.Tactic.Simp", "Lean.Meta.Tactic.Simp.Rewrite", "Init.Core"]);
+}
+
+/// The proof and the top-level syntax walk each record the first use of a tactic.
+/// Later proofs inherit the main branch's entry. Cover native macro and Lean tactic writes.
+#[test]
+fn syntax_dependencies_follow_async_proof_entries() {
+    let source = include_str!("../fixtures/proof_syntax_mod_uses.lean");
+    assert_eq!(exported_mod_uses(source), [
+        "Init.Notation", "Init.Tactics", "Init.Notation", "Init.Tactics",
+        "Init.Grind.Tactics", "Init.Grind.Tactics",
+    ]);
+}
+
+#[test]
+fn syntax_dependencies_share_synchronous_proof_entries() {
+    let source = include_str!("../fixtures/proof_syntax_mod_uses.lean");
+    let sync = source.replacen("public theorem", "set_option Elab.async false\n\npublic theorem", 1);
+    assert_eq!(exported_mod_uses(&sync), [
+        "Init.Notation", "Init.Tactics", "Init.Notation", "Init.Grind.Tactics",
+    ]);
+}
+
+/// Only the proof has recorded omega. A discarded Lean environment, a rejected tactic
+/// alternative and an example must each leave the main branch free to record it.
+#[test]
+fn proof_mod_uses_follow_environment_rollback() {
+    let uses = exported_mod_uses(include_str!("../fixtures/proof_mod_uses_rollback.lean"));
+    assert_eq!(uses.iter().filter(|m| *m == "Init.Omega").count(), 2, "{uses:?}");
+}
+
+/// Lean code that records a use in a proof doesn't see those of earlier proofs, which are in branches of their own: each
+/// proof by `grind` has its uses. The same when readers elaborate the proofs.
+#[test]
+fn each_proofs_lean_code_records_its_mod_uses() {
+    let project = check_project(&[("AeneasMeta", include_str!("../fixtures/module_uses_of_each_proof.lean"))]);
+    let out = project.0.join("readers");
+    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", "2".into())]);
+    assert_eq!(statuses(&out, &log), ["AeneasMeta"], "{log}");
+    assert!(!std::fs::exists(out.join("AeneasMeta.messages")).unwrap(), "{log}");
+}
+
+/// A proof search goes back and forth between saved states (as `aesop` does), whose environments hold different uses.
+#[test]
+fn a_proof_searchs_states_have_their_own_mod_uses() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/module_uses_in_a_proof_search.lean"))]);
+}
+
+/// A proof goes on in a state saved before others: its environment has the uses recorded before that one, each once.
+#[test]
+fn a_proof_goes_on_in_a_saved_state_with_its_mod_uses() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/module_uses_of_a_saved_state.lean"))]);
 }

@@ -5,7 +5,7 @@ use super::decl::{AuxDecl, AuxKind};
 use super::{err, CompileErrors, Elab, R};
 use crate::core::Core;
 use crate::env::Kind;
-use crate::expr::{Expr, E};
+use crate::expr::{Expr, E, VisitedExprs};
 use crate::info::Red;
 use crate::meta::{Ex, MKind, Transparency as T};
 use crate::name::Name;
@@ -56,7 +56,7 @@ impl<C: Core> Elab<C> {
             let implicit = self.m.with_transparency(T::Implicit, |m| m.is_def_eq(expected, inst_ty))?;
             let red = if implicit { Red::ImplicitReducible } else { Red::Semireducible };
             let wrapped = self.mk_aux_definition(name, expected, inst, red, expose_aux)?;
-            if self.marked_meta.contains(&self.decl_name) {
+            if self.command.marked_meta.contains(&self.decl_name) {
                 self.mark_meta(name);
             }
             // `wrapInstance`'s `enableRealizationsForConst`.
@@ -168,7 +168,7 @@ impl<C: Core> Elab<C> {
                 let red = if implicit { Red::ImplicitReducible } else { Red::Semireducible };
                 let v = self.mk_aux_definition(name, arg_ty, arg, red, expose_aux)?;
                 self.set_inline(name, 0);
-                if self.marked_meta.contains(&self.decl_name) {
+                if self.command.marked_meta.contains(&self.decl_name) {
                     self.mark_meta(name);
                 }
                 // `wrapInstance`'s `enableRealizationsForConst`.
@@ -198,7 +198,7 @@ impl<C: Core> Elab<C> {
             let ty = self.m.instantiate_mvars(ty);
             let v = self.mk_aux_definition(name, ty, v, Red::Semireducible, false)?;
             self.set_inline(name, 0);
-            if self.marked_meta.contains(&self.decl_name) {
+            if self.command.marked_meta.contains(&self.decl_name) {
                 self.mark_meta(name);
             }
             Ok(v)
@@ -227,16 +227,13 @@ impl<C: Core> Elab<C> {
         self.add_aux_decl(AuxDecl { name, lparams: c.level_params.clone(), ty: c.ty, value: c.value, kind, exported, unsafe_, partial: false, check_limit: None, kernel_replacement: None, all: crate::env::Block::Alone }, None, None)?;
         self.fork_on_add(kind, false);
         let impl_name = self.mk_aux_decl_name("unsafe_impl");
-        if self.marked_meta.contains(&self.decl_name) {
+        if self.command.marked_meta.contains(&self.decl_name) {
             self.mark_meta(name);
             self.mark_meta(impl_name);
         }
         // `setInlineAttribute unsafeFn .alwaysInline`, `compileDecls #[unsafeFn]`.
         self.set_inline(name, 4);
         self.compile_later(&[name]);
-        if self.m.opts().elab_async {
-            self.aux_name_idx += 1;
-        }
         // `mkOfNonempty`: `Classical.ofNonempty` of the type.
         let u = self.m.get_level(c.ty)?;
         let nonempty = self.m.n("Nonempty");
@@ -257,7 +254,7 @@ impl<C: Core> Elab<C> {
 
     /// Whether `e` mentions an unsafe constant (`Environment.hasUnsafe`).
     pub(super) fn mentions_unsafe(&self, e: Expr) -> bool {
-        let mut seen = rustc_hash::FxHashSet::default();
+        let mut seen = VisitedExprs::default();
         let mut stack = vec![e];
         while let Some(e) = stack.pop() {
             if !seen.insert(e) {
@@ -283,7 +280,7 @@ impl<C: Core> Elab<C> {
     /// a definition of regular hints, applied to what it closes over; exported unless `expose` is false
     /// (`withoutExporting`).
     fn mk_aux_definition(&mut self, name: Name, ty: Expr, value: Expr, red: Red, expose: bool) -> R<Expr> {
-        let errors = if self.scope.noncomputable || self.term_decl_noncomputable()? {
+        let errors = if self.command.scope.noncomputable || self.term_decl_noncomputable()? {
             CompileErrors::Ignore
         } else {
             CompileErrors::Report
@@ -294,7 +291,7 @@ impl<C: Core> Elab<C> {
         self.set_exporting(self.exporting() && expose);
         let exported = self.aux_export(name, kind);
         self.add_aux_decl(AuxDecl { name, lparams: c.level_params.clone(), ty: c.ty, value: c.value, kind, exported, unsafe_: false, partial: false, check_limit: None, kernel_replacement: None, all: crate::env::Block::Alone }, None, Some(red))?;
-        self.fork_on_add(kind, true);
+        self.fork_on_add(kind, false);
         self.queue_compile(vec![name], errors);
         self.set_exporting(exporting);
         let f = self.m.st().cnst(name, &c.level_args);

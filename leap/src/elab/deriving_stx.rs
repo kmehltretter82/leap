@@ -31,7 +31,7 @@ impl<C: Core> Elab<C> {
             let hyg = names.str(internal, "_hyg");
             names.num(hyg, 0)
         };
-        Syntax::of_node(crate::syntax::Node::Ident(n, vec![crate::syntax::Pre::Decl(c, Vec::new())]))
+        Syntax::of_node(crate::syntax::Node::Ident(n, crate::syntax::IdentMeta::from_pre(vec![crate::syntax::Pre::Decl(c, Vec::new())])))
     }
 
     /// `()`.
@@ -69,7 +69,7 @@ impl<C: Core> Elab<C> {
         let k = self.deriving_quot_scope.unwrap_or(self.command_scope);
         let id = self.add_scope(b, k);
         let pre = resolved.iter().map(|r| crate::syntax::Pre::Decl(self.m.n(r), Vec::new())).collect();
-        Syntax::of_node(crate::syntax::Node::Ident(id, pre))
+        Syntax::of_node(crate::syntax::Node::Ident(id, crate::syntax::IdentMeta::from_pre(pre)))
     }
 
     /// `withFreshMacroScope f`: `f`'s quotations under a fresh macro scope.
@@ -213,6 +213,19 @@ impl<C: Core> Elab<C> {
     /// `match d₁, … with | p₁, … => rhs …`.
     pub(super) fn ds_match(&mut self, discrs: Vec<Syntax>, alts: Vec<(Vec<Syntax>, Syntax)>) -> Syntax {
         let discrs: Vec<Syntax> = discrs.into_iter().map(|d| self.stx("(Lean.Parser.Term.matchDiscr (null) $d)", &[("d", One(d))])).collect();
+        self.ds_match_discrs(discrs, alts)
+    }
+
+    /// `match h : d with | p => rhs …`.
+    pub(super) fn ds_match_named(&mut self, h: Syntax, discr: Syntax, alts: Vec<(Vec<Syntax>, Syntax)>) -> Syntax {
+        let discr = self.stx(
+            r#"(Lean.Parser.Term.matchDiscr (null $h ":") $d)"#,
+            &[("h", One(h)), ("d", One(discr))],
+        );
+        self.ds_match_discrs(vec![discr], alts)
+    }
+
+    fn ds_match_discrs(&mut self, discrs: Vec<Syntax>, alts: Vec<(Vec<Syntax>, Syntax)>) -> Syntax {
         let discrs = sep(discrs, ",");
         let alts: Vec<Syntax> = alts
             .into_iter()
@@ -379,7 +392,7 @@ impl<C: Core> Elab<C> {
 
     /// Queue the command `cmd` for elaboration after the current one (a handler's `elabCommand`).
     pub(super) fn ds_command(&mut self, cmd: Syntax) {
-        self.queue_handler_command(super::command::HandlerCommand::Elaborate(crate::parse::stx::Stx::of_syntax(&cmd)));
+        self.queue_handler_command(super::command::HandlerCommand::Elaborate(cmd.to_stx()));
     }
 }
 

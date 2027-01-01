@@ -131,9 +131,10 @@ pub enum Instr {
 #[derive(Clone)]
 pub enum Term {
     /// The inductive type cased on (from an alternative's constructor; else the IR's type name, which the impure phase
-    /// can leave as `obj` or `tobj`), the scrutinee and its type, and the alternatives: a constructor index (and
-    /// whether the constructor has no fields, so that its value is a scalar) or the default.
-    Case(Obj<lean::Name>, u32, Ty, Vec<(Option<u32>, bool, Block)>),
+    /// can leave as `obj` or `tobj`), the scrutinee and its type, and the alternatives: a constructor index (or `None`
+    /// for the default), the object-field count when the constructor is heap-allocated (`None` for a scalar constructor
+    /// or the default), and the arm's block.
+    Case(Obj<lean::Name>, u32, Ty, Vec<(Option<u32>, Option<u32>, Block)>),
     Ret(Arg),
     Jmp(u32, Vec<Arg>),
     Unreachable,
@@ -203,6 +204,20 @@ enum Parts {
     Lasting(Ref<'static>),
 }
 
+/// Read `fdecl.info` directly from an untyped `IrDecl` object without validating `IrFnBody`.
+/// Callers must pass only an already-admitted `IrDecl` from a mapped image or validated `Head`.
+#[inline]
+pub(crate) fn sorry_dep_raw(d: Ref<'_>) -> Option<String> {
+    if d.is_scalar() || d.obj_tag() != 0 {
+        return None;
+    }
+    let sorry = d.field(4);
+    if sorry.is_scalar() {
+        return None;
+    }
+    Some(crate::name::to_string(sorry.field(0).downcast::<lean::Name>().expect("sorry_dep Name")))
+}
+
 impl DeclHead {
     /// The signature of a declaration the host implements, named `name`.
     pub fn new(name: Ref<'static, lean::Name>, params: Vec<Param>, ret: Ty, ext: Option<Vec<String>>) -> Self {
@@ -236,11 +251,15 @@ impl DeclHead {
         }
     }
 
-    /// The `sorry` dependency recorded in `fdecl.info.sorryDep?`, if any.
+    /// The `sorry` dependency recorded in `fdecl.info`, if any.
     pub fn sorry_dep(&self) -> Option<String> {
-        match self.decl()?.view() {
-            IrDeclView::Fdecl(x) => x.info().get().map(crate::name::to_string),
-            IrDeclView::Extern(_) => None,
+        match &self.parts {
+            Parts::Given { .. } => None,
+            Parts::Held(d) => match d.borrow().view() {
+                IrDeclView::Fdecl(x) => x.info().get().map(crate::name::to_string),
+                IrDeclView::Extern(_) => None,
+            },
+            Parts::Lasting(d) => sorry_dep_raw(*d),
         }
     }
 
@@ -293,6 +312,47 @@ impl DeclHead {
     }
 }
 
+/// Declaration `d`'s signature as [`DeclHead::pack`] writes [`decode_head`]'s, without decoding it.
+pub(crate) fn pack_signature(d: Ref<'_, lean::IrDecl>, out: &mut Vec<u8>) {
+    let (xs, ret, ext) = match d.view() {
+        IrDeclView::Fdecl(x) => (x.xs(), x.type_(), None),
+        IrDeclView::Extern(x) => (x.xs(), x.type_(), Some(x.ext())),
+    };
+    out.extend([ext.is_some() as u8, ty_code(decode_ty(ret))]);
+    out.extend(u16::try_from(xs.len()).expect("IR parameter count").to_le_bytes());
+    for p in xs.iter() {
+        out.extend(idx(p.x()).to_le_bytes());
+        out.extend([ty_code(decode_ty(p.ty())), p.borrow() as u8]);
+    }
+    if let Some(entries) = ext {
+        let count_at = out.len();
+        out.extend([0, 0]);
+        let mut count = 0u16;
+        for e in entries.iter().filter(|e| !e.is_scalar() && e.obj_tag() == 2) {
+            let s = e.field(1).str();
+            out.extend(u16::try_from(s.len()).expect("extern symbol length").to_le_bytes());
+            out.extend(s.as_bytes());
+            count = count.checked_add(1).expect("extern symbol count");
+        }
+        out[count_at..count_at + 2].copy_from_slice(&count.to_le_bytes());
+    }
+}
+
+/// The `extern` symbols of a [`DeclHead::pack`] signature, in order.
+pub(crate) fn packed_extern_symbols(mut record: &[u8]) -> impl Iterator<Item = &str> {
+    let ext = record[0] != 0;
+    let n = u16::from_le_bytes([record[2], record[3]]) as usize;
+    record = &record[4 + 6 * n..];
+    let count = if ext { u16::from_le_bytes([record[0], record[1]]) } else { 0 };
+    let mut rest = if ext { &record[2..] } else { &[][..] };
+    (0..count).map(move |_| {
+        let len = u16::from_le_bytes([rest[0], rest[1]]) as usize;
+        let s = std::str::from_utf8(&rest[2..2 + len]).expect("a packed extern symbol");
+        rest = &rest[2 + len..];
+        s
+    })
+}
+
 const TYS: [Ty; 14] = [Ty::Float, Ty::U8, Ty::U16, Ty::U32, Ty::U64, Ty::USize, Ty::Erased, Ty::Object, Ty::TObject,
     Ty::Float32, Ty::Struct, Ty::Union, Ty::Tagged, Ty::Void];
 
@@ -300,7 +360,7 @@ fn ty_code(t: Ty) -> u8 {
     TYS.iter().position(|&u| u == t).expect("an IR type") as u8
 }
 
-fn ty_of_code(c: u8) -> Ty {
+pub(crate) fn ty_of_code(c: u8) -> Ty {
     TYS[c as usize]
 }
 
@@ -432,6 +492,26 @@ impl Head {
     }
 
     #[inline]
+    pub(crate) fn check_sig(&self, sig: &crate::typed::Sig) -> Result<(), String> {
+        match &self.repr {
+            HeadRepr::Packed { table, offset, .. } => sig.check_packed(packed_slice(*table, *offset)),
+            HeadRepr::Boxed(_) => sig.check(self),
+        }
+    }
+
+    #[inline]
+    pub fn sorry_dep(&self) -> Option<String> {
+        match &self.repr {
+            HeadRepr::Packed { decl, .. } => sorry_dep_raw(*decl),
+            HeadRepr::Boxed(b) => match &b.source {
+                BoxedHeadSource::Given => None,
+                BoxedHeadSource::Held(d) => sorry_dep_raw(d.borrow().erase()),
+                BoxedHeadSource::Image(d) => sorry_dep_raw(d.erase()),
+            },
+        }
+    }
+
+    #[inline]
     pub fn params_len(&self) -> usize {
         match &self.repr {
             HeadRepr::Packed { table, offset, .. } => {
@@ -457,6 +537,50 @@ impl Head {
 
     #[inline]
     pub fn ret_is_obj(&self) -> bool { self.return_type().is_obj() }
+
+    /// Parameter `i`'s `(var, ty, borrow)` without dereferencing or faulting a packed declaration body.
+    #[inline]
+    pub fn param_info(&self, i: usize) -> Option<(u32, Ty, bool)> {
+        match &self.repr {
+            HeadRepr::Packed { table, offset, .. } => {
+                let s = packed_slice(*table, *offset);
+                let n = u16::from_le_bytes([s[2], s[3]]) as usize;
+                if i >= n { return None; }
+                let b = &s[4 + 6 * i..4 + 6 * (i + 1)];
+                let x = u32::from_le_bytes(b[..4].try_into().unwrap());
+                Some((x, ty_of_code(b[4]), b[5] != 0))
+            }
+            HeadRepr::Boxed(_) => self.params.get(i).map(|p| (p.x, p.ty, p.borrow)),
+        }
+    }
+
+    /// Borrow flags `(borrow0, borrow1)` if this declaration takes two object parameters and returns an object,
+    /// read from packed signature bytes without faulting the IR body.
+    #[inline]
+    pub fn obj2_signature(&self) -> Option<(bool, bool)> {
+        if self.params_len() != 2 || !self.ret_is_obj() {
+            return None;
+        }
+        let (_, ty0, borrow0) = self.param_info(0)?;
+        let (_, ty1, borrow1) = self.param_info(1)?;
+        (ty0.is_obj() && ty1.is_obj()).then_some((borrow0, borrow1))
+    }
+
+    /// Borrow the IR body of an `fdecl` without recording it in the learned-declarations cache or leaking a
+    /// decoded [`DeclHead`].
+    pub fn fdecl_body_no_learn(&self) -> Option<Ref<'_, lean::IrFnBody>> {
+        if self.is_extern() {
+            return None;
+        }
+        let decl = match &self.repr {
+            HeadRepr::Packed { decl, .. } => decl.downcast::<lean::IrDecl>().ok()?,
+            HeadRepr::Boxed(b) => b.source()?,
+        };
+        match decl.view() {
+            IrDeclView::Fdecl(x) => Some(x.body()),
+            IrDeclView::Extern(_) => None,
+        }
+    }
 
     /// The declaration object the signature is decoded from, or `None` for one given decoded.
     pub fn source(&self) -> Option<Ref<'_, lean::IrDecl>> {
@@ -759,10 +883,15 @@ impl<R: Resolve> Dec<'_, R> {
                                     tid = pre;
                                     if implemented && let Some((pre, _)) = prefix(tid) { tid = pre; }
                                 }
-                                let scalar = [info.size(), info.usize(), info.ssize()].into_iter().all(|k| idx(k) == 0);
-                                alts.push((Some(idx(info.cidx())), scalar, self.block(c.b())));
+                                let objs = idx(info.size());
+                                let heap_objs = if objs == 0 && idx(info.usize()) == 0 && idx(info.ssize()) == 0 {
+                                    None
+                                } else {
+                                    Some(objs)
+                                };
+                                alts.push((Some(idx(info.cidx())), heap_objs, self.block(c.b())));
                             }
-                            IrAltView::Default(d) => alts.push((None, false, self.block(d.b()))),
+                            IrAltView::Default(d) => alts.push((None, None, self.block(d.b()))),
                         }
                     }
                     break Term::Case(tid.to_owned(), v, ty, alts);
@@ -781,9 +910,22 @@ impl<R: Resolve> Dec<'_, R> {
     }
 }
 
+/// The host implementation of the accumulator projection of `Expr.foldConsts`.
+pub const FOLD_RESULT: &str = "Leap.foldConstsResult._redArg";
+
+/// Only the exact Lean name denotes the stateful fold. A dotted string component is a different name.
+pub fn is_constant_fold(mut name: Ref<'_, lean::Name>) -> bool {
+    for component in ["_redArg", "fold", "FoldConstsImpl", "Expr", "Lean"] {
+        let NameView::Str(s) = name.view() else { return false };
+        if s.str().bytes() != component.as_bytes() { return false; }
+        name = s.pre();
+    }
+    matches!(name.view(), NameView::Anonymous)
+}
+
 /// Fuse a fold with taking its first projection. The immediate release of the unique pair
 /// proves that no caller can observe the visited expressions or constant set.
-pub(crate) fn project_constant_folds(code: &mut Code, mut replacement: impl FnMut(u32) -> Option<u32>) {
+pub fn project_constant_folds(code: &mut Code, mut replacement: impl FnMut(u32) -> Option<u32>) {
     fn visit(b: &mut Block, replacement: &mut impl FnMut(u32) -> Option<u32>) {
         let mut i = 0;
         while i + 4 <= b.instrs.len() {
@@ -901,8 +1043,29 @@ mod tests {
             assert_eq!(head.params_is_empty(), params.is_empty());
             assert_eq!(head.return_type(), ret);
             assert_eq!(head.ret_is_obj(), ret.is_obj());
+            for (idx, p) in params.iter().enumerate() {
+                assert_eq!(head.param_info(idx), Some((p.x, p.ty, p.borrow)));
+            }
+            assert_eq!(head.param_info(params.len()), None);
+            assert_eq!(head.obj2_signature(), None);
             assert!(head.cached_decoded().is_none(), "fast packed accessors must not decode");
         }
+        // Two-object-parameter packed signature returns its borrow flags without decoding.
+        let obj2_head = DeclHead::new(
+            Obj::<lean::Name>::anonymous_impl().persist(),
+            vec![
+                Param { x: 1, borrow: false, ty: Ty::Object },
+                Param { x: 2, borrow: true, ty: Ty::TObject },
+            ],
+            Ty::Object,
+            None,
+        );
+        let mut packed2 = Vec::new();
+        obj2_head.pack(&mut packed2);
+        let table2 = register_packed_signatures(Box::leak(packed2.into_boxed_slice()));
+        let head2 = Head::from_image_packed(dummy.erase(), table2, 0);
+        assert_eq!(head2.obj2_signature(), Some((false, true)));
+        assert!(head2.cached_decoded().is_none(), "obj2_signature must not decode");
     }
 
     #[test]
@@ -978,8 +1141,12 @@ mod tests {
 
         let culprit = Obj::<lean::Name>::of_str("Test.hasSorry");
         let dirty = Obj::<lean::IrDecl>::fdecl(
-            name, params, ret, body, Obj::<lean::IrDeclInfo>::some(culprit),
+            name.clone(), params.clone(), ret.clone(), body, Obj::<lean::IrDeclInfo>::some(culprit),
         );
         assert_eq!(decode_head(dirty.borrow()).sorry_dep().as_deref(), Some("Test.hasSorry"));
+        assert_eq!(sorry_dep_raw(clean.borrow().erase()), None);
+        assert_eq!(sorry_dep_raw(dirty.borrow().erase()).as_deref(), Some("Test.hasSorry"));
+        let ext = Obj::<lean::IrDecl>::extern_(name, params, ret, Obj::list_of(std::iter::empty()));
+        assert_eq!(sorry_dep_raw(ext.borrow().erase()), None);
     }
 }

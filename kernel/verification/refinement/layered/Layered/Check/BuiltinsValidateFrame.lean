@@ -144,19 +144,19 @@ private theorem bind_loop0_priv_ext {self : check.Checker}
     {e : env.Environment} {c : synthetic.Context} {s : nbe.Store} {v : alloc.vec.Vec U32}
     {v1 : alloc.vec.Vec (U32 × Option U32)} {v2 : alloc.vec.Vec (U32 × U32)}
     {t1 t2 : table.Table nbe.V} {v3 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool}
-    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {nativeMode : nbe.Native} {wanted : Option U32} {i1 i2 i3 : U32} {b2 : limits.Budget}
+    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {nativeMode : nbe.Native} {wideInference : Bool} {wideRemaining : U32} {wanted : Option U32} {i1 i2 i3 : U32} {b2 : limits.Budget}
     {a : nbe.reduction.Admission} {b3 : Bool} {i4 : U32} {v4 : alloc.vec.Vec nbe.reduction.Evaluation}
     {threshold : Usize}
     {region : Option nbe.region.RegionFrame}
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
+    {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global} {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)}
     {o1 : Option U32} {b4 : Bool} {fl : Option nbe.Failure} {o2 : Option inductive.Gadgets}
     {lambda : Bool} {first last first1 last1 lo : U32} {t₀ : term.Terms} :
     ∀ (iter : core.iter.adapters.rev.Rev (core.ops.range.Range U32))
       (t : term.Terms) (body : U32) (res : term.Terms × U32),
-      check.Checker.bind_loop0 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 nativeMode wanted i1 i2 i3 b2 a b3
-        i4 v4 threshold region fps keys closures o1 b4 fl o2 body lambda first last first1 last1 lo = Result.ok res →
+      check.Checker.bind_loop0 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 nativeMode wideInference wideRemaining wanted i1 i2 i3 b2 a b3
+        i4 v4 threshold region fps keys closures spineSearch retry o1 b4 fl o2 body lambda first last first1 last1 lo = Result.ok res →
       TermsPrivExt t₀ t →
       body.val < termLen t.scope →
       (∀ p ∈ v1.val, p.1.val < termLen t.scope) →
@@ -203,18 +203,18 @@ private theorem bind_loop1_priv_ext {self : check.Checker}
     {e : env.Environment} {c : synthetic.Context} {s : nbe.Store} {v : alloc.vec.Vec U32}
     {v1 : alloc.vec.Vec (U32 × Option U32)} {v2 : alloc.vec.Vec (U32 × U32)}
     {t1 t2 : table.Table nbe.V} {v3 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool}
-    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {nativeMode : nbe.Native} {wanted : Option U32} {i1 i2 i3 : U32} {b2 : limits.Budget}
+    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {nativeMode : nbe.Native} {wideInference : Bool} {wideRemaining : U32} {wanted : Option U32} {i1 i2 i3 : U32} {b2 : limits.Budget}
     {a : nbe.reduction.Admission} {b3 : Bool} {i4 : U32} {v4 : alloc.vec.Vec nbe.reduction.Evaluation}
     {threshold : Usize}
     {region : Option nbe.region.RegionFrame}
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
+    {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global} {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)}
     {o1 : Option U32} {b4 : Bool} {fl : Option nbe.Failure} {lambda : Bool} {t₀ : term.Terms} :
     ∀ (iter : core.iter.adapters.rev.Rev (core.slice.iter.Iter U32))
       (t : term.Terms) (body : U32) (res : term.Terms × U32),
-      check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 nativeMode wanted i1 i2 i3 b2 a b3
-        i4 v4 threshold region fps keys closures o1 b4 fl body lambda = Result.ok res →
+      check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 nativeMode wideInference wideRemaining wanted i1 i2 i3 b2 a b3
+        i4 v4 threshold region fps keys closures spineSearch retry o1 b4 fl body lambda = Result.ok res →
       TermsPrivExt t₀ t →
       body.val < termLen t.scope →
       (∀ p ∈ v1.val, p.1.val < termLen t.scope) →
@@ -1146,6 +1146,7 @@ def InBaseHead (N : Nat) : CHead → Prop
   | .const _ _ _ => True
   | .proj _ _ recv => InBaseVal N recv
   | .stuck fn => InBaseVal N fn
+  | .letVal v ty => InBaseVal N v ∧ InBaseVal N ty
 
 def InBaseEnv (N : Nat) : CEnv → Prop
   | .mk _ cs => InBaseOptList N cs
@@ -1249,6 +1250,7 @@ private theorem inBaseTag_tagRel {N : Nat} {P : U32 → nbe.Class → Prop}
   | str => intro h; exact h
   | rigid _ ih | proj _ ih | stuck _ ih | env _ ih | none _ ih => intro h; exact ih h
   | loc _ ih => intro ⟨ha, hb⟩; exact ⟨ih ha, hb⟩
+  | letVal _ _ ih1 ih2 => intro ⟨ha, hb⟩; exact ⟨ih1 ha, ih2 hb⟩
   | cons _ _ ih1 ih2 | some _ _ ih1 ih2 => intro ⟨ha, hb⟩; exact ⟨ih1 ha, ih2 hb⟩
 
 private theorem tagRel_imp {P Q : U32 → nbe.Class → Prop} (hPQ : ∀ n c, P n c → Q n c)
@@ -1267,6 +1269,7 @@ private theorem tagRel_imp {P Q : U32 → nbe.Class → Prop} (hPQ : ∀ n c, P 
   | const h1 h2 => exact .const (hPQ _ _ h1) (hPQ _ _ h2)
   | proj _ ih => exact .proj ih
   | stuck _ ih => exact .stuck ih
+  | letVal _ _ ihv iht => exact .letVal ihv iht
   | nil => exact .nil
   | cons _ _ ih1 ih2 => exact .cons ih1 ih2
   | env _ ih => exact .env ih
@@ -1685,8 +1688,7 @@ private theorem restrict_natRes {W₁ : Nbe.World}
 
 private theorem restrict_convEta_arm {W₀ : Nbe.World} {N : Nat}
     {Δ : Ctx} {d : U32} {σ : CEnv} {b : U32} {h : CHead} {args : List CVal}
-    {t P dl dt bl bo tl tb : CVal} {k : Nat} {ps : List U32} {sc : Nat} {u pa : Bool}
-    {dirD dirT dirB : Bool}
+    {t P dl dt bl bo : CVal} {k : Nat} {dirD dirB : Bool}
     (hLoc : LocalsInBase N Δ) (hl : InBaseVal N (.lam d σ b)) (hn : InBaseVal N (.neutral h args))
     (ih1 : LocalsInBase N Δ → InBaseVal N (.neutral h args) → Derives W₀ Δ (.vtype .io (.neutral h args) t) ∧ InBaseVal N t)
     (ih2 : LocalsInBase N Δ → InBaseVal N t → Derives W₀ Δ (.whnf t P) ∧ InBaseVal N P)
@@ -1698,12 +1700,8 @@ private theorem restrict_convEta_arm {W₀ : Nbe.World} {N : Nat}
     (h8 : σ.Below k) (h9 : (CVal.neutral h args).Below k) (h10 : P.Below k) (h11 : dl.Below k) (h12 : dt.Below k)
     (ih7 : LocalsInBase N Δ → InBaseVal N (.lam d σ b) ∧ InBaseVal N (.rigidVar k dl) → Derives W₀ Δ (.apply (.lam d σ b) (.rigidVar k dl) bl) ∧ InBaseVal N bl)
     (ih8 : LocalsInBase N Δ → InBaseVal N (.neutral h args) ∧ InBaseVal N (.rigidVar k dl) → Derives W₀ Δ (.apply (.neutral h args) (.rigidVar k dl) bo) ∧ InBaseVal N bo)
-    (ih9 : LocalsInBase N (Δ.rescope ps sc u pa) → InBaseEnv N (σ.push (.rigidVar k dl)) ∧ b.val < N → Derives W₀ (Δ.rescope ps sc u pa) (.infer .full (σ.push (.rigidVar k dl)) b tl) ∧ InBaseVal N tl)
-    (ih10 : LocalsInBase N (Δ.rescope ps sc u pa) → InBaseVal N bo → Derives W₀ (Δ.rescope ps sc u pa) (.vtype .full bo tb) ∧ InBaseVal N tb)
-    (ih11 : dirT = true → LocalsInBase N Δ → InBaseVal N tl ∧ InBaseVal N tb → Derives W₀ Δ (.conv tl tb) ∧ True)
-    (ih12 : dirT = false → LocalsInBase N Δ → InBaseVal N tb ∧ InBaseVal N tl → Derives W₀ Δ (.conv tb tl) ∧ True)
-    (ih13 : dirB = true → LocalsInBase N Δ → InBaseVal N bl ∧ InBaseVal N bo → Derives W₀ Δ (.conv bl bo) ∧ True)
-    (ih14 : dirB = false → LocalsInBase N Δ → InBaseVal N bo ∧ InBaseVal N bl → Derives W₀ Δ (.conv bo bl) ∧ True) :
+    (ih9 : dirB = true → LocalsInBase N Δ → InBaseVal N bl ∧ InBaseVal N bo → Derives W₀ Δ (.conv bl bo) ∧ True)
+    (ih10 : dirB = false → LocalsInBase N Δ → InBaseVal N bo ∧ InBaseVal N bl → Derives W₀ Δ (.conv bo bl) ∧ True) :
     Derives W₀ Δ (.conv (.lam d σ b) (.neutral h args)) ∧
     Derives W₀ Δ (.conv (.neutral h args) (.lam d σ b)) := by
   have p_d1 := ih1 hLoc hn
@@ -1712,18 +1710,14 @@ private theorem restrict_convEta_arm {W₀ : Nbe.World} {N : Nat}
   have p_d4 := ih4 hLoc p_d2.2
   have p_d7 := ih7 hLoc ⟨hl, inBaseVal_rigidVar p_d3.2⟩
   have p_d8 := ih8 hLoc ⟨hn, inBaseVal_rigidVar p_d3.2⟩
-  have p_d9 := ih9 (localsInBase_rescope hLoc) ⟨inBaseEnv_push hl.2.2 (inBaseVal_rigidVar p_d3.2), hl.2.1⟩
-  have p_d10 := ih10 (localsInBase_rescope hLoc) p_d8.2
   exact ⟨.convEta p_d1.1 p_d2.1 h3 p_d3.1 p_d4.1
       (fun ht => (ih5 ht hLoc ⟨p_d3.2, p_d4.2⟩).1) (fun hf => (ih6 hf hLoc ⟨p_d4.2, p_d3.2⟩).1)
-      h8 h9 h10 h11 h12 p_d7.1 p_d8.1 p_d9.1 p_d10.1
-      (fun ht => (ih11 ht hLoc ⟨p_d9.2, p_d10.2⟩).1) (fun hf => (ih12 hf hLoc ⟨p_d10.2, p_d9.2⟩).1)
-      (fun ht => (ih13 ht hLoc ⟨p_d7.2, p_d8.2⟩).1) (fun hf => (ih14 hf hLoc ⟨p_d8.2, p_d7.2⟩).1),
+      h8 h9 h10 h11 h12 p_d7.1 p_d8.1
+      (fun ht => (ih9 ht hLoc ⟨p_d7.2, p_d8.2⟩).1) (fun hf => (ih10 hf hLoc ⟨p_d8.2, p_d7.2⟩).1),
     .convEtaR p_d1.1 p_d2.1 h3 p_d3.1 p_d4.1
       (fun ht => (ih5 ht hLoc ⟨p_d3.2, p_d4.2⟩).1) (fun hf => (ih6 hf hLoc ⟨p_d4.2, p_d3.2⟩).1)
-      h8 h9 h10 h11 h12 p_d7.1 p_d8.1 p_d9.1 p_d10.1
-      (fun ht => (ih11 ht hLoc ⟨p_d9.2, p_d10.2⟩).1) (fun hf => (ih12 hf hLoc ⟨p_d10.2, p_d9.2⟩).1)
-      (fun ht => (ih13 ht hLoc ⟨p_d7.2, p_d8.2⟩).1) (fun hf => (ih14 hf hLoc ⟨p_d8.2, p_d7.2⟩).1)⟩
+      h8 h9 h10 h11 h12 p_d7.1 p_d8.1
+      (fun ht => (ih9 ht hLoc ⟨p_d7.2, p_d8.2⟩).1) (fun hf => (ih10 hf hLoc ⟨p_d8.2, p_d7.2⟩).1)⟩
 
 private theorem restrict_appFullLamClosed_arm {W₀ : Nbe.World} {N : Nat}
     {Δ : Ctx} {σ : CEnv} {e f dom body a : U32} {dt d bt ta : CVal} {u : Lvl} {k : Nat} {dir : Bool}
@@ -2055,6 +2049,10 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     have p_d1 := ih1 hLoc ⟨trivial, (hLoc _ _ h3).2 _ rfl⟩
     have p_d2 := ih2 hLoc ⟨p_d1.2, hv.2⟩
     exact ⟨.stepLocal p_d1.1 p_d2.1 h3, p_d2.2⟩
+  | stepLet _ ih =>
+    intro hLoc hv
+    have p_d := ih hLoc ⟨hv.1.1, hv.2⟩
+    exact ⟨.stepLet p_d.1, p_d.2⟩
   | stepProj _ _ _ ih1 ih2 ih3 =>
     intro hLoc hv
     have p_d1 := ih1 hLoc hv.1
@@ -2280,12 +2278,12 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     have p_d2 := ih2 hLoc p_d1.2
     have p_d3 := ih3 hLoc hy
     exact ⟨.convProof h1 h2 p_d1.1 p_d2.1 p_d3.1 (fun ht => (ih4 ht hLoc ⟨p_d1.2, p_d3.2⟩).1) (fun hf => (ih5 hf hLoc ⟨p_d3.2, p_d1.2⟩).1), trivial⟩
-  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
+  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     intro hLoc ⟨hl, hn⟩
-    exact ⟨(restrict_convEta_arm hLoc hl hn ih1 ih2 h3 ih3 ih4 ih5 ih6 h8 h9 h10 h11 h12 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14).1, trivial⟩
-  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
+    exact ⟨(restrict_convEta_arm hLoc hl hn ih1 ih2 h3 ih3 ih4 ih5 ih6 h8 h9 h10 h11 h12 ih7 ih8 ih9 ih10).1, trivial⟩
+  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     intro hLoc ⟨hn, hl⟩
-    exact ⟨(restrict_convEta_arm hLoc hl hn ih1 ih2 h3 ih3 ih4 ih5 ih6 h8 h9 h10 h11 h12 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14).2, trivial⟩
+    exact ⟨(restrict_convEta_arm hLoc hl hn ih1 ih2 h3 ih3 ih4 ih5 ih6 h8 h9 h10 h11 h12 ih7 ih8 ih9 ih10).2, trivial⟩
   | convNatL h1 _ ih =>
     intro hLoc ⟨_, hn⟩
     have p := hNatCtorP _ _ h1
@@ -2420,6 +2418,9 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     intro hLoc hh
     have p_d := ih hLoc hh
     exact ⟨.headStuck p_d.1, p_d.2⟩
+  | headLet =>
+    intro _ hh
+    exact ⟨.headLet, hh.2⟩
   | inferBound h1 h2 _ ih =>
     intro hLoc ⟨hσ, he⟩
     have p_d := ih hLoc (inBaseEnv_cell hσ h2)
@@ -2543,7 +2544,10 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     have p_d3 := ih3 hLoc ⟨hσ, hch.2.1⟩
     have p_d4 := ih4 hLoc ⟨hσ, hch.1⟩
     have p_d7 := ih7 hLoc ⟨hσ, hch.2.1⟩
-    have p_d8 := ih8 hLoc ⟨inBaseEnv_push hσ p_d7.2, hch.2.2⟩
+    have p_d8 := ih8 hLoc ⟨inBaseEnv_push hσ (by
+      split
+      · exact ⟨⟨p_d7.2, p_d4.2⟩, trivial⟩
+      · exact p_d7.2), hch.2.2⟩
     exact ⟨.letFull h10 p_d1.1 p_d2.1 p_d3.1 p_d4.1
       (fun ht => (ih5 ht hLoc ⟨p_d4.2, p_d3.2⟩).1) (fun hf => (ih6 hf hLoc ⟨p_d3.2, p_d4.2⟩).1) p_d7.1 p_d8.1, p_d8.2⟩
   | inferProj h1 _ _ _ ih1 ih2 ih3 =>
@@ -2934,12 +2938,13 @@ theorem store_release_values_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.
       s'.signatures = s.signatures ∧ s'.native = s.native ∧ s'.generation = s.generation := by
   obtain ⟨hinv1, hctx, hsig, hnat, hgen⟩ := store_release_values_inv hinv h
   unfold nbe.Store.release_values core.mem.take at h
+  simp only [core.option.Option.take, Aeneas.Std.uncurry_apply_pair] at h
   obtain ⟨hm, _, h⟩ := bind_eq_ok h
   obtain ⟨hm1, _, h⟩ := bind_eq_ok h
   obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
   obtain ⟨hpost, _, _, _⟩ := store_default_spec hs1
-  have hpost' : StorePostInit { s1 with native := hm.1, signatures := hm1.1, generation := s.generation, verdict_known := s.verdict_known } := by
+  have hpost' : StorePostInit { s1 with seed := s.seed, speculative := s.speculative, native := hm.1, signatures := hm1.1, generation := s.generation, verdict_known := s.verdict_known } := by
     cases hpost with
     | mk hcl hemp hvals hspines hsa henvs hfv hlists hnats hsubsts hlocals hlids =>
       exact ⟨by cases hcl; constructor <;> assumption,

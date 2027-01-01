@@ -4,6 +4,7 @@
 //! stock's elaboration of the command made, and the file's constants of these kinds that no command produced.
 //! The file is parsed by leap's parser with the stock-state scaffold (`parse-diff`'s), and the module's own
 //! constants of these kinds are hidden until a command produces them.
+use std::sync::Arc;
 use super::{Host, Out, R};
 use crate::elab::Elab;
 use crate::elab::syntax_cmds::elab_host::ParserView;
@@ -18,7 +19,6 @@ use crate::parse::state::{Entry, Export};
 use crate::parse::stx::Stx;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
-use std::rc::Rc;
 
 /// The command kinds this module elaborates, as the census names them.
 const KINDS: [&str; 7] = ["syntax", "syntaxAbbrev", "syntaxCat", "notation", "mixfix", "macro", "macro_rules"];
@@ -28,13 +28,14 @@ const TYPES: [&str; 5] = ["Lean.ParserDescr", "Lean.TrailingParserDescr", "Lean.
 
 struct Checker<'a> {
     e: &'a mut Elab<crate::meta::Meta>,
-    scope: Rc<Scope>,
+    scope: Arc<Scope>,
     aliases: &'a FxHashMap<Name, AliasInfo>,
     /// The module's own constants of the commands' kinds, hidden until produced.
     hidden: FxHashSet<Name>,
     made: FxHashMap<Name, Const>,
-    src: Rc<str>,
+    src: std::sync::Arc<str>,
     fresh: u64,
+    curr_scope: u64,
     /// The node kinds the file's commands declared so far.
     kinds: FxHashSet<Name>,
 }
@@ -79,7 +80,7 @@ impl Host for Checker<'_> {
         Ok(())
     }
     fn namespace(&self) -> Name {
-        self.e.scope.ns
+        self.e.command.scope.ns
     }
     fn module(&self) -> Name {
         self.e.module
@@ -95,7 +96,7 @@ impl Host for Checker<'_> {
         self.e.resolve_namespace(id).unwrap_or_default()
     }
     fn section_var_uid(&self, id: Name) -> Option<Name> {
-        self.e.scope.vars.iter().rev().find(|v| v.name == id).map(|v| v.uid)
+        self.e.command.scope.vars.iter().rev().find(|v| v.name == id).map(|v| v.uid)
     }
     fn source(&self) -> &str {
         &self.src
@@ -105,7 +106,14 @@ impl Host for Checker<'_> {
         hygienic(&mut self.e.m.st.names, base, self.e.module, self.fresh)
     }
     fn quoted_name(&mut self, base: &str) -> Name {
-        hygienic(&mut self.e.m.st.names, base, self.e.module, self.fresh)
+        hygienic(&mut self.e.m.st.names, base, self.e.module, self.curr_scope)
+    }
+    fn with_fresh_macro_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.fresh += 1;
+        let outer = std::mem::replace(&mut self.curr_scope, self.fresh);
+        let result = f(self);
+        self.curr_scope = outer;
+        result
     }
     fn take_macro_scopes(&mut self, n: usize) {
         self.fresh += n as u64;
@@ -113,38 +121,36 @@ impl Host for Checker<'_> {
     fn take_section_variable_scopes(&mut self) {}
     type DeclContext = ();
     fn enter_decl_context(&mut self, _: Name) {}
+    fn take_decl_context(&mut self, _: Name) {}
     fn leave_decl_context(&mut self, (): ()) {}
     fn hygiene(&self) -> bool {
         self.e.m.opts.hygiene
     }
-    fn quot_vars(&mut self) -> [Name; 3] {
-        self.fresh += 1;
-        ["info", "scp", "quotCtx"].map(|b| hygienic(&mut self.e.m.st.names, b, self.e.module, self.fresh))
-    }
     fn is_node_kind(&self, n: Name) -> bool {
         self.scope.kinds.contains(&n) || self.kinds.contains(&n)
     }
-    fn elab_value(&mut self, v: &crate::syntax::Syntax, ty: Name, decl: Name, attrs: &Stx) -> R<super::Definition> {
+    fn elab_value(&mut self, v: &crate::syntax::Syntax, ty: &crate::syntax::Syntax, decl: Name, attrs: &Stx) -> R<super::Definition> {
         self.e.syntax_value(v, ty, decl, attrs)
     }
-    fn decl_export(&self, c: &Const, attrs: &Stx) -> crate::modules::Exported {
+    fn decl_export(&mut self, c: &Const, attrs: &Stx) -> crate::modules::Exported {
         self.e.syntax_export(c, attrs)
     }
     fn regular_hints(&self, value: crate::expr::Expr) -> crate::env::Hints {
         self.e.regular_hints(value)
     }
     fn expand_macro(&mut self, stx: &Stx) -> Option<R<Stx>> {
-        self.e.lean_meta_expand_macro(&stx.to_syntax()).map(|r| r.map(|x| Stx::of_syntax(&x)).map_err(super::Error::from))
+        self.e.lean_meta_expand_macro(&stx.to_syntax()).map(|r| r.map(|x| x.to_stx()).map_err(super::Error::from))
     }
-    fn has_cdot(&self, stx: &Stx) -> bool {
-        self.e.has_cdot(&stx.to_syntax(), None)
+    fn expand_cdot(&mut self, reference: &Stx, e: &Stx, info: Option<Name>) -> R<Option<Stx>> {
+        Ok(self.e.expand_cdot(&reference.to_syntax(), &e.to_syntax(), info)?.map(|s| s.to_stx()))
     }
-    fn expand_cdot(&mut self, e: &Stx, info: Option<Name>) -> R<Option<Stx>> {
-        Ok(self.e.expand_cdot(&e.to_syntax(), info)?.map(|s| Stx::of_syntax(&s)))
-    }
-    fn precheck_notation(&mut self, qrhs: &Stx, local: bool) -> R<()> {
-        let decl = if local { "Leap.precheckLocalNotationCommand" } else { "Leap.precheckNotationCommand" };
-        self.e.lean_builtin_command(decl, "notation", false, qrhs).map_err(|e| format!("{e:?}").into())
+    fn with_section_variables_in_quotations<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let opts = self.e.m.opts;
+        self.e.command.scope.options.push(("quotPrecheck.allowSectionVars".into(), "true".into()));
+        let r = f(self);
+        self.e.command.scope.options.pop();
+        self.e.m.opts = opts;
+        r
     }
     fn set_exporting(&mut self, exporting: bool) -> bool {
         let old = self.e.exporting();
@@ -152,7 +158,7 @@ impl Host for Checker<'_> {
         old
     }
     fn scope_public(&self) -> bool {
-        self.e.scope.public
+        self.e.command.scope.public
     }
     fn record_extra_mod_use_from_decl(&mut self, decl: Name, is_meta: bool) -> R<()> {
         self.e.record_extra_mod_use_from_decl(decl, is_meta).map_err(super::Error::from)
@@ -416,6 +422,7 @@ pub fn main(args: &[String]) {
 fn check_file(e: &mut Elab<crate::meta::Meta>, ps: &mut Parsers, export: &Export, namespaces: &crate::name::NameSet, module: &str, lo: usize, hi: usize, text: &str, lines: &[Value], rel: &str, st: &mut Stats) {
     st.files += 1;
     e.module = crate::meta::discr::parse_name(&mut e.m.st.names, module);
+    e.reset_command_aux_names();
     // The environment and the meta layer's entries as the module sees them.
     e.m.enter_module(e.module);
     let (view, order) = (e.m.module_view(), e.m.module_import_order());
@@ -455,7 +462,7 @@ fn check_file(e: &mut Elab<crate::meta::Meta>, ps: &mut Parsers, export: &Export
         ns.update(&mut e.m.st.names, &got);
         // The elaborator's scope: its scope commands elaborated, `cmd` of `cmd in cmd'` until the command's end.
         let k = got.node_kind().map(|k| e.m.st.names.display(k)).unwrap_or_default();
-        let saved = (k == "Lean.Parser.Command.in").then(|| e.scope.clone());
+        let saved = (k == "Lean.Parser.Command.in").then(|| e.command.scope.clone());
         let scope_cmd = if saved.is_some() { got.args()[0].clone() } else { got.clone() };
         if SCOPE_KINDS.contains(&kind_of_stx(e, &scope_cmd).as_str()) {
             e.set_parser_view(ParserView { scope: fe.scope().clone(), aliases: aliases.clone(), src: fe.file.src.clone() });
@@ -478,7 +485,7 @@ fn check_file(e: &mut Elab<crate::meta::Meta>, ps: &mut Parsers, export: &Export
         let (got, want) = unwrap_in(e, &got, want);
         if KINDS.contains(&kind_of(&want).as_str()) {
             st.commands += 1;
-            let mut ck = Checker { e: &mut *e, scope: fe.scope().clone(), aliases: &ps.alias_info, hidden: hidden.clone(), made: std::mem::take(&mut made), src: fe.file.src.clone(), fresh: 0, kinds: std::mem::take(&mut kinds) };
+            let mut ck = Checker { e: &mut *e, scope: fe.scope().clone(), aliases: &ps.alias_info, hidden: hidden.clone(), made: std::mem::take(&mut made), src: fe.file.src.clone(), fresh: 0, curr_scope: 0, kinds: std::mem::take(&mut kinds) };
             for n in ck.made.keys().copied().collect::<Vec<_>>() {
                 ck.hidden.remove(&n);
             }
@@ -503,10 +510,10 @@ fn check_file(e: &mut Elab<crate::meta::Meta>, ps: &mut Parsers, export: &Export
             };
             match r {
                 None => fail(st, format!("{}: not ported", kind_of(&want))),
-                Some(Err(err)) => fail(st, format!("{}: {}", kind_of(&want), e.error_text(&err.message))),
-                Some(Ok(out)) => {
-                    for m in &out.errors {
-                        fail(st, format!("{}: {}", kind_of(&want), e.error_text(&m.message)));
+                Some(Err(err)) => fail(st, format!("{}: {}", kind_of(&want), error(e, err))),
+                Some(Ok(mut out)) => {
+                    for err in out.errors.drain(..) {
+                        fail(st, format!("{}: {}", kind_of(&want), error(e, err)));
                     }
                     for (c, _) in &out.consts {
                         st.consts += 1;
@@ -531,14 +538,14 @@ fn check_file(e: &mut Elab<crate::meta::Meta>, ps: &mut Parsers, export: &Export
             }
         }
         if let Some(sc) = saved {
-            e.scope = sc;
+            e.command.scope = sc;
         }
         // What the commands so far made is in the environment for the later ones.
         let still: Vec<Name> = hidden.iter().copied().filter(|n| !made.contains_key(n)).collect();
         crate::core::Core::set_hidden(&mut e.m, &still);
         if let Some(s) = v.get("state") {
             let mut tables = crate::parse::parsers::PlainStore { st: &mut e.m.st, env: &e.m.env, ns: &ns };
-            apply_stock_state(ps, &mut Src::new(&mut tables, None), Rc::make_mut(fe.scopes.last_mut().unwrap()), s);
+            apply_stock_state(ps, &mut Src::new(&mut tables, None), Arc::make_mut(fe.scopes.last_mut().unwrap()), s);
         }
     }
     for n in &hidden {
@@ -582,6 +589,14 @@ const SCOPE_KINDS: &[&str] = &[
     "Lean.Parser.Command.omit",
     "Lean.Parser.Command.set_option",
 ];
+
+/// The text of a syntax command's exception.
+fn error(e: &mut Elab<crate::meta::Meta>, err: super::Error) -> String {
+    match err.ex.report_message() {
+        Ok(m) => e.error_text(&m).to_owned(),
+        Err(ex) => format!("{ex:?}"),
+    }
+}
 
 fn kind_of_stx(e: &Elab<crate::meta::Meta>, stx: &Stx) -> String {
     stx.node_kind().map(|k| e.m.st.names.display(k)).unwrap_or_default()

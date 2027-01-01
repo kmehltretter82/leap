@@ -278,47 +278,46 @@ impl<C: Core> Elab<C> {
         &mut self, binders: &[Syntax], expected: Option<Expr>,
         body: impl FnOnce(&mut Self, &[Expr], Option<Expr>) -> R<Expr>,
     ) -> R<Expr> {
-        let mut views = Vec::new();
-        for bd in binders {
-            if bd.kind() == self.k.tuple {
-                return err("unsupported fun binder pattern");
-            }
-            let mut vs = self.binder_views(bd)?;
-            let mut declared = None;
-            for v in vs.iter_mut() {
-                v.ty = self.binder_type(&v.ty, &v.tactic, &mut declared)?;
-                v.tactic = None;
-            }
-            views.append(&mut vs);
-        }
         let saved = self.m.lctx();
         let r = (|| {
             let mut exp = expected;
             let mut xs = Vec::new();
-            for v in views {
-                self.ensure_atomic_binder_name(&v)?;
-                let t = self.elab_type(&v.ty)?;
-                self.register_level_error(t, &v.stx, crate::meta::LevelErrorSite::Binder(v.id));
-                self.register_binder_error(t, &v);
-                // Unify with the expected domain before adding the variable, so
-                // that a class-typed binder becomes a local instance.
-                let mut body_ty = None;
-                if let Some(et) = exp {
-                    // Unfold the expected type before substituting its assigned metavariables.
-                    // An assignment may become a beta-redex at an application exposed by unfolding.
-                    let et = self.m.whnf_forall(et)?;
-                    if let E::Pi(_, _, d, b2) = self.m.st().get(et) {
-                        let d = self.cleanup_annotations(d);
-                        let _ = self.m.is_def_eq(t, d)?;
-                        body_ty = Some(b2);
-                    }
+            for bd in binders {
+                if bd.kind() == self.k.tuple {
+                    return err("unsupported fun binder pattern");
                 }
-                // The declaration keeps the elaborated type, as Lean's: abstracting the binder head-beta-reduces
-                // that type before instantiating its metavariables, so an assigned redex domain stays a redex.
-                let x = self.m.push_binder(v.id, t, None, v.bi, false);
-                self.add_local_var_info(&v.stx, x);
-                xs.push(x);
-                exp = body_ty.map(|b2| self.m.st().instantiate1(b2, x));
+                // The views of a binder, with the name of a `_`, come after the types of the binders before it.
+                let mut views = self.binder_views(bd)?;
+                let mut declared = None;
+                for v in views.iter_mut() {
+                    v.ty = self.binder_type(&v.ty, &v.tactic, &mut declared)?;
+                    v.tactic = None;
+                }
+                for v in views {
+                    self.ensure_atomic_binder_name(&v)?;
+                    let t = self.elab_type(&v.ty)?;
+                    self.register_level_error(t, &v.stx, crate::meta::LevelErrorSite::Binder(v.id));
+                    self.register_binder_error(t, &v);
+                    // Unify with the expected domain before adding the variable, so
+                    // that a class-typed binder becomes a local instance.
+                    let mut body_ty = None;
+                    if let Some(et) = exp {
+                        // Unfold the expected type before substituting its assigned metavariables.
+                        // An assignment may become a beta-redex at an application exposed by unfolding.
+                        let et = self.m.whnf_forall(et)?;
+                        if let E::Pi(_, _, d, b2) = self.m.st().get(et) {
+                            let d = self.cleanup_annotations(d);
+                            let _ = self.m.is_def_eq(t, d)?;
+                            body_ty = Some(b2);
+                        }
+                    }
+                    // The declaration keeps the elaborated type, as Lean's: abstracting the binder head-beta-reduces
+                    // that type before instantiating its metavariables, so an assigned redex domain stays a redex.
+                    let x = self.m.push_binder(v.id, t, None, v.bi, false);
+                    self.add_local_var_info(&v.stx, x);
+                    xs.push(x);
+                    exp = body_ty.map(|b2| self.m.st().instantiate1(b2, x));
+                }
             }
             body(self, &xs, exp)
         })();
@@ -348,7 +347,7 @@ impl<C: Core> Elab<C> {
                 } else {
                     let h = self.m.n("h");
                     let name = self.fresh_binder_name_for_tactic(h);
-                    Syntax::with_info(Node::Ident(name, vec![]), binder.synth_info())
+                    Syntax::with_info(Node::Ident(name, crate::syntax::IdentMeta::EMPTY), binder.synth_info())
                 });
                 continue;
             }
@@ -487,7 +486,11 @@ impl<C: Core> Elab<C> {
             let mut args = stx.args().to_vec();
             args[decl_idx] = decl;
             let expanded = Syntax::node(stx.kind(), args);
-            return self.with_macro_expansion_info(stx, &expanded, |me| me.elab_let(&expanded, expected, init));
+            return self.with_macro_expansion_info(stx, &expanded, |me| {
+                // The expansion is elaborated as a term of its own.
+                let scope = me.fresh_macro_scope();
+                me.with_macro_scope(scope, |me| me.elab_let(&expanded, expected, init))
+            });
         }
         if d.kind() != self.k.let_id_decl {
             return err("unsupported let declaration");
@@ -545,9 +548,6 @@ impl<C: Core> Elab<C> {
                         if next_d.kind() != self.k.let_id_decl {
                             break;
                         }
-                        if self.lean_meta_expand_dependency_macro(&cur_body).is_some() {
-                            break;
-                        }
                         if let Some(et) = expected
                             && self.m.st_ref().has_mvar(et)
                         {
@@ -562,7 +562,13 @@ impl<C: Core> Elab<C> {
                                 last_checked_et = Some(et_inst);
                             }
                         }
+                        let next = super::hygiene::next_scope();
                         let step_scope = self.fresh_macro_scope();
+                        if self.lean_meta_expand_dependency_macro(&cur_body).is_some() {
+                            // `cur_body` is elaborated as a term of its own.
+                            super::hygiene::set_next_scope(next);
+                            break;
+                        }
                         self.command_scope = step_scope;
                         if cur_body.head_pos().is_some() {
                             self.replace_ref(cur_body.clone());
@@ -806,7 +812,7 @@ impl<C: Core> Elab<C> {
             Ok(t)
         })?;
         let null = self.k.null;
-        let this = Syntax::with_info(crate::syntax::Node::Ident(self.m.n("this"), Vec::new()), stx.synth_info());
+        let this = Syntax::with_info(crate::syntax::Node::Ident(self.m.n("this"), crate::syntax::IdentMeta::EMPTY), stx.synth_info());
         let ty = self.expr_to_syntax(ty)?;
         let ty = Syntax::node(null, vec![Syntax::node(null, vec![Syntax::atom(":"), ty])]);
         let decl = Syntax::node(self.k.let_id_decl, vec![Syntax::node(null, vec![this.clone()]), Syntax::node(null, vec![]), ty, Syntax::atom(":="), val]);

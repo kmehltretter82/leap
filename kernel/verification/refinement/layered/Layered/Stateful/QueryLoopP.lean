@@ -8,9 +8,10 @@ import Layered.Stateful.NativeBackingP
 import Layered.Stateful.EngineBackingKeyP
 import Layered.Check.NativeVerdicts
 import Layered.Check.Declarations
-import LeapRefinement.Host.Twin.Bodies.L005_4
+import LeapRefinement.Host.Twin.Bodies.L006_3
 import LeapRefinement.Host.Twin.Bodies.L018_2
-import LeapRefinement.Host.Twin.Bodies.L023_1
+import LeapRefinement.Host.Twin.Bodies.L022_0
+import LeapRefinement.Host.Twin.Bodies.L024_2
 import LeapRefinement.Transfer.Twin.Error
 import LeapRefinement.Transfer.Twin.VerifiedLevelScope
 
@@ -441,14 +442,14 @@ private abbrev CheckLevelsInnerIn :=
   check.Checker × term.Terms × nbe.Store × alloc.vec.Vec U32 ×
   alloc.vec.Vec (U32 × Option U32) × alloc.vec.Vec (U32 × U32) ×
   table.Table nbe.V × table.Table nbe.V × alloc.vec.Vec (Option nbe.V) × U32 × Bool ×
-  nbe.Known × limits.Config × Option Bool × Bool × nbe.Native × Option U32 ×
+  nbe.Known × limits.Config × Option Bool × Bool × nbe.Native × Bool × U32 × Option U32 ×
   U32 × U32 × U32 × limits.Budget × nbe.reduction.Admission × Bool ×
   U32 × alloc.vec.Vec nbe.reduction.Evaluation ×
       Usize × Option nbe.region.RegionFrame ×
       std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global ×
-      Option U32 × Bool ×
+      nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Bool ×
   Option nbe.Failure × Option inductive.Gadgets × U32 × term.Terms ×
   std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global ×
   alloc.vec.Vec U32 × U32 × U32 × U32 × Bool ×
@@ -459,7 +460,7 @@ private theorem parse_query_check_levels_loop0_loop0_src
     {ck : check.Checker} {t : term.Terms} {s : nbe.Store} {params : alloc.vec.Vec U32}
     {v : alloc.vec.Vec (U32 × Option U32)} {v1 : alloc.vec.Vec (U32 × U32)}
     {t1 t2 : table.Table nbe.V} {v2 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool}
-    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {n : nbe.Native} {o1 : Option U32}
+    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {n : nbe.Native} {wideInference : Bool} {wideRemaining : U32} {o1 : Option U32}
     {i1 i2 i3 : U32} {b2 : limits.Budget} {a : nbe.reduction.Admission} {b3 : Bool}
     {i4 : U32} {v3 : alloc.vec.Vec nbe.reduction.Evaluation}
     {threshold : Usize}
@@ -467,7 +468,7 @@ private theorem parse_query_check_levels_loop0_loop0_src
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {o2 : Option U32} {b4 : Bool}
+    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Bool}
     {o3 : Option nbe.Failure} {o4 : Option inductive.Gadgets} {root : U32} {t3 : term.Terms}
     {seen : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {todo : alloc.vec.Vec U32} {expr expr1 i5 : U32} {empty : Bool}
@@ -476,31 +477,31 @@ private theorem parse_query_check_levels_loop0_loop0_src
     {out : _root_.Sum (error_ast.Error error.Diagnostic) term.Terms}
     (hnames : ArenaWF ck.en.env.names) (hlevels : ArenaWF t3.u.levels)
     (hleg : AllReplies (LegalReply pureClosures own) q)
-    (hrun : (Twin.Body.Kernel.parse.query.check_levels_loop0_loop0 ck t s params v v1 t1 t2 v2 i b k cf o b1 n o1
-        i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures o2 b4 o3 o4 root t3 seen todo expr expr1 i5 empty s1 empty1 ls i6).eval
-      (Twin.Body.Kernel.parse.query.check_levels_loop0_loop0 ck t s params v v1 t1 t2 v2 i b k cf o b1 n o1
-        i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures o2 b4 o3 o4 root t3 seen todo expr expr1 i5 empty s1 empty1 ls i6).entry q =
+    (hrun : (Twin.Body.Kernel.parse.query.check_levels_loop0_loop0 ck t s params v v1 t1 t2 v2 i b k cf o b1 n wideInference wideRemaining o1
+        i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 root t3 seen todo expr expr1 i5 empty s1 empty1 ls i6).eval
+      (Twin.Body.Kernel.parse.query.check_levels_loop0_loop0 ck t s params v v1 t1 t2 v2 i b k cf o b1 n wideInference wideRemaining o1
+        i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 root t3 seen todo expr expr1 i5 empty s1 empty1 ls i6).entry q =
       .ok (out, rest)) :
-    parse.query.check_levels_loop0_loop0 ck t s params v v1 t1 t2 v2 i b k cf o b1 n o1
-        i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures o2 b4 o3 o4 root t3 seen todo expr expr1 i5 empty s1 empty1 ls i6 = .ok out ∧
+    parse.query.check_levels_loop0_loop0 ck t s params v v1 t1 t2 v2 i b k cf o b1 n wideInference wideRemaining o1
+        i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 root t3 seen todo expr expr1 i5 empty s1 empty1 ls i6 = .ok out ∧
       (∀ t4, out = .inr t4 → t4 = t3) := by
   rw [Twin.Body.Kernel.parse.query.check_levels_loop0_loop0.eq_body] at hrun
   have hspec := Body.mutual_spec
     (spec := fun (_ : Unit) (p : CheckLevelsInnerIn) qc
       (res : _root_.Sum (error_ast.Error error.Diagnostic) term.Terms) _ =>
-      let (ck, t, s, params, v, v1, t1, t2, v2, i, b, k, cf, o, b1, n, o1,
-          i1, i2, i3, b2, a, b3, i4, v3, threshold, region, fps, keys, closures, o2, b4, o3, o4, root, t3, seen, todo, expr, expr1, i5, empty, s1, empty1, ls, i6) := p
+      let (ck, t, s, params, v, v1, t1, t2, v2, i, b, k, cf, o, b1, n, wideInference, wideRemaining, o1,
+          i1, i2, i3, b2, a, b3, i4, v3, threshold, region, fps, keys, closures, spineSearch, retry, o2, b4, o3, o4, root, t3, seen, todo, expr, expr1, i5, empty, s1, empty1, ls, i6) := p
       ArenaWF ck.en.env.names → ArenaWF t3.u.levels →
       AllReplies (LegalReply pureClosures own) qc →
-      parse.query.check_levels_loop0_loop0 ck t s params v v1 t1 t2 v2 i b k cf o b1 n o1
-        i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures o2 b4 o3 o4 root t3 seen todo expr expr1 i5 empty s1 empty1 ls i6 = .ok res ∧
+      parse.query.check_levels_loop0_loop0 ck t s params v v1 t1 t2 v2 i b k cf o b1 n wideInference wideRemaining o1
+        i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 root t3 seen todo expr expr1 i5 empty s1 empty1 ls i6 = .ok res ∧
         (∀ t4, res = .inr t4 → t4 = t3))
-    _ ?_ () (ck, t, s, params, v, v1, t1, t2, v2, i, b, k, cf, o, b1, n, o1,
-        i1, i2, i3, b2, a, b3, i4, v3, threshold, region, fps, keys, closures, o2, b4, o3, o4, root, t3, seen, todo, expr, expr1, i5, empty, s1, empty1, ls, i6)
+    _ ?_ () (ck, t, s, params, v, v1, t1, t2, v2, i, b, k, cf, o, b1, n, wideInference, wideRemaining, o1,
+        i1, i2, i3, b2, a, b3, i4, v3, threshold, region, fps, keys, closures, spineSearch, retry, o2, b4, o3, o4, root, t3, seen, todo, expr, expr1, i5, empty, s1, empty1, ls, i6)
       q out rest hrun
   · exact hspec hnames hlevels hleg
-  · intro _ ⟨ck, t, s, params, v, v1, t1, t2, v2, i, b, k, cf, o, b1, n, o1,
-        i1, i2, i3, b2, a, b3, i4, v3, threshold, region, fps, keys, closures, o2, b4, o3, o4, root, t3, seen, todo, expr, expr1, i5, empty, s1, empty1, ls, i6⟩
+  · intro _ ⟨ck, t, s, params, v, v1, t1, t2, v2, i, b, k, cf, o, b1, n, wideInference, wideRemaining, o1,
+        i1, i2, i3, b2, a, b3, i4, v3, threshold, region, fps, keys, closures, spineSearch, retry, o2, b4, o3, o4, root, t3, seen, todo, expr, expr1, i5, empty, s1, empty1, ls, i6⟩
       calls ih qc res rest run hnames hlevels hleg
     dsimp only at run hnames hlevels ⊢
     rw [parse.query.check_levels_loop0_loop0.eq_def]
@@ -541,14 +542,14 @@ private abbrev CheckLevelsOuterIn :=
   check.Checker × alloc.vec.Vec U32 × term.Terms × nbe.Store × alloc.vec.Vec U32 ×
   alloc.vec.Vec (U32 × Option U32) × alloc.vec.Vec (U32 × U32) ×
   table.Table nbe.V × table.Table nbe.V × alloc.vec.Vec (Option nbe.V) × U32 × Bool ×
-  nbe.Known × limits.Config × Option Bool × Bool × nbe.Native × Option U32 ×
+  nbe.Known × limits.Config × Option Bool × Bool × nbe.Native × Bool × U32 × Option U32 ×
   U32 × U32 × U32 × limits.Budget × nbe.reduction.Admission × Bool ×
   U32 × alloc.vec.Vec nbe.reduction.Evaluation ×
       Usize × Option nbe.region.RegionFrame ×
       std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global ×
-      Option U32 × Bool ×
+      nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Bool ×
   Option nbe.Failure × Option inductive.Gadgets × U32 × term.Terms ×
   std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global
 
@@ -557,7 +558,7 @@ private theorem parse_query_check_levels_loop0_src
     {ck : check.Checker} {todo : alloc.vec.Vec U32} {t : term.Terms} {s : nbe.Store}
     {params : alloc.vec.Vec U32} {v : alloc.vec.Vec (U32 × Option U32)} {v1 : alloc.vec.Vec (U32 × U32)}
     {t1 t2 : table.Table nbe.V} {v2 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool}
-    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {n : nbe.Native} {o1 : Option U32}
+    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {n : nbe.Native} {wideInference : Bool} {wideRemaining : U32} {o1 : Option U32}
     {i1 i2 i3 : U32} {b2 : limits.Budget} {a : nbe.reduction.Admission} {b3 : Bool}
     {i4 : U32} {v3 : alloc.vec.Vec nbe.reduction.Evaluation}
     {threshold : Usize}
@@ -565,34 +566,34 @@ private theorem parse_query_check_levels_loop0_src
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {o2 : Option U32} {b4 : Bool}
+    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Bool}
     {o3 : Option nbe.Failure} {o4 : Option inductive.Gadgets} {root : U32} {t3 : term.Terms}
     {seen : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {out : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (hnames : ArenaWF ck.en.env.names) (hstore : TermStoreWF t3.scope) (hlevels : ArenaWF t3.u.levels)
     (hleg : AllReplies (LegalReply pureClosures own) q)
-    (hrun : (Twin.Body.Kernel.parse.query.check_levels_loop0 ck todo t s params v v1 t1 t2 v2 i b k cf o b1 n o1
-        i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures o2 b4 o3 o4 root t3 seen).eval
-      (Twin.Body.Kernel.parse.query.check_levels_loop0 ck todo t s params v v1 t1 t2 v2 i b k cf o b1 n o1
-        i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures o2 b4 o3 o4 root t3 seen).entry q = .ok (out, rest)) :
-    parse.query.check_levels_loop0 ck todo t s params v v1 t1 t2 v2 i b k cf o b1 n o1
-        i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures o2 b4 o3 o4 root t3 seen = .ok out := by
+    (hrun : (Twin.Body.Kernel.parse.query.check_levels_loop0 ck todo t s params v v1 t1 t2 v2 i b k cf o b1 n wideInference wideRemaining o1
+        i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 root t3 seen).eval
+      (Twin.Body.Kernel.parse.query.check_levels_loop0 ck todo t s params v v1 t1 t2 v2 i b k cf o b1 n wideInference wideRemaining o1
+        i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 root t3 seen).entry q = .ok (out, rest)) :
+    parse.query.check_levels_loop0 ck todo t s params v v1 t1 t2 v2 i b k cf o b1 n wideInference wideRemaining o1
+        i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 root t3 seen = .ok out := by
   rw [Twin.Body.Kernel.parse.query.check_levels_loop0.eq_body] at hrun
   have hspec := Body.mutual_spec
     (spec := fun (_ : Unit) (p : CheckLevelsOuterIn) qc
       (res : core.result.Result Unit (error_ast.Error error.Diagnostic)) _ =>
-      let (ck, todo, t, s, params, v, v1, t1, t2, v2, i, b, k, cf, o, b1, n, o1,
-          i1, i2, i3, b2, a, b3, i4, v3, threshold, region, fps, keys, closures, o2, b4, o3, o4, root, t3, seen) := p
+      let (ck, todo, t, s, params, v, v1, t1, t2, v2, i, b, k, cf, o, b1, n, wideInference, wideRemaining, o1,
+          i1, i2, i3, b2, a, b3, i4, v3, threshold, region, fps, keys, closures, spineSearch, retry, o2, b4, o3, o4, root, t3, seen) := p
       ArenaWF ck.en.env.names → TermStoreWF t3.scope → ArenaWF t3.u.levels →
       AllReplies (LegalReply pureClosures own) qc →
-      parse.query.check_levels_loop0 ck todo t s params v v1 t1 t2 v2 i b k cf o b1 n o1
-        i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures o2 b4 o3 o4 root t3 seen = .ok res)
-    _ ?_ () (ck, todo, t, s, params, v, v1, t1, t2, v2, i, b, k, cf, o, b1, n, o1,
-        i1, i2, i3, b2, a, b3, i4, v3, threshold, region, fps, keys, closures, o2, b4, o3, o4, root, t3, seen)
+      parse.query.check_levels_loop0 ck todo t s params v v1 t1 t2 v2 i b k cf o b1 n wideInference wideRemaining o1
+        i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 root t3 seen = .ok res)
+    _ ?_ () (ck, todo, t, s, params, v, v1, t1, t2, v2, i, b, k, cf, o, b1, n, wideInference, wideRemaining, o1,
+        i1, i2, i3, b2, a, b3, i4, v3, threshold, region, fps, keys, closures, spineSearch, retry, o2, b4, o3, o4, root, t3, seen)
       q out rest hrun
   · exact hspec hnames hstore hlevels hleg
-  · intro _ ⟨ck, todo, t, s, params, v, v1, t1, t2, v2, i, b, k, cf, o, b1, n, o1,
-        i1, i2, i3, b2, a, b3, i4, v3, threshold, region, fps, keys, closures, o2, b4, o3, o4, root, t3, seen⟩
+  · intro _ ⟨ck, todo, t, s, params, v, v1, t1, t2, v2, i, b, k, cf, o, b1, n, wideInference, wideRemaining, o1,
+        i1, i2, i3, b2, a, b3, i4, v3, threshold, region, fps, keys, closures, spineSearch, retry, o2, b4, o3, o4, root, t3, seen⟩
       calls ih qc res rest run hnames hstore hlevels hleg
     dsimp only at run hnames hstore hlevels ⊢
     rw [parse.query.check_levels_loop0.eq_def]
@@ -638,7 +639,7 @@ private theorem parse_query_check_levels_loop0_src
                 let ls ← scope_backend.Storage.const_universe_args s3 expr
                 let s4 : _root_.Sum (error_ast.Error error.Diagnostic) term.Terms ←
                   parse.query.check_levels_loop0_loop0 ck t s params v v1 t1 t2 v2
-                    i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures o2 b4 o3 o4 root t3
+                    i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 root t3
                     seen1 todo1 expr expr i5 empty s1 empty ls 0#usize
                 match s4 with
                 | Sum.inl e => Result.ok (Sum.inr (Sum.inr (core.result.Result.Err e)))
@@ -670,12 +671,12 @@ private theorem parse_query_check_levels_loop0_src
           match s3 with
           | Sum.inl t4 =>
             let (t5, seen2, todo2) := t4
-            parse.query.check_levels_loop0 ck todo2 t s params v v1 t1 t2 v2 i b k cf o b1 n o1
-              i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures o2 b4 o3 o4 root t5 seen2
+            parse.query.check_levels_loop0 ck todo2 t s params v v1 t1 t2 v2 i b k cf o b1 n wideInference wideRemaining o1
+              i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 root t5 seen2
           | Sum.inr r => Result.ok r
         else
-          parse.query.check_levels_loop0 ck todo1 t s params v v1 t1 t2 v2 i b k cf o b1 n o1
-            i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures o2 b4 o3 o4 root t3 seen1
+          parse.query.check_levels_loop0 ck todo1 t s params v v1 t1 t2 v2 i b k cf o b1 n wideInference wideRemaining o1
+            i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 root t3 seen1
       change (do
         let (b5, seen1) ←
           std.collections.hash.set.HashSet.insert core.cmp.EqU32 U32.Insts.CoreHashHash
@@ -718,7 +719,7 @@ private theorem parse_query_check_levels_loop0_src
                 let ls ← scope_backend.Storage.const_universe_args s3 expr
                 let s4 : _root_.Sum (error_ast.Error error.Diagnostic) term.Terms ←
                   parse.query.check_levels_loop0_loop0 ck t s params v v1 t1 t2 v2
-                    i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures o2 b4 o3 o4 root t3
+                    i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v3 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 root t3
                     seen1 todo1 expr expr i5 empty s1 empty ls 0#usize
                 match s4 with
                 | Sum.inl e => Result.ok (Sum.inr (Sum.inr (core.result.Result.Err e)))
@@ -1127,7 +1128,7 @@ private theorem checker_bind_loop0_packing_strs {self : check.Checker} {e : env.
     {c : synthetic.Context} {s : nbe.Store} {v : alloc.vec.Vec U32}
     {v1 : alloc.vec.Vec (U32 × Option U32)} {v2 : alloc.vec.Vec (U32 × U32)}
     {t1 t2 : table.Table nbe.V} {v3 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool}
-    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {n : nbe.Native} {o1 : Option U32}
+    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {n : nbe.Native} {wideInference : Bool} {wideRemaining : U32} {o1 : Option U32}
     {i2 i3 i4 : U32} {b2 : limits.Budget} {a : nbe.reduction.Admission} {b3 : Bool} {i5 : U32}
     {v4 : alloc.vec.Vec nbe.reduction.Evaluation}
     {threshold : Usize}
@@ -1135,13 +1136,13 @@ private theorem checker_bind_loop0_packing_strs {self : check.Checker} {e : env.
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {o2 : Option U32} {b4 : Bool}
+    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Bool}
     {o3 : Option nbe.Failure} {o4 : Option inductive.Gadgets} {lambda : Bool}
     {first last first1 last1 lo : U32} :
     ∀ {iter : core.iter.adapters.rev.Rev (core.ops.range.Range U32)} {t : term.Terms} {body : U32}
       {out : term.Terms × U32},
-      check.Checker.bind_loop0 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i2 i3 i4 b2 a b3
-        i5 v4 threshold region fps keys closures o2 b4 o3 o4 body lambda first last first1 last1 lo = Result.ok out →
+      check.Checker.bind_loop0 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3
+        i5 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 body lambda first last first1 last1 lo = Result.ok out →
       PackingKeep t out.1 ∧ out.1.scope.strs = t.scope.strs ∧ out.1.u = t.u := by
   partial_induct check.Checker.bind_loop0
   intro loop ih iter t body out h
@@ -1180,7 +1181,7 @@ private theorem checker_bind_loop1_packing_strs {self : check.Checker} {e : env.
     {c : synthetic.Context} {s : nbe.Store} {v : alloc.vec.Vec U32}
     {v1 : alloc.vec.Vec (U32 × Option U32)} {v2 : alloc.vec.Vec (U32 × U32)}
     {t1 t2 : table.Table nbe.V} {v3 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool}
-    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {n : nbe.Native} {o1 : Option U32}
+    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {n : nbe.Native} {wideInference : Bool} {wideRemaining : U32} {o1 : Option U32}
     {i2 i3 i4 : U32} {b2 : limits.Budget} {a : nbe.reduction.Admission} {b3 : Bool} {i5 : U32}
     {v4 : alloc.vec.Vec nbe.reduction.Evaluation}
     {threshold : Usize}
@@ -1188,12 +1189,12 @@ private theorem checker_bind_loop1_packing_strs {self : check.Checker} {e : env.
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {o2 : Option U32} {b4 : Bool}
+    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Bool}
     {o3 : Option nbe.Failure} {lambda : Bool} :
     ∀ {iter : core.iter.adapters.rev.Rev (core.slice.iter.Iter U32)} {t : term.Terms} {body : U32}
       {out : term.Terms × U32},
-      check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i2 i3 i4 b2 a b3
-        i5 v4 threshold region fps keys closures o2 b4 o3 body lambda = Result.ok out →
+      check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3
+        i5 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 body lambda = Result.ok out →
       PackingKeep t out.1 ∧ out.1.scope.strs = t.scope.strs ∧ out.1.u = t.u := by
   partial_induct check.Checker.bind_loop1
   intro loop ih iter t body out h
@@ -1472,11 +1473,11 @@ private theorem weak_head_verdict_backing {o : Option InputId} {q rest : Cursor 
     {out : core.result.Result nbe.V (error_ast.Error error.Diagnostic)}
     (legal : AllReplies (LegalReply pureClosures o) q)
     (run : let body :=
-        Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L021_1 en value
+        Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L022_0 en value
       body.eval body.entry q = .ok ((out, en'), rest))
     (kept : BackingKey.TermsFit key en.t) : BackingKey.TermsFit key en'.t := by
   dsimp only at run
-  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L021_1.eq_body] at run
+  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L022_0.eq_body] at run
   cases value with
   | Ok val =>
     exact (Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)).2 ▸ kept
@@ -1962,7 +1963,8 @@ theorem query_answer_soundP
     (hkn : nbe.Known.new s.env synthetic.Context.LIVE = .ok kn)
     (hstate : QueryState g.rows s.env kn t st)
     (hext : TermArenasExtend s.t.scope t.scope ∧ ArenaExtends s.t.u.levels t.u.levels)
-    (hqc : QueryChecker s.env params t st ck₀) (heq : CheckerEqModToken ck ck₀)
+    {mask : Option (alloc.sync.Arc synthetic.OpaqueMask)}
+    (hqc : QueryChecker mask s.env params t st ck₀) (heq : CheckerEqModToken ck ck₀)
     (hwf : EvalTransferWF ck.en) (hp : EnginePhysOK g.rows ck.en) (hflat : LevelMapBaseOK ck.en.t)
     (hq : match qry, mq with
       | .Whnf e, .whnf _ tm m => DenotesTerm s e tm ∧ m = n.val
@@ -1991,7 +1993,7 @@ theorem query_answer_soundP
   have ho : OuterOK g.rows ck.en := outerOK_of_eqModToken heq.1 ho₀
   have ht : ck.en.t = t := (checkerEqModToken_en_t heq).trans ht₀
   have henv : ck.en.env = s.env := (checkerEqModToken_en_env heq).trans henv₀
-  have hctx : ck.en.context = synthetic.Context.LIVE := (checkerEqModToken_en_context heq).trans hctx₀
+  have hctx : ck.en.context = liveContext mask := (checkerEqModToken_en_context heq).trans hctx₀
   have hknEq : ck.en.known = kn := (checkerEqModToken_en_known heq).trans hkn₀
   have hloc : ck.en.locals.val = [] := by rw [checkerEqModToken_en_locals heq]; exact hloc₀
   have hd0 : ck.en.d = 0#u32 := (checkerEqModToken_en_d heq).trans hqc.d

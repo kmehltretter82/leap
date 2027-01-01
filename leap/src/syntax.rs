@@ -3,50 +3,122 @@ use crate::name::{Name, Names};
 pub use crate::parse::stx::Info;
 use rustc_hash::FxHashSet;
 use serde_json::Value;
-use std::rc::Rc;
+use std::sync::Arc;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum Pre {
     Namespace(Name),
-    Decl(Name, Vec<Rc<str>>),
+    Decl(Name, Vec<Arc<str>>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentExtra {
+    pub pre: Vec<Pre>,
+    pub raw: Option<Arc<str>>,
+}
+
+/// Default `rawVal` text for a synthetic identifier without stored spelling: `Name.toString` of the
+/// name with macro scopes erased (matching stock quotations and `IdentRaw` fallbacks).
+pub fn default_ident_raw(names: &Names, n: Name) -> String {
+    crate::pretty::names::to_string(names, names.erase_macro_scopes(n))
+}
+
+/// Whether `raw` equals [`default_ident_raw`]`(names, n)`, avoiding allocation for single-component names.
+pub fn is_default_ident_raw(names: &Names, n: Name, raw: &str) -> bool {
+    let base = names.erase_macro_scopes(n);
+    if !base.is_anon()
+        && names.prefix(base).is_anon()
+        && let crate::name::Part::Str(sym) = names.part(base)
+    {
+        let s = names.sym_str(sym);
+        if raw == s {
+            let mut chars = s.chars();
+            if chars.next().is_some_and(crate::parse::chars::is_id_first)
+                && chars.all(crate::parse::chars::is_id_rest)
+            {
+                return true;
+            }
+        } else if !raw.starts_with('«') {
+            return false;
+        }
+    }
+    crate::pretty::names::to_string(names, base) == raw
+}
+
+/// Optional per-identifier metadata (preresolved names and/or explicit `rawVal` text when not recovered from
+/// `Info::Orig`). Keeps `Node` at 32 bytes with zero heap allocation for ordinary parsed identifiers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IdentMeta(Option<Box<IdentExtra>>);
+
+impl IdentMeta {
+    pub const EMPTY: Self = Self(None);
+
+    pub fn new(pre: Vec<Pre>, raw: Option<Arc<str>>) -> Self {
+        if pre.is_empty() && raw.is_none() {
+            Self(None)
+        } else {
+            Self(Some(Box::new(IdentExtra { pre, raw })))
+        }
+    }
+
+    pub fn from_pre(pre: Vec<Pre>) -> Self {
+        Self::new(pre, None)
+    }
+
+    pub fn pre(&self) -> &[Pre] {
+        self.0.as_deref().map_or(&[], |e| &e.pre)
+    }
+
+    pub fn raw_val(&self) -> Option<&str> {
+        self.0.as_deref().and_then(|e| e.raw.as_deref())
+    }
+
+    pub fn raw_arc(&self) -> Option<Arc<str>> {
+        self.0.as_deref().and_then(|e| e.raw.clone())
+    }
 }
 
 #[derive(Debug)]
 pub enum Node {
     Missing,
-    Atom(Rc<str>),
-    Ident(Name, Vec<Pre>),
+    Atom(Arc<str>),
+    Ident(Name, IdentMeta),
     Node(Name, Vec<Syntax>),
 }
 
 /// A syntax tree, cheap to clone, with the source information of its root (Lean's `SourceInfo`; none for a tree
 /// the elaborator makes).
 #[derive(Clone, Debug)]
-pub struct Syntax(pub Rc<Node>, pub Info);
+pub struct Syntax(pub Arc<Node>, pub Info);
 
 impl Syntax {
-    /// The parser's tree of this one (the inverse of `Stx::to_syntax`): an identifier's raw span is its source range.
+    /// The parser's tree of this one (the inverse of `Stx::to_syntax`): an identifier's raw text comes from its
+    /// explicit `rawVal` when present, else its original source range.
     pub fn to_stx(&self) -> crate::parse::stx::Stx {
-        use crate::parse::stx::Stx;
+        use crate::parse::stx::{IdentRaw, Stx};
         match &*self.0 {
             Node::Missing => Stx::Missing,
             Node::Atom(v) => Stx::Atom(self.1, v.clone()),
-            Node::Ident(n, pre) => {
-                let raw = match self.1 {
-                    Info::Orig { pos, end, .. } | Info::Synth { pos, end, .. } => (pos, end),
-                    Info::None => (0, 0),
+            Node::Ident(n, meta) => {
+                let raw = if let Some(text) = meta.raw_arc() {
+                    IdentRaw::Text(text)
+                } else {
+                    match self.1 {
+                        Info::Orig { pos, end, .. } => IdentRaw::Span(pos, end),
+                        Info::Synth { .. } | Info::None => IdentRaw::EMPTY,
+                    }
                 };
-                Stx::Ident(self.1, raw, *n, pre.clone())
+                Stx::Ident(self.1, raw, *n, meta.pre().to_vec())
             }
             Node::Node(k, args) => Stx::Node(self.1, *k, args.iter().map(|a| a.to_stx()).collect()),
         }
     }
     pub fn of_node(node: Node) -> Syntax {
-        Syntax(Rc::new(node), Info::None)
+        Syntax(Arc::new(node), Info::None)
     }
     pub fn with_info(node: Node, info: Info) -> Syntax {
-        Syntax(Rc::new(node), info)
+        Syntax(Arc::new(node), info)
     }
     /// The tree with `info` as the information of each atom, identifier and node that has none, as a quotation's
     /// syntax has `SourceInfo.fromRef` of its reference.
@@ -114,6 +186,15 @@ impl Syntax {
         }
     }
 
+    /// Lean's `getTailPos? (canonicalOnly := true)`: the end of the rightmost token or positioned node when its
+    /// information is original or canonical.
+    pub fn tail_end_canonical(&self) -> Option<u32> {
+        match self.tail_info()? {
+            Info::Orig { end, .. } | Info::Synth { end, canonical: true, .. } => Some(end),
+            _ => None,
+        }
+    }
+
     /// The end of the tree's tail, its root's or else its last child's that has one.
     pub fn tail_end(&self) -> Option<u32> {
         let own = match self.1 {
@@ -150,6 +231,15 @@ impl Syntax {
         match (self.head_pos(), self.tail_end()) {
             (Some(pos), Some(end)) => Info::Synth { pos, end, canonical: false },
             _ => Info::None,
+        }
+    }
+
+    /// Lean's `SourceInfo.fromRef (canonical := true)`: canonical synthetic range when `self`'s head and tail
+    /// positions are original or canonical synthetic, otherwise non-canonical synthetic when positioned, or none.
+    pub fn synth_info_canonical(&self) -> Info {
+        match (self.head_pos_canonical(), self.tail_end_canonical()) {
+            (Some(pos), Some(end)) => Info::Synth { pos, end, canonical: true },
+            _ => self.synth_info(),
         }
     }
 
@@ -193,15 +283,15 @@ impl Syntax {
     /// A quotation's syntax at `info` (`SourceInfo.fromRef`): new tokens without source information take `info`;
     /// syntax returned from an antiquotation in `original` retains its own source information.
     pub fn with_quotation_info(&self, info: Info, original: &Syntax) -> Syntax {
-        if Rc::ptr_eq(&self.0, &original.0) || original.args().iter().any(|arg| Rc::ptr_eq(&self.0, &arg.0)) {
+        if Arc::ptr_eq(&self.0, &original.0) || original.args().iter().any(|arg| Arc::ptr_eq(&self.0, &arg.0)) {
             return self.clone();
         }
         fn collect(s: &Syntax, nodes: &mut FxHashSet<usize>) {
-            nodes.insert(Rc::as_ptr(&s.0) as usize);
+            nodes.insert(Arc::as_ptr(&s.0) as usize);
             for child in s.args() { collect(child, nodes); }
         }
         fn fill(s: &Syntax, info: Info, original: &FxHashSet<usize>, root: bool) -> Syntax {
-            if original.contains(&(Rc::as_ptr(&s.0) as usize)) { return s.clone(); }
+            if original.contains(&(Arc::as_ptr(&s.0) as usize)) { return s.clone(); }
             match &*s.0 {
                 Node::Node(k, args) => {
                     let args = args.iter().map(|a| fill(a, info, original, false)).collect();
@@ -237,7 +327,7 @@ impl Syntax {
         Syntax::of_node(Node::Atom(s.into()))
     }
     pub fn ident(n: Name) -> Syntax {
-        Syntax::of_node(Node::Ident(n, Vec::new()))
+        Syntax::of_node(Node::Ident(n, IdentMeta::EMPTY))
     }
     pub fn kind(&self) -> Name {
         match &*self.0 {
@@ -277,10 +367,10 @@ impl Syntax {
     }
     /// Compare the represented syntax modulo source positions, as Lean does for macro alternatives.
     pub fn struct_eq(&self, other: &Self) -> bool {
-        if Rc::ptr_eq(&self.0, &other.0) { return true; }
+        if Arc::ptr_eq(&self.0, &other.0) { return true; }
         match (&*self.0, &*other.0) {
             (Node::Missing, Node::Missing) => true,
-            (Node::Ident(a, p), Node::Ident(b, q)) => a == b && p == q,
+            (Node::Ident(a, p), Node::Ident(b, q)) => a == b && p.pre() == q.pre(),
             (Node::Atom(a), Node::Atom(b)) => a == b,
             (Node::Node(k, xs), Node::Node(l, ys)) => k == l && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| x.struct_eq(y)),
             _ => false,
@@ -308,8 +398,14 @@ impl Syntax {
     }
     pub fn pre(&self) -> &[Pre] {
         match &*self.0 {
-            Node::Ident(_, p) => p,
+            Node::Ident(_, meta) => meta.pre(),
             _ => &[],
+        }
+    }
+    pub fn ident_raw(&self) -> Option<&str> {
+        match &*self.0 {
+            Node::Ident(_, meta) => meta.raw_val(),
+            _ => None,
         }
     }
     pub fn atom_val(&self) -> Option<&str> {
@@ -388,7 +484,7 @@ fn of_json_core(names: &mut Names, v: &Value) -> Syntax {
                 }
             })
             .collect();
-        return Syntax::of_node(Node::Ident(n, pre));
+        return Syntax::of_node(Node::Ident(n, IdentMeta::from_pre(pre)));
     }
     let k = name_of_json(names, &o["k"]);
     let args = o["c"].as_array().expect("children").iter().map(|c| of_json(names, c)).collect();
@@ -400,6 +496,22 @@ mod trailing_tests {
     use super::*;
 
     #[test]
+    fn ident_meta_preserves_node_size_and_roundtrips_raw_text() {
+        assert_eq!(std::mem::size_of::<Node>(), 32);
+        let mut names = Names::new();
+        let n = names.of("a._@.Mod._hyg.2");
+        let s = Syntax::with_info(
+            Node::Ident(n, IdentMeta::new(Vec::new(), Some(Arc::from("a")))),
+            Info::Synth { pos: 10, end: 11, canonical: false },
+        );
+        let stx = s.to_stx();
+        let back = stx.to_syntax();
+        assert_eq!(back.ident_name(), Some(n));
+        assert_eq!(back.ident_raw(), Some("a"));
+        assert!(s.struct_eq(&back));
+    }
+
+    #[test]
     fn trailing_whitespace_and_tail_position_follow_their_own_lean_queries() {
         let token = Syntax::with_info(Node::Atom("x".into()), Info::Orig { lead: 0, pos: 0, end: 1, trail: 4 });
         let tree = Syntax::node(Name::ANON, vec![token.clone(), Syntax::missing()]);
@@ -407,7 +519,25 @@ mod trailing_tests {
         assert!(matches!(trimmed.arg(0).1, Info::Orig { end: 1, trail: 1, .. }));
         let generated = Syntax::node(Name::ANON, vec![token, Syntax::atom("generated")]);
         let unchanged = generated.unset_trailing();
-        assert!(Rc::ptr_eq(&generated.0, &unchanged.0));
+        assert!(Arc::ptr_eq(&generated.0, &unchanged.0));
         assert_eq!(generated.tail_end(), Some(1));
+    }
+
+    #[test]
+    fn synth_info_canonical_matches_source_info_from_ref() {
+        let orig = Syntax::with_info(Node::Atom("_".into()), Info::Orig { lead: 1, pos: 2, end: 5, trail: 6 });
+        assert_eq!(orig.synth_info_canonical(), Info::Synth { pos: 2, end: 5, canonical: true });
+
+        let canon = Syntax::with_info(Node::Atom("_".into()), Info::Synth { pos: 2, end: 5, canonical: true });
+        assert_eq!(canon.synth_info_canonical(), Info::Synth { pos: 2, end: 5, canonical: true });
+
+        let noncanon = Syntax::with_info(Node::Atom("_".into()), Info::Synth { pos: 2, end: 5, canonical: false });
+        assert_eq!(noncanon.synth_info_canonical(), Info::Synth { pos: 2, end: 5, canonical: false });
+
+        let mixed = Syntax::node(Name::ANON, vec![orig.clone(), noncanon.clone()]);
+        assert_eq!(mixed.synth_info_canonical(), Info::Synth { pos: 2, end: 5, canonical: false });
+
+        let unpos = Syntax::atom("_");
+        assert_eq!(unpos.synth_info_canonical(), Info::None);
     }
 }

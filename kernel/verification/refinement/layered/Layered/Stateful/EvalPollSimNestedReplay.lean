@@ -1,3 +1,4 @@
+import Layered.Nbe.Physical.Handback
 import Layered.Stateful.EvalPollSimInductive
 
 /-! # Accepted-replay simulations for the nested inductive generation stages
@@ -282,7 +283,7 @@ private theorem inductive_nested_new_inner_accepted {cfg : limits.Config} {own :
     have hlb' : alloc.vec.CloneVec.clone (BuiltinClone (U32 × U32)) (withTokenChecker tok ck1).en.local_binders =
         .ok localBinders := hlb
     have hinto' : (withTokenChecker tok ck1).into_parts = .ok (t2, checks1) := hinto
-    obtain ⟨rfl, rfl⟩ : ck1.en.t = t2 ∧ ck1.en.s = checks1 := by
+    obtain ⟨rfl, rfl⟩ : ck1.en.t = t2 ∧ Layered.Nbe.Physical.handback ck1.en.s = checks1 := by
       simp only [check.Checker.into_parts, nbe.Engine.into_parts] at hinto
       exact Prod.mk.inj (Result.ok_injective hinto)
     obtain ⟨v1, hv1, hfin⟩ := bind_eq_ok htail
@@ -469,7 +470,7 @@ theorem inductive_nested_check_original_ctors_accepted {own : Option InputId}
         leg2 ⟨chVal, rfl⟩
       subst hbC
       have hinto' : (withTokenChecker tok ck2).into_parts = .ok (t1, outStore) := hinto
-      obtain ⟨rfl, rfl⟩ : ck2.en.t = t1 ∧ ck2.en.s = outStore := by
+      obtain ⟨rfl, rfl⟩ : ck2.en.t = t1 ∧ Layered.Nbe.Physical.handback ck2.en.s = outStore := by
         simp only [check.Checker.into_parts, nbe.Engine.into_parts] at hinto
         exact Prod.mk.inj (Result.ok_injective hinto)
       obtain ⟨ck0, hck0, hsecSrc⟩ := bind_eq_ok hsecSrc
@@ -788,7 +789,7 @@ theorem inductive_nested_check_occurrences_accepted {own : Option InputId}
     leg2 ⟨(), rfl⟩
   subst hbO
   have hinto' : (withTokenChecker tok ck2).into_parts = .ok (t2, outStore) := hinto
-  obtain ⟨rfl, rfl⟩ : ck2.en.t = t2 ∧ ck2.en.s = outStore := by
+  obtain ⟨rfl, rfl⟩ : ck2.en.t = t2 ∧ Layered.Nbe.Physical.handback ck2.en.s = outStore := by
     simp only [check.Checker.into_parts, nbe.Engine.into_parts] at hinto
     exact Prod.mk.inj (Result.ok_injective hinto)
   obtain ⟨ck0, hck0, hsecSrc⟩ := bind_eq_ok hsecSrc

@@ -63,6 +63,7 @@ theorem release_loop_pool {i out : parse.Input}
 theorem release_values_fields {s s' : nbe.Store} (h : nbe.Store.release_values s = Result.ok s') :
     s'.native = s.native ∧ s'.generation = s.generation ∧ s'.verdict_known = s.verdict_known := by
   unfold nbe.Store.release_values core.mem.take at h
+  simp only [core.option.Option.take, Aeneas.Std.uncurry_apply_pair] at h
   obtain ⟨⟨hm, _⟩, hhm, h⟩ := bind_eq_ok h
   obtain ⟨_, _, hhm⟩ := bind_eq_ok hhm
   cases Result.ok_injective hhm

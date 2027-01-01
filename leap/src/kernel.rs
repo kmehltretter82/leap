@@ -14,62 +14,97 @@ use leap_kernel::parse::Input;
 use leap_kernel::term::{self as kt, Node, Univ};
 use rustc_hash::FxHashMap;
 
+pub(crate) mod recorded;
 pub mod report;
+pub(crate) mod running;
 pub mod worker;
 
-/// A lasting memo entry, logged for rollback.
-enum Logged {
-    Name(Name),
-    Level(Level),
-    Expr(Expr),
+/// Only a declaration refusal carries a Lean Kernel.Exception. The error text travels
+/// with the failed request in both cases.
+#[derive(serde::Serialize, serde::Deserialize)]
+enum Diagnostic {
+    Refused(report::Report),
+    Internal,
 }
 
-/// Sparse pages split between base (`< PERSIST_BASE`) and persisted (`>= PERSIST_BASE`) segments
-/// so persisted IDs never allocate an 8 MiB gap table.
+fn internal_message(e: &leap_kernel::error::Error) -> Option<String> {
+    matches!(e, leap_kernel::error::Error::Internal(_)).then(|| format!("unexpected internal error: kernel: {e}"))
+}
+
+/// A kernel handle per term in each populated page. A term far from the start of the segment
+/// needs one page of handles and the directory up to that page.
 #[derive(Default)]
-struct ExprMemo {
-    base_pages: Vec<Option<Box<[kt::Expr; 1024]>>>,
-    persist_pages: Vec<Option<Box<[kt::Expr; 1024]>>>,
-}
+struct ExprPages(Vec<Option<Box<[kt::Expr; 1024]>>>);
 
-impl ExprMemo {
+impl ExprPages {
     const EMPTY: kt::Expr = u32::MAX;
 
     #[inline(always)]
-    fn split(e: Expr) -> (bool, usize, usize) {
+    fn get(&self, off: usize) -> Option<kt::Expr> {
+        let h = self.0.get(off >> 10)?.as_ref()?[off & 1023];
+        (h != Self::EMPTY).then_some(h)
+    }
+
+    #[inline]
+    fn insert(&mut self, off: usize, h: kt::Expr) {
+        debug_assert_ne!(h, Self::EMPTY);
+        let pi = off >> 10;
+        if pi >= self.0.len() {
+            self.0.resize_with(pi + 1, || None);
+        }
+        self.0[pi].get_or_insert_with(|| Box::new([Self::EMPTY; 1024]))[off & 1023] = h;
+    }
+
+    fn remove(&mut self, off: usize) {
+        self.0[off >> 10].as_mut().unwrap()[off & 1023] = Self::EMPTY;
+    }
+
+    fn record_binders(&self, base: u32, ours: &mut FxHashMap<kt::Expr, Expr>) {
+        for (i, page) in self.0.iter().enumerate() {
+            for (j, &h) in page.iter().flat_map(|p| p.iter().enumerate()) {
+                if h != Self::EMPTY {
+                    ours.entry(h).or_insert(Expr(base + (i * 1024 + j) as u32));
+                }
+            }
+        }
+    }
+}
+
+/// Split base and persisted segments so persisted IDs never allocate an 8 MiB gap table.
+#[derive(Default)]
+struct ExprMemo {
+    base_pages: ExprPages,
+    persist_pages: ExprPages,
+}
+
+impl ExprMemo {
+    #[inline(always)]
+    fn split(e: Expr) -> (bool, usize) {
         if e.0 >= crate::expr::PERSIST_BASE {
-            let off = (e.0 - crate::expr::PERSIST_BASE) as usize;
-            (true, off >> 10, off & 1023)
+            (true, (e.0 - crate::expr::PERSIST_BASE) as usize)
         } else {
-            let off = e.0 as usize;
-            (false, off >> 10, off & 1023)
+            (false, e.0 as usize)
         }
     }
 
     #[inline(always)]
     fn get(&self, e: Expr) -> Option<kt::Expr> {
-        let (persisted, pi, slot) = Self::split(e);
+        let (persisted, off) = Self::split(e);
         let pages = if persisted { &self.persist_pages } else { &self.base_pages };
-        let page = pages.get(pi)?.as_ref()?;
-        let h = page[slot];
-        (h != Self::EMPTY).then_some(h)
+        pages.get(off)
     }
 
     #[inline]
     fn insert(&mut self, e: Expr, h: kt::Expr) {
-        debug_assert_ne!(h, Self::EMPTY);
-        let (persisted, pi, slot) = Self::split(e);
+        let (persisted, off) = Self::split(e);
         let pages = if persisted { &mut self.persist_pages } else { &mut self.base_pages };
-        if pi >= pages.len() {
-            pages.resize_with(pi + 1, || None);
-        }
-        pages[pi].get_or_insert_with(|| Box::new([Self::EMPTY; 1024]))[slot] = h;
+        pages.insert(off, h);
     }
 
     fn remove(&mut self, e: Expr) {
-        let (persisted, pi, slot) = Self::split(e);
+        let (persisted, off) = Self::split(e);
         let pages = if persisted { &mut self.persist_pages } else { &mut self.base_pages };
-        pages[pi].as_mut().unwrap()[slot] = Self::EMPTY;
+        pages.remove(off);
     }
 }
 
@@ -82,14 +117,23 @@ pub struct ToKernel {
     local_exprs: FxHashMap<Expr, kt::Expr>,
     /// Generation-stamped dense memo for local declaration terms (`e.0 - local_base < LOCAL_DENSE_LIMIT`).
     local_dense: Vec<(u32, kt::Expr)>,
+    /// Larger local offsets, relative to the end of the dense prefix. Dropped at each generation change.
+    local_tail: ExprPages,
     local_gen: u32,
     local_base: u32,
-    log: Vec<Logged>,
+    name_log: Vec<Name>,
+    level_log: Vec<Level>,
+    expr_log: Vec<Expr>,
+    /// Counts wholesale clears of `exprs`; a checkpoint from another epoch has no offset in `expr_log`.
+    expr_epoch: u64,
     /// Constants declared under another name; while there are any, every term is the declaration's own (a lasting
     /// term may mention a renamed constant).
     rename: FxHashMap<Name, Name>,
-    /// The structured exception of the last declaration the kernel refused.
-    report: Option<report::Report>,
+    diagnostic: Option<Diagnostic>,
+    /// The declarations of the entered module that the kernel took as identical to one it had, installing nothing: an import's, or the
+    /// module's own when that was submitted again. A packet that never enters the store (`worker::try_check_wire_direct`) adds
+    /// its own.
+    redeclared: Vec<worker::WireName>,
     /// The kernel's resolution of repeated names (`Input::view_generation`) the lasting term memo was made under.
     view: u64,
     /// The declaration's terms that name a constant through the module's view (one modules outside each other's
@@ -99,7 +143,13 @@ pub struct ToKernel {
 
 /// Where a lasting memo stands: [`ToKernel::rollback`] returns to it.
 #[derive(Clone, Copy)]
-pub struct Checkpoint(usize);
+pub struct Checkpoint {
+    redeclared: usize,
+    names: usize,
+    levels: usize,
+    exprs: usize,
+    expr_epoch: u64,
+}
 
 impl ToKernel {
     const LOCAL_DENSE_LIMIT: usize = 1 << 20;
@@ -110,6 +160,7 @@ impl ToKernel {
 
     #[inline]
     fn bump_local_gen(&mut self) {
+        if !self.local_tail.0.is_empty() { self.local_tail = ExprPages::default(); }
         self.local_gen = self.local_gen.wrapping_add(1);
         if self.local_gen == 0 {
             self.local_dense.clear();
@@ -137,17 +188,32 @@ impl ToKernel {
     }
 
     pub fn checkpoint(&self) -> Checkpoint {
-        Checkpoint(self.log.len())
+        Checkpoint {
+            redeclared: self.redeclared.len(),
+            names: self.name_log.len(),
+            levels: self.level_log.len(),
+            exprs: self.expr_log.len(),
+            expr_epoch: self.expr_epoch,
+        }
     }
     /// Drop what was memoized since `cp`, whose kernel handles a rollback of the input to the matching checkpoint
     /// invalidates, and the declaration's own.
     pub fn rollback(&mut self, cp: Checkpoint) {
-        for l in self.log.drain(cp.0..) {
-            match l {
-                Logged::Name(n) => { self.names.remove(&n); }
-                Logged::Level(l) => { self.levels.remove(&l); }
-                Logged::Expr(e) => self.exprs.remove(e),
+        self.redeclared.truncate(cp.redeclared);
+        for n in self.name_log.drain(cp.names..) {
+            self.names.remove(&n);
+        }
+        for l in self.level_log.drain(cp.levels..) {
+            self.levels.remove(&l);
+        }
+        if self.expr_epoch == cp.expr_epoch {
+            for e in self.expr_log.drain(cp.exprs..) {
+                self.exprs.remove(e);
             }
+        } else {
+            self.exprs = ExprMemo::default();
+            self.expr_log.clear();
+            self.expr_epoch += 1;
         }
         self.reset();
     }
@@ -165,7 +231,7 @@ impl ToKernel {
             Part::Num(i) => k.num_name(pre, i.into()),
         };
         self.names.insert(n, h);
-        self.log.push(Logged::Name(n));
+        self.name_log.push(n);
         h
     }
 
@@ -186,7 +252,7 @@ impl ToKernel {
         let h = k.level(u);
         if lasting {
             self.levels.insert(l, h);
-            self.log.push(Logged::Level(l));
+            self.level_log.push(l);
         } else {
             self.local_levels.insert(l, h);
         }
@@ -194,10 +260,10 @@ impl ToKernel {
     }
 
     #[inline(always)]
-    fn local_dense_idx(st: &Store, e: Expr) -> Option<usize> {
+    fn local_idx(st: &Store, e: Expr) -> Option<usize> {
         let base = st.ex.base_len();
         let off = e.0.checked_sub(base)? as usize;
-        (off < crate::expr::LOCAL_CAP && off < Self::LOCAL_DENSE_LIMIT).then_some(off)
+        (off < crate::expr::LOCAL_CAP).then_some(off)
     }
 
     #[inline]
@@ -208,7 +274,10 @@ impl ToKernel {
                     if self.local_exprs.is_empty() { None } else { self.local_exprs.get(&e).copied() }
                 });
             }
-            if self.local_gen != 0 && self.local_base == st.ex.base_len() && let Some(idx) = Self::local_dense_idx(st, e) {
+            if self.local_gen != 0 && self.local_base == st.ex.base_len() && let Some(idx) = Self::local_idx(st, e) {
+                if idx >= Self::LOCAL_DENSE_LIMIT {
+                    return self.local_tail.get(idx - Self::LOCAL_DENSE_LIMIT);
+                }
                 if let Some(&(g, h)) = self.local_dense.get(idx) && g == self.local_gen {
                     return Some(h);
                 }
@@ -222,14 +291,18 @@ impl ToKernel {
         if self.rename.is_empty() {
             if st.ex.is_lasting(e) && (self.view_terms.is_empty() || !self.view_terms.contains(&e)) {
                 self.exprs.insert(e, h);
-                self.log.push(Logged::Expr(e));
+                self.expr_log.push(e);
                 return;
             }
-            if !st.ex.is_lasting(e) && let Some(idx) = Self::local_dense_idx(st, e) {
+            if !st.ex.is_lasting(e) && let Some(idx) = Self::local_idx(st, e) {
                 let base = st.ex.base_len();
                 if self.local_gen == 0 || self.local_base != base {
                     self.bump_local_gen();
                     self.local_base = base;
+                }
+                if idx >= Self::LOCAL_DENSE_LIMIT {
+                    self.local_tail.insert(idx - Self::LOCAL_DENSE_LIMIT, h);
+                    return;
                 }
                 if idx >= self.local_dense.len() {
                     self.local_dense.resize(idx + 1, (0, 0));
@@ -252,7 +325,8 @@ impl ToKernel {
         if k.view_generation() != self.view {
             self.view = k.view_generation();
             self.exprs = ExprMemo::default();
-            self.log.retain(|l| !matches!(l, Logged::Expr(_)));
+            self.expr_log.clear();
+            self.expr_epoch += 1;
             self.local_exprs.clear();
             self.bump_local_gen();
             self.view_terms.clear();
@@ -473,12 +547,26 @@ impl ToKernel {
     /// A mutual block's definitions: every member's signature first, so that the names the module's view declares
     /// them under (their copies, when other modules declare their names) are what the members' values name each
     /// other by.
-    fn mutual_definitions(&mut self, st: &Store, k: &mut Input, members: &[&Const]) -> Vec<MutualDefinition> {
+    /// The declaration of the mutual block `members`. The kernel doesn't type-check the bodies of an unsafe or partial
+    /// block, so each member must be a definition of the block's own safety: another one would count as checked.
+    fn mutual_definitions(&mut self, st: &Store, k: &mut Input, members: &[&Const]) -> Result<Declaration, String> {
+        let first = members.first().ok_or("invalid empty mutual definition")?;
+        let safety = match first.kind {
+            Kind::Def { .. } if first.unsafe_ => Safety::Unsafe,
+            Kind::Def { partial: true, .. } => Safety::Partial,
+            _ => return Err("invalid mutual definition, declaration is not tagged as unsafe/partial".into()),
+        };
+        if members.iter().any(|m| m.unsafe_ != first.unsafe_
+            || !matches!(m.kind, Kind::Def { partial, .. } if m.unsafe_ || partial))
+        {
+            return Err("invalid mutual definition, declarations must have the same safety annotation".into());
+        }
         let signatures: Vec<Signature> = members.iter().map(|m| self.signature(st, k, m)).collect();
-        members.iter().zip(signatures).map(|(m, signature)| {
-            let Kind::Def { value, hints, .. } = &m.kind else { unreachable!("a mutual definition") };
+        let defs = members.iter().zip(signatures).map(|(m, signature)| {
+            let Kind::Def { value, hints, .. } = &m.kind else { unreachable!("a definition, as checked above") };
             MutualDefinition { signature, value: self.expr(st, k, *value), hints: kernel_hints(hints) }
-        }).collect()
+        }).collect();
+        Ok(Declaration::MutualDefinitions { defs, safety })
     }
 
     fn signature(&mut self, st: &Store, k: &mut Input, c: &Const) -> Signature {
@@ -493,13 +581,11 @@ impl ToKernel {
     /// input and the memos are back where they were. An error names the constant whose declaration the kernel
     /// refused.
     fn constants(&mut self, st: &Store, k: &mut Input, cs: &[&Const], mutual: Option<usize>) -> Result<(), String> {
-        let cp = k.checkpoint().map_err(|e| e.to_string())?;
+        let cp = k.checkpoint().map_err(|e| self.input_error(e))?;
         let memo = self.checkpoint();
         // Committing finishes the checks: a typing failure found then has its structured exception too.
-        let r = self.declare_batch(st, k, cs, mutual).and_then(|()| k.commit_checkpoint(&cp).map_err(|e| {
-            self.report = Some(self.report_of(st, k, &e));
-            e.to_string()
-        }));
+        let r = self.declare_batch(st, k, cs, mutual)
+            .and_then(|()| k.commit_checkpoint(&cp).map_err(|e| self.check_error(st, k, e)));
         if r.is_err() {
             k.rollback(cp).expect("rollback to the checkpoint");
             self.rollback(memo);
@@ -512,13 +598,10 @@ impl ToKernel {
         let Some(count) = mutual else { return self.declare(st, k, cs) };
         let (prefix, block) = cs.split_at(cs.len().checked_sub(count).ok_or("missing mutual definitions in kernel batch")?);
         self.declare(st, k, prefix)?;
-        let first = block.first().ok_or("invalid empty mutual definition")?;
-        let safety = if first.unsafe_ { Safety::Unsafe } else { Safety::Partial };
-        let defs = self.mutual_definitions(st, k, block);
-        k.declare(Declaration::MutualDefinitions { defs, safety }).map_err(|e| {
-            self.report = Some(self.report_of(st, k, &e));
-            e.to_string()
-        })
+        let declaration = self.mutual_definitions(st, k, block)?;
+        let had = self.had(st, k, block);
+        k.declare(declaration).map_err(|e| self.check_error(st, k, e))?;
+        self.confirm_all(st, k, block, had)
     }
 
     /// Declare the constants `cs` in order: an inductive type with its block (its types and constructors, by name
@@ -535,17 +618,22 @@ impl ToKernel {
         }
         let by_name: FxHashMap<Name, &Const> = cs.iter().map(|c| (c.name, *c)).collect();
         let mut done = rustc_hash::FxHashSet::default();
+        // The constructors come with their types, wherever they are among `cs`.
+        let mut apart = Vec::new();
+        let mut with_types = rustc_hash::FxHashSet::default();
         for c in cs {
             if !done.insert(c.name) {
                 continue;
             }
+            // The constants the declaration `d` adds, each of which the kernel must then have as what it is here.
+            let mut added: smallvec::SmallVec<[&Const; 4]> = smallvec::smallvec![*c];
             let d = match &c.kind {
                 Kind::Axiom => Declaration::Axiom { signature: self.signature(st, k, c), unsafe_: c.unsafe_ },
                 Kind::Def { value, hints, partial, .. } => {
                     let clique = if c.unsafe_ {
                         unsafe_clique(st, c, &by_name, &done)
                     } else if *partial {
-                        c.all().iter().filter(|&&n| n != c.name && !done.contains(&n)).filter_map(|n| by_name.get(n).copied()).collect()
+                        partial_block(c, &by_name).into_iter().filter(|m| !done.contains(&m.name)).collect()
                     } else {
                         Vec::new()
                     };
@@ -554,8 +642,9 @@ impl ToKernel {
                         for m in &members {
                             done.insert(m.name);
                         }
-                        let defs = self.mutual_definitions(st, k, &members);
-                        Declaration::MutualDefinitions { defs, safety: if *partial { Safety::Partial } else { Safety::Unsafe } }
+                        let block = self.mutual_definitions(st, k, &members)?;
+                        added = members.into();
+                        block
                     } else {
                         let signature = self.signature(st, k, c);
                         let safety = if c.unsafe_ { Safety::Unsafe } else { Safety::Safe };
@@ -571,39 +660,130 @@ impl ToKernel {
                     Declaration::Quotient { signature: self.signature(st, k, c), kind }
                 }
                 Kind::Induct { all, .. } | Kind::Rec { all, .. } => {
+                    added.clear();
+                    let missing = |x: &Name| format!("{}: its inductive block has no {}", st.names.display(c.name), st.names.display(*x));
                     let mut params = 0;
                     let mut types = Vec::new();
                     // The types first: the view names them before the constructors' types refer to them.
-                    let signatures: Vec<Signature> = all.iter().map(|x| self.signature(st, k, by_name[x])).collect();
-                    for (x, signature) in all.iter().zip(signatures) {
-                        let t = by_name[x];
-                        let Kind::Induct { nparams, nindices, ctors, .. } = &t.kind else { unreachable!() };
+                    let mut formers = Vec::new();
+                    for x in all {
+                        let t = *by_name.get(x).ok_or_else(|| missing(x))?;
+                        let Kind::Induct { nparams, nindices, ctors, .. } = &t.kind else { return Err(missing(x)) };
                         params = *nparams;
-                        let constructors = (ctors.iter())
-                            .map(|x| {
-                                let k_ = by_name[x];
-                                let Kind::Ctor { nfields, .. } = k_.kind else { unreachable!() };
-                                done.insert(*x);
-                                Constructor { signature: self.signature(st, k, k_), fields: nfields, unsafe_: k_.unsafe_ }
-                            })
-                            .collect();
-                        done.insert(*x);
-                        types.push(Inductive { signature, indices: *nindices, constructors, unsafe_: t.unsafe_ });
+                        formers.push((t, *nindices, ctors, self.signature(st, k, t)));
                     }
-                    // The block's recursors are the kernel's.
-                    for r in cs.iter().filter(|r| matches!(&r.kind, Kind::Rec { all: a, .. } if a == all)) {
-                        done.insert(r.name);
+                    for (t, indices, ctors, signature) in formers {
+                        added.push(t);
+                        let mut constructors = Vec::new();
+                        for x in ctors {
+                            let ctor = *by_name.get(x).ok_or_else(|| missing(x))?;
+                            let Kind::Ctor { nfields, .. } = ctor.kind else { return Err(missing(x)) };
+                            constructors.push(Constructor { signature: self.signature(st, k, ctor), fields: nfields, unsafe_: ctor.unsafe_ });
+                            added.push(ctor);
+                            with_types.insert(*x);
+                        }
+                        types.push(Inductive { signature, indices, constructors, unsafe_: t.unsafe_ });
                     }
+                    // The kernel makes the block's recursors itself.
+                    added.extend(cs.iter().copied().filter(|r| matches!(&r.kind, Kind::Rec { all: a, .. } if a == all)));
+                    done.extend(added.iter().map(|c| c.name));
                     Declaration::Inductive(InductiveBlock { params, types })
                 }
-                Kind::Ctor { .. } => continue,
+                Kind::Ctor { .. } => {
+                    apart.push(*c);
+                    continue;
+                }
             };
+            let had = self.had(st, k, &added);
             if let Err(e) = k.declare(d) {
-                self.report = Some(self.report_of(st, k, &e));
-                return Err(format!("{}: {e}", st.names.display(c.name)));
+                let message = self.check_error(st, k, e);
+                if matches!(self.diagnostic, Some(Diagnostic::Internal)) { return Err(message); }
+                return Err(format!("{}: {message}", st.names.display(c.name)));
+            }
+            self.confirm_all(st, k, &added, had)?;
+        }
+        match apart.into_iter().find(|c| !with_types.contains(&c.name)) {
+            Some(c) => Err(format!("{}: a constructor without its inductive type", st.names.display(c.name))),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the kernel has a declaration of the name of one of `added`, the constants of a declaration to submit: if it
+    /// takes the declaration, that is an identical one, and it installs nothing.
+    fn had(&mut self, st: &Store, k: &mut Input, added: &[&Const]) -> bool {
+        added.first().is_some_and(|c| {
+            let name = self.name(st, k, self.rename.get(&c.name).copied().unwrap_or(c.name));
+            k.declared(name)
+        })
+    }
+
+    /// [`Self::confirm`] of the constants of a declaration the kernel took, which it `had` already or not.
+    fn confirm_all(&mut self, st: &Store, k: &mut Input, added: &[&Const], had: bool) -> Result<(), String> {
+        if had { self.redeclared.extend(added.iter().map(|c| worker::wire_name(&st.names, c.name))); }
+        added.iter().try_for_each(|c| self.confirm(st, k, c))
+    }
+
+    /// Whether the kernel has the constant `c`, just declared, as what it is here. It takes the kind and safety of a
+    /// declaration as given: others are a failure of ours, which gives no verdict. What it makes itself must be what `c`
+    /// says of it: a constructor's parameters, and a recursor with its type and rules.
+    fn confirm(&mut self, st: &Store, k: &mut Input, c: &Const) -> Result<(), String> {
+        use leap_kernel::env::Kind as K;
+        let name = self.constant(st, k, c.name).0;
+        let partial = matches!(c.kind, Kind::Def { partial: true, .. });
+        let made = match k.get_decl(name) {
+            Ok(d) if d.unsafe_ == c.unsafe_ && d.partial == partial => match (&c.kind, &d.kind) {
+                (Kind::Axiom, K::Axiom) | (Kind::Def { .. }, K::Definition { .. }) | (Kind::Thm { .. } | Kind::Opaque { .. }, K::Opaque)
+                    | (Kind::Quot(_), K::Quot(_)) => return Ok(()),
+                (Kind::Induct { nparams, nindices, .. }, K::Inductive { params, indices, .. }) =>
+                    Some((*nparams as usize, *nindices as usize) == (*params, *indices)),
+                (Kind::Ctor { nparams, nfields, .. }, K::Constructor { params, fields, .. }) =>
+                    Some((*nparams as usize, *nfields as usize) == (*params, *fields)),
+                (Kind::Rec { nparams, nindices, nmotives, nminors, rules, k: k_, .. }, K::Recursor { params, indices, motives, minors, rules: made, k: made_k, .. }) => {
+                    let counts = [*nparams, *nindices, *nmotives, *nminors].map(|n| n as usize) == [*params, *indices, *motives, *minors];
+                    let mut same = counts && k_ == made_k && rules.len() == made.len() && c.lparams.len() == d.params.len();
+                    if same {
+                        let (params, ty) = (d.params.clone(), d.ty);
+                        let made: Vec<_> = made.iter().map(|r| (r.ctor, r.nfields, r.rhs)).collect();
+                        same = c.lparams.iter().zip(params).all(|(&p, made)| self.name(st, k, p) == made);
+                        let mut terms = vec![(self.expr(st, k, c.ty), ty)];
+                        for (rule, (ctor, nfields, rhs)) in rules.iter().zip(made) {
+                            same &= self.constant(st, k, rule.ctor).0 == ctor && rule.nfields as usize == nfields;
+                            terms.push((self.expr(st, k, rule.rhs), rhs));
+                        }
+                        same = same && same_terms(k, terms);
+                    }
+                    Some(same)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        match made {
+            Some(true) => Ok(()),
+            Some(false) => Err(format!("{}: the kernel makes another one of its inductive type", st.names.display(c.name))),
+            None => {
+                self.diagnostic = Some(Diagnostic::Internal);
+                Err(format!("unexpected internal error: the kernel has {} as another declaration than it was given", st.names.display(c.name)))
             }
         }
-        Ok(())
+    }
+
+    /// An internal failure gives no verdict on the input. Preserve that distinction
+    /// before extracting the exception, which can be Other in either case.
+    fn input_error(&mut self, e: leap_kernel::error::Error) -> String {
+        if let Some(message) = internal_message(&e) {
+            self.diagnostic = Some(Diagnostic::Internal);
+            message
+        } else {
+            e.to_string()
+        }
+    }
+
+    fn check_error(&mut self, st: &Store, k: &Input, e: leap_kernel::error::Error) -> String {
+        if !matches!(e, leap_kernel::error::Error::Internal(_)) {
+            self.diagnostic = Some(Diagnostic::Refused(self.report_of(st, k, &e)));
+        }
+        self.input_error(e)
     }
 
     /// The report of the kernel's refusal `e`, made before its input rolls back: a binder the kernel's terms
@@ -614,21 +794,15 @@ impl ToKernel {
             ours.entry(h).or_insert(x);
         }
         if self.local_gen != 0 {
+            self.local_tail.record_binders(self.local_base + Self::LOCAL_DENSE_LIMIT as u32, &mut ours);
             for (idx, &(g, h)) in self.local_dense.iter().enumerate() {
                 if g == self.local_gen {
                     ours.entry(h).or_insert(Expr(self.local_base + idx as u32));
                 }
             }
         }
-        for (base, pages) in [(0u32, &self.exprs.base_pages), (crate::expr::PERSIST_BASE, &self.exprs.persist_pages)] {
-            for (i, page) in pages.iter().enumerate() {
-                for (j, &h) in page.iter().flat_map(|p| p.iter().enumerate()) {
-                    if h != ExprMemo::EMPTY {
-                        ours.entry(h).or_insert(Expr(base + (i * 1024 + j) as u32));
-                    }
-                }
-            }
-        }
+        self.exprs.base_pages.record_binders(0, &mut ours);
+        self.exprs.persist_pages.record_binders(crate::expr::PERSIST_BASE, &mut ours);
         let binders = |h: kt::Expr| {
             let mut x = *ours.get(&h)?;
             while let E::MData(_, y) = st.get(x) {
@@ -656,8 +830,45 @@ impl ToKernel {
 
     /// The structured exception of the last declaration the kernel refused, once.
     pub fn take_report(&mut self) -> Option<report::Report> {
-        self.report.take()
+        match self.diagnostic.take() {
+            Some(Diagnostic::Refused(report)) => Some(report),
+            _ => None,
+        }
     }
+}
+
+/// Whether the kernel's terms of each pair are the same one. Those of one input are mostly one handle, but an imported
+/// term need not be the one the same nodes make here.
+fn same_terms(k: &Input, mut pairs: Vec<(kt::Expr, kt::Expr)>) -> bool {
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut levels = Vec::new();
+    while let Some((a, b)) = pairs.pop() {
+        if a == b || !seen.insert((a, b)) { continue; }
+        match (k.get_node(a), k.get_node(b)) {
+            (Node::Bound(a), Node::Bound(b)) if a == b => {}
+            (Node::Sort(a), Node::Sort(b)) => levels.push((a, b)),
+            (Node::Const(a, us), Node::Const(b, vs)) if a == b && us.len() == vs.len() =>
+                levels.extend(us.as_slice().iter().copied().zip(vs.as_slice().iter().copied())),
+            (Node::App(a, b), Node::App(c, d)) | (Node::Lam(a, b), Node::Lam(c, d)) | (Node::Pi(a, b), Node::Pi(c, d)) => pairs.extend([(a, c), (b, d)]),
+            (Node::Let(a, b, c), Node::Let(x, y, z)) => pairs.extend([(a, x), (b, y), (c, z)]),
+            (Node::Proj(n, i, a), Node::Proj(m, j, b)) if (n, i) == (m, j) => pairs.push((a, b)),
+            (Node::Nat(a), Node::Nat(b)) if a == b => {}
+            (Node::Str(a), Node::Str(b)) if a == b => {}
+            _ => return false,
+        }
+    }
+    let mut seen = rustc_hash::FxHashSet::default();
+    while let Some((a, b)) = levels.pop() {
+        if a == b || !seen.insert((a, b)) { continue; }
+        match (k.get_level(a), k.get_level(b)) {
+            (Univ::Zero, Univ::Zero) => {}
+            (Univ::Param(a), Univ::Param(b)) if a == b => {}
+            (Univ::Succ(a), Univ::Succ(b)) => levels.push((a, b)),
+            (Univ::Max(a, b), Univ::Max(c, d)) | (Univ::IMax(a, b), Univ::IMax(c, d)) => levels.extend([(a, c), (b, d)]),
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn kernel_hints(h: &Hints) -> leap_kernel::env::Hints {
@@ -666,6 +877,14 @@ fn kernel_hints(h: &Hints) -> leap_kernel::env::Hints {
         Hints::Abbrev => leap_kernel::env::Hints::Abbrev,
         Hints::Regular(h) => leap_kernel::env::Hints::Regular(*h),
     }
+}
+
+/// The members of the partial definition `c`'s block among `by_name`, but for `c`: the partial definitions its `all`
+/// names. A declaration's `all` is what a metaprogram wrote there. It may name any other declaration, and the members of
+/// one block, whose bodies name each other, may have different ones.
+fn partial_block<'a>(c: &Const, by_name: &FxHashMap<Name, &'a Const>) -> Vec<&'a Const> {
+    c.all().iter().filter(|&&n| n != c.name).filter_map(|n| by_name.get(n).copied())
+        .filter(|m| !m.unsafe_ && matches!(m.kind, Kind::Def { partial: true, .. })).collect()
 }
 
 /// The unsafe definitions among `by_name`, not `done` and other than `c`, that the unsafe definition `c`'s value
@@ -945,34 +1164,83 @@ fn consume_annotations(st: &Store, mut e: Expr) -> Expr {
     }
 }
 
-/// `t` with the binder names and kinds of `s` where the two have the same shape (the same term but for them, and for
-/// the type annotations of `s` the kernel consumes).
+/// Unwrap one top-level `optParam`, `autoParam`, `outParam`, or `semiOutParam` application (ignoring
+/// metadata on the outer application itself, without stripping metadata on the inner type).
+fn strip_one_annotation(st: &Store, e: Expr) -> Option<Expr> {
+    let inner = skip_mdata(st, e);
+    let (f, args) = st.app_args(inner);
+    let h = st.const_name(f)?;
+    if !st.names.prefix(h).is_anon() {
+        return None;
+    }
+    match (st.names.last_str(h)?, args.len()) {
+        ("optParam" | "autoParam", 2) | ("outParam" | "semiOutParam", 1) => Some(args[0]),
+        _ => None,
+    }
+}
+
+/// `t` with the binder names, kinds, and metadata of `s` where the two have the same shape (the same term but for
+/// binder names/kinds, metadata, and the type annotations of `s` the kernel consumes).
 fn copy_names(st: &mut Store, t: Expr, s: Expr) -> Expr {
-    let s = skip_mdata(st, s);
-    let s = if consume_annotations(st, t) == t { consume_annotations(st, s) } else { s };
-    match (st.get(t), st.get(s)) {
+    copy_names_checked(st, t, s).0
+}
+
+fn copy_names_checked(st: &mut Store, t: Expr, mut s: Expr) -> (Expr, bool) {
+    if strip_one_annotation(st, t).is_none() {
+        while let Some(inner) = strip_one_annotation(st, s) {
+            s = inner;
+        }
+    }
+    if let E::MData(kv_t, inner_t) = st.get(t) {
+        let s_next = match st.get(s) {
+            E::MData(kv_s, inner_s) if kv_s == kv_t => inner_s,
+            _ => s,
+        };
+        let (out, ok) = copy_names_checked(st, inner_t, s_next);
+        return (st.mdata(kv_t, out), ok);
+    }
+    let mut mdata = smallvec::SmallVec::<[crate::expr::KV; 2]>::new();
+    while let E::MData(kv, body) = st.get(s) {
+        mdata.push(kv);
+        s = body;
+    }
+    let (mut out, matched) = match (st.get(t), st.get(s)) {
         (E::Pi(_, _, a, b), E::Pi(x, bi, c, d)) => {
-            let (a, b) = (copy_names(st, a, c), copy_names(st, b, d));
-            st.pi(x, bi, a, b)
+            let (a, ok_a) = copy_names_checked(st, a, c);
+            let (b, ok_b) = copy_names_checked(st, b, d);
+            (st.pi(x, bi, a, b), ok_a && ok_b)
         }
         (E::Lam(_, _, a, b), E::Lam(x, bi, c, d)) => {
-            let (a, b) = (copy_names(st, a, c), copy_names(st, b, d));
-            st.lam(x, bi, a, b)
+            let (a, ok_a) = copy_names_checked(st, a, c);
+            let (b, ok_b) = copy_names_checked(st, b, d);
+            (st.lam(x, bi, a, b), ok_a && ok_b)
         }
         (E::Let(_, a, v, b, _), E::Let(x, c, w, d, nondep)) => {
-            let (a, v, b) = (copy_names(st, a, c), copy_names(st, v, w), copy_names(st, b, d));
-            st.mk(E::Let(x, a, v, b, nondep))
+            let (a, ok_a) = copy_names_checked(st, a, c);
+            let (v, ok_v) = copy_names_checked(st, v, w);
+            let (b, ok_b) = copy_names_checked(st, b, d);
+            (st.mk(E::Let(x, a, v, b, nondep)), ok_a && ok_v && ok_b)
         }
         (E::App(f, a), E::App(g, c)) => {
-            let (f, a) = (copy_names(st, f, g), copy_names(st, a, c));
-            st.app(f, a)
+            let (f, ok_f) = copy_names_checked(st, f, g);
+            let (a, ok_a) = copy_names_checked(st, a, c);
+            (st.app(f, a), ok_f && ok_a)
         }
         (E::Proj(n, i, a), E::Proj(m, j, b)) if n == m && i == j => {
-            let a = copy_names(st, a, b);
-            st.mk(E::Proj(n, i, a))
+            let (a, ok_a) = copy_names_checked(st, a, b);
+            (st.mk(E::Proj(n, i, a)), ok_a)
         }
-        _ => t,
+        (E::BVar(_), E::BVar(_)) | (E::Sort(_), E::Sort(_)) => (t, true),
+        (E::Const(n, _), E::Const(m, _)) if n == m => (t, true),
+        (x, y) if st.same_leaf(x, y) => (t, true),
+        _ => (t, false),
+    };
+    if matched {
+        for &kv in mdata.iter().rev() {
+            out = st.mdata(kv, out);
+        }
     }
+    (out, matched)
 }
 
 /// Restore names in the indices of `head prefix... indices... major`, using the indices at the end of the source
@@ -1108,16 +1376,38 @@ impl Minor {
     }
 }
 
+fn next_input_gen() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A leap-kernel input and every declaration it accepted, with the conversions between its handles and ours.
 pub struct Kernel {
     input: Input,
     to: ToKernel,
+    /// Monotonic generation identifying `input`; bumped whenever `input` is constructed or replaced
+    /// so per-connection name interning caches (`AxiomNames`) never reuse handles across inputs.
+    input_gen: u64,
 }
 
 impl Kernel {
+    /// Wrap an existing kernel input with a fresh conversion memo and generation.
+    pub(super) fn from_input(input: Input) -> Kernel {
+        Kernel { input, to: ToKernel::new(), input_gen: next_input_gen() }
+    }
+    /// Replace `input`, clearing the conversion memo and bumping `input_gen`.
+    pub(super) fn replace_input(&mut self, input: Input) {
+        self.input = input;
+        self.to = ToKernel::new();
+        self.input_gen = next_input_gen();
+    }
+    /// Invalidate cached kernel name handles after any rollback that may discard interned names.
+    pub(super) fn invalidate_handles(&mut self) {
+        self.input_gen = next_input_gen();
+    }
     /// A kernel without declarations.
     pub fn empty(threads: std::num::NonZeroUsize) -> Kernel {
-        Kernel { input: Input::new(threads), to: ToKernel::new() }
+        Self::from_input(Input::new(threads))
     }
     /// Declare the constants `cs` and check them, as one transaction (see [`ToKernel::constants`]).
     pub fn check(&mut self, st: &Store, cs: &[&Const]) -> Result<(), String> {
@@ -1133,13 +1423,8 @@ impl Kernel {
     }
 
     fn check_finished_batch(&mut self, st: &Store, cs: &[&Const], mutual: Option<usize>) -> Result<(), String> {
-        let r = self.to.constants(st, &mut self.input, cs, mutual).and_then(|()| match self.input.flush() {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                self.to.report = Some(self.to.report_of(st, &self.input, &e));
-                Err(e.to_string())
-            }
-        });
+        let r = self.to.constants(st, &mut self.input, cs, mutual)
+            .and_then(|()| self.input.flush().map_err(|e| self.to.check_error(st, &self.input, e)));
         self.to.reset();
         r
     }
@@ -1157,7 +1442,7 @@ impl Kernel {
         if queries.iter().any(|&e| st.ex.has_wide_projection(e)) {
             return Err("invalid projection".into());
         }
-        let cp = self.input.checkpoint().map_err(|e| e.to_string())?;
+        let cp = self.input.checkpoint().map_err(|e| self.to.input_error(e))?;
         let memo = self.to.checkpoint();
         let result = (|| {
             let mut fk = FromKernel::default();
@@ -1186,10 +1471,7 @@ impl Kernel {
                 _ => return Err(format!("a kernel query of {} terms for {op:?}", terms.len())),
             };
             // A refusal has its structured exception for `take_report`, made before the rollback.
-            answer.map_err(|e| {
-                self.to.report = Some(self.to.report_of(st, &self.input, &e));
-                e.to_string()
-            })
+            answer.map_err(|e| self.to.check_error(st, &self.input, e))
         })();
         let back = self.input.rollback(cp).map_err(|e| e.to_string());
         self.to.rollback(memo);
@@ -1713,7 +1995,8 @@ impl crate::meta::Meta {
                 match &mut c.kind {
                     Kind::Def { value, .. } | Kind::Opaque { value, .. } => *value = self.st.strip_mdata(*value),
                     Kind::Thm { value, .. } => {
-                        let v = self.env.thm_value(&self.st, value);
+                        let v = self.env.thm_value(&self.st, value)
+                            .ok_or_else(|| crate::meta::Ex::error("unfinished kernel auxiliary"))?;
                         *value = crate::env::LazyExpr::ready(self.st.strip_mdata(v));
                     }
                     _ => {}
@@ -1731,7 +2014,7 @@ impl crate::meta::Meta {
             // A query before publication sees the same checked forms as a
             // dependent addDecl. Keep this probe out of the committed layers.
             self.select_kernel_branch();
-            let kernel = self.kernel.as_mut().ok_or_else(|| crate::meta::Ex::error("no kernel environment"))?;
+            self.clear_kernel_report();
             let pending = self.kernel_pending.iter().map(|&n| self.env.get(&self.st, n)
                 .ok_or_else(|| crate::meta::Ex::error("pending declaration is absent"))).collect::<crate::meta::R<Vec<_>>>()?;
             let staged: Vec<_> = aux.into_iter().map(|c| {
@@ -1741,8 +2024,16 @@ impl crate::meta::Meta {
                 };
                 (c, limit)
             }).collect();
-            let refused = kernel.probe_declarations(&mut self.st, &self.env, &pending, &staged, &[], false, &worker::Limits::NONE)
-                .map_err(crate::meta::Ex::error)?;
+            let kernel = self.kernel.as_mut().ok_or_else(|| crate::meta::Ex::error("no kernel environment"))?;
+            let refused = match kernel.probe_declarations(&mut self.st, &self.env, &pending, &staged, &[], false, &worker::Limits::NONE) {
+                Ok(refused) => refused,
+                Err(e) => {
+                    let mut decls: Vec<Const> = staged.into_iter().map(|(c, _)| c).collect();
+                    decls.extend(pending.into_iter().cloned());
+                    self.refusal_source = Some(crate::core::RefusalSource::decls(decls));
+                    return Err(crate::meta::Ex::error(e));
+                }
+            };
             let forms: rustc_hash::FxHashMap<_, _> = refused.iter().map(|r| (r.name(&mut self.st), r.fallback)).collect();
             aux = staged.into_iter().filter_map(|(c, _)| match forms.get(&c.name) {
                 Some(form) if matches!(self.aux.check(c.name), Check::Staged(_)) => form.replacement(&mut self.st, &c),
@@ -1750,6 +2041,15 @@ impl crate::meta::Meta {
             }).collect();
         }
         Ok((xs, params, aux))
+    }
+
+    /// Drop any unconsumed refusal report and its paired source before starting a new kernel check,
+    /// so a later failure or success never pairs an older refusal's report with a newer source.
+    pub(crate) fn clear_kernel_report(&mut self) {
+        self.refusal_source = None;
+        if let Some(kernel) = self.kernel.as_mut() {
+            let _ = kernel.take_report();
+        }
     }
 
     /// Lean's `Kernel.check` in the current local context: `e` checked by the kernel (`Op::Check`), independently of
@@ -1783,22 +2083,51 @@ impl crate::meta::Meta {
             }
             closed.push(c);
         }
+        self.clear_kernel_report();
         self.select_kernel_branch();
         let Some(mut kernel) = self.kernel.take() else {
             self.kernel_missed = true;
             return err("kernel query: no kernel environment");
         };
-        // The environment's pending declarations are checked as a tentative layer, as `addDecl` checks them: an
-        // environment Lean code drops after the query (`#eval`'s `withoutModifyingEnv`) takes them back.
-        let result = (|| {
-            let pending = self.kernel_pending.iter().map(|&n| self.env.get(&self.st, n).ok_or_else(|| Ex::error("kernel check: pending declaration is absent"))).collect::<crate::meta::R<Vec<_>>>()?;
-            if !pending.is_empty() || kernel.has_parked() {
-                kernel.submit(&self.st, &self.env, &pending).map_err(Ex::error)?;
-                self.kernel_pending.clear();
+        // Submit pending declarations before the query so any refusal from `submit` carries the
+        // pending declarations as its source, never the query's locals and terms.
+        let pending = match self.kernel_pending.iter().map(|&n| {
+            self.env.get(&self.st, n).ok_or_else(|| Ex::error("kernel check: pending declaration is absent"))
+        }).collect::<crate::meta::R<Vec<_>>>() {
+            Ok(pending) => pending,
+            Err(e) => {
+                self.kernel = Some(kernel);
+                return Err(e);
             }
-            kernel.query(&mut self.st, &self.env, &params, &aux, &closed, xs.len(), op).map_err(Ex::error)
-        })();
+        };
+        if !pending.is_empty() || kernel.has_parked() {
+            let submit_res = kernel.submit(&self.st, &self.env, &pending).map_err(Ex::error);
+            if let Err(e) = submit_res {
+                let decls = pending.into_iter().cloned().collect();
+                self.kernel = Some(kernel);
+                self.refusal_source = Some(crate::core::RefusalSource::decls(decls));
+                return Err(e);
+            }
+            self.kernel_pending.clear();
+        }
+        let _ = kernel.take_report();
+        let result = kernel.query(&mut self.st, &self.env, &params, &aux, &closed, xs.len(), op).map_err(Ex::error);
         self.kernel = Some(kernel);
+        if result.is_err() {
+            let mut query_locals = Vec::with_capacity(xs.len());
+            for &id in &xs {
+                let d = self.fvars[id as usize].clone();
+                let ty = self.instantiate_mvars(d.ty);
+                let value = d.val.map(|v| self.instantiate_mvars(v));
+                query_locals.push(crate::core::QueryLocal { fvar_id: id, name: d.name, bi: d.bi, ty, value });
+            }
+            self.refusal_source = Some(crate::core::RefusalSource {
+                decls: aux,
+                query_locals,
+                query_terms: terms,
+            });
+            return Err(result.unwrap_err());
+        }
         match result? {
             Answer::Whnf(mut e) => {
                 for _ in 0..xs.len() {
@@ -1884,7 +2213,7 @@ mod recursor_tests {
         let ctor_ty = st.pi(alpha, Default, sort, ctor_ty);
         let t_mk = st.names.str(tree, "mk");
         for unsafe_ in [false, true] {
-            let mut kernel = Kernel { input: Input::new(NonZeroUsize::MIN), to: ToKernel::new() };
+            let mut kernel = Kernel::from_input(Input::new(NonZeroUsize::MIN));
             kernel.check(&st, &container_block.iter().collect::<Vec<_>>()).unwrap();
             let block = [inductive(tree, t_mk, unsafe_), constructor(t_mk, ctor_ty, tree, 3, unsafe_)];
             let out = named_inductive(&mut kernel, &mut st, &block, &container_block);
@@ -1944,7 +2273,7 @@ mod recursor_tests {
             Const { name: ctor, lparams: vec![], ty: ctor_ty, unsafe_: false,
                 kind: Kind::Ctor { induct: name, cidx: 0, nparams: 1, nfields: 0 } },
         ];
-        let mut kernel = Kernel { input: Input::new(NonZeroUsize::MIN), to: ToKernel::new() };
+        let mut kernel = Kernel::from_input(Input::new(NonZeroUsize::MIN));
         let out = named_inductive(&mut kernel, &mut st, &block, &[]);
         let generated = out.iter().find(|c| c.name == rec).unwrap();
         assert_eq!(domains(&st, generated.ty, 1), [param]);
@@ -1995,7 +2324,7 @@ mod recursor_tests {
             Const { name: ctor, lparams: vec![], ty: ctor_ty, unsafe_: false,
                 kind: Kind::Ctor { induct: name, cidx: 0, nparams: 0, nfields: 1 } },
         ];
-        let mut kernel = Kernel { input: Input::new(NonZeroUsize::MIN), to: ToKernel::new() };
+        let mut kernel = Kernel::from_input(Input::new(NonZeroUsize::MIN));
         let out = named_inductive(&mut kernel, &mut st, &block, &[]);
         let generated = out.iter().find(|c| c.name == rec).unwrap();
         let minor = domains(&st, generated.ty, 2)[1];
@@ -2026,7 +2355,7 @@ mod kernel_query_tests {
 
     fn meta() -> Meta {
         let mut m = Meta::new(Store::empty(), crate::env::Env::new(Vec::new()), Default::default());
-        m.kernel = Some(worker::BuildKernel::Local(Kernel { input: Input::new(NonZeroUsize::new(1).unwrap()), to: ToKernel::new() }));
+        m.kernel = Some(worker::BuildKernel::Local(Kernel::from_input(Input::new(NonZeroUsize::new(1).unwrap()))));
         m
     }
 
@@ -2040,6 +2369,39 @@ mod kernel_query_tests {
         let body = m.st.lam(Name::ANON, BI::Default, x, x);
         let value = m.st.lam(Name::ANON, BI::Default, p, body);
         Const { name, lparams: vec![], ty, kind: Kind::Thm { value: value.into(), all: Block::Alone }, unsafe_: false }
+    }
+
+    #[test]
+    fn conversion_memo_pages_are_local_to_a_generation() {
+        let mut st = Store::empty();
+        let mut to = ToKernel::new();
+        let cp = to.checkpoint();
+        let base = st.ex.base_len();
+        let start = base + ToKernel::LOCAL_DENSE_LIMIT as u32;
+        let last = base + crate::expr::LOCAL_CAP as u32 - 1;
+        let offsets = [start - 1, start, start + 1023, start + 1024, last];
+        for (h, x) in offsets.into_iter().enumerate() {
+            to.put(&st, Expr(x), h as u32);
+        }
+        assert_eq!(to.local_tail.0.iter().flatten().count(), 3);
+        assert!(to.local_exprs.is_empty());
+        assert_eq!(to.get(&st, Expr(start + 1)), None);
+        assert_eq!(to.get(&st, Expr(last - 1024)), None);
+        let mut ours = FxHashMap::default();
+        to.local_tail.record_binders(start, &mut ours);
+        for (h, x) in offsets.into_iter().enumerate() {
+            assert_eq!(to.get(&st, Expr(x)), Some(h as u32));
+            if x >= start { assert_eq!(ours[&(h as u32)], Expr(x)); }
+        }
+        to.rollback(cp);
+        for x in offsets { assert_eq!(to.get(&st, Expr(x)), None); }
+        to.put(&st, Expr(start), 5);
+        to.rename(st.names.of("a"), st.names.of("b"));
+        assert_eq!(to.get(&st, Expr(start)), None);
+        to.put(&st, Expr(start), 6);
+        assert_eq!(to.get(&st, Expr(start)), Some(6));
+        to.reset();
+        assert_eq!(to.get(&st, Expr(start)), None);
     }
 
     #[test]
@@ -2066,6 +2428,130 @@ mod kernel_query_tests {
         let fresh = to.expr(&st, &mut k, term);
         let name = to.name(&st, &mut k, c);
         assert_eq!(k.get_node(fresh), Node::Const(name, kt::universe_args(&[])));
+    }
+
+    /// A view-generation change clears the lasting expression memo without shrinking or shifting the name/level
+    /// rollback logs, so rolling back to an earlier checkpoint never panics out-of-bounds.
+    #[test]
+    fn conversion_memo_rollback_survives_view_generation_change() {
+        use leap_kernel::parse::artifact::{Module as ArtifactModule, Provenance};
+        let mut st = Store::empty();
+        let dup = st.names.of("dup");
+        let e1 = st.prop();
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let e2 = st.sort(one);
+        let e3 = st.app(e1, e2);
+        let e4 = st.app(e2, e1);
+        st.ex.set_checkpoint();
+        st.lv.checkpoint();
+
+        let mut k = Input::new(NonZeroUsize::MIN);
+        k.name_native_module(0, "HiddenA").unwrap();
+        k.name_native_module(1, "TargetB").unwrap();
+        let mod_a = ArtifactModule { index: 0, name: "HiddenA", toolchain: [0; 32], imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
+        let cp_a = k.begin_module_artifact(&mod_a).unwrap();
+        let dup_a = k.str_name(0, "dup");
+        let zero_a = k.level(Univ::Zero);
+        let prop_a = k.node(Node::Sort(zero_a));
+        k.declare(Declaration::Axiom {
+            signature: Signature { name: dup_a, params: Vec::new(), ty: prop_a },
+            unsafe_: false,
+        }).unwrap();
+        k.commit_module_artifact(cp_a, &mod_a, Provenance::Source).unwrap();
+
+        let mod_b = ArtifactModule { index: 1, name: "TargetB", toolchain: [0; 32], imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
+        let _cp_b = k.begin_module_artifact(&mod_b).unwrap();
+        let mut to = ToKernel::new();
+        // Populate lasting expression entries before the checkpoint.
+        let _ = to.expr(&st, &mut k, e1);
+        let _ = to.expr(&st, &mut k, e2);
+        let _ = to.expr(&st, &mut k, e3);
+        let _ = to.expr(&st, &mut k, e4);
+
+        let cp = k.checkpoint().unwrap();
+        let memo = to.checkpoint();
+        // Declaring `dup` in `TargetB` mints a copy and bumps `k.view_generation()`.
+        let dup_raw = to.name(&st, &mut k, dup);
+        let _ = k.declaration_name(dup_raw);
+        let _ = to.expr(&st, &mut k, e1);
+        k.rollback(cp).unwrap();
+        to.rollback(memo);
+        assert!(to.get(&st, e1).is_none());
+        assert!(!to.names.contains_key(&dup));
+    }
+
+    /// Even when enough names and levels are logged after a view-generation bump to grow past an earlier checkpoint,
+    /// rollback still removes every post-checkpoint name and level so later declarations cannot alias freed handles.
+    #[test]
+    fn conversion_memo_rollback_drops_post_checkpoint_names_and_levels_after_view_change() {
+        use leap_kernel::parse::artifact::{Module as ArtifactModule, Provenance};
+        let mut st = Store::empty();
+        let dup = st.names.of("dup");
+        let n1 = st.names.of("post_a");
+        let n2 = st.names.of("post_b");
+        let n3 = st.names.of("post_c");
+        let other = st.names.of("after_rollback");
+        let u = st.names.of("u");
+        let v = st.names.of("v");
+        let lu = st.lv.param(u);
+        let lv = st.lv.param(v);
+        let l_max = st.lv.max(lu, lv);
+        let l_succ = st.lv.succ(crate::level::LevelStore::ZERO);
+        let e1 = st.prop();
+        let e2 = st.app(e1, e1);
+        let e3 = st.app(e2, e1);
+        st.ex.set_checkpoint();
+        st.lv.checkpoint();
+
+        let mut k = Input::new(NonZeroUsize::MIN);
+        k.name_native_module(0, "HiddenA").unwrap();
+        k.name_native_module(1, "TargetB").unwrap();
+        let mod_a = ArtifactModule { index: 0, name: "HiddenA", toolchain: [0; 32], imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
+        let cp_a = k.begin_module_artifact(&mod_a).unwrap();
+        let dup_a = k.str_name(0, "dup");
+        let zero_a = k.level(Univ::Zero);
+        let prop_a = k.node(Node::Sort(zero_a));
+        k.declare(Declaration::Axiom {
+            signature: Signature { name: dup_a, params: Vec::new(), ty: prop_a },
+            unsafe_: false,
+        }).unwrap();
+        k.commit_module_artifact(cp_a, &mod_a, Provenance::Source).unwrap();
+
+        let mod_b = ArtifactModule { index: 1, name: "TargetB", toolchain: [0; 32], imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
+        let _cp_b = k.begin_module_artifact(&mod_b).unwrap();
+        let mut to = ToKernel::new();
+        // Record 3 lasting expression entries before the checkpoint.
+        let _ = to.expr(&st, &mut k, e1);
+        let _ = to.expr(&st, &mut k, e2);
+        let _ = to.expr(&st, &mut k, e3);
+
+        let cp = k.checkpoint().unwrap();
+        let memo = to.checkpoint();
+        let dup_raw = to.name(&st, &mut k, dup);
+        let _ = k.declaration_name(dup_raw);
+        let _ = to.expr(&st, &mut k, e1);
+        // Log more than 3 new names/levels after the view-generation bump.
+        let _ = to.name(&st, &mut k, n1);
+        let _ = to.name(&st, &mut k, n2);
+        let _ = to.name(&st, &mut k, n3);
+        let _ = to.level(&st, &mut k, l_max);
+
+        k.rollback(cp).unwrap();
+        to.rollback(memo);
+        assert!(!to.names.contains_key(&n1));
+        assert!(!to.names.contains_key(&n2));
+        assert!(!to.names.contains_key(&n3));
+        assert!(!to.levels.contains_key(&l_max));
+
+        // Re-interning different names and levels after rollback reuses the freed kernel indices;
+        // looking up the rolled-back entries afterwards must intern fresh handles rather than aliasing them.
+        let h_other = to.name(&st, &mut k, other);
+        let h_succ = to.level(&st, &mut k, l_succ);
+        let h_n1 = to.name(&st, &mut k, n1);
+        let h_max = to.level(&st, &mut k, l_max);
+        assert_ne!(h_n1, h_other);
+        assert_ne!(h_max, h_succ);
+        assert!(matches!(k.get_level(h_max), Univ::Max(_, _)));
     }
 
     #[test]
@@ -2186,5 +2672,49 @@ mod kernel_query_tests {
         let term = m.st.cnst(name, &[level]);
         let result = m.check_with_kernel(term).unwrap();
         assert_eq!(result, ty);
+    }
+
+    #[test]
+    fn copy_names_preserves_mdata_on_matching_shapes_only() {
+        let mut st = Store::empty();
+        let nil_key = st.names.of("noImplicitLambda");
+        let kv = st.kv(&[(nil_key, crate::expr::KVal::Bool(true))]);
+        let f_name = st.names.of("P");
+        let f = st.cnst(f_name, &[]);
+        let g_name = st.names.of("Q");
+        let g = st.cnst(g_name, &[]);
+        let x_name = st.names.of("x");
+
+        // Matching shape with shifted BVar index (as in a recursor minor premise vs constructor type).
+        let b4 = st.bvar(4);
+        let b7 = st.bvar(7);
+        let s_inner = st.app(f, b4);
+        let s_body = st.mdata(kv, s_inner);
+        let s = st.pi(x_name, crate::expr::BI::Default, g, s_body);
+        let t_inner = st.app(f, b7);
+        let t = st.pi(Name::ANON, crate::expr::BI::Implicit, g, t_inner);
+        let expected_body = st.mdata(kv, t_inner);
+        let expected = st.pi(x_name, crate::expr::BI::Default, g, expected_body);
+        assert_eq!(copy_names(&mut st, t, s), expected);
+
+        // Unwrapping `optParam` keeps metadata on the inner type, not on the stripped `optParam` wrapper.
+        let opt_name = st.names.of("optParam");
+        let opt = st.cnst(opt_name, &[]);
+        let v = st.nat_lit(0);
+        let opt_inner_m = st.mdata(kv, s_inner);
+        let s_opt = st.apps(opt, &[opt_inner_m, v]);
+        assert_eq!(copy_names(&mut st, t_inner, s_opt), expected_body);
+
+        // If `t` already carries its own `MData`, recurse under it without discarding it or enclosing metadata.
+        let t_wrapped = st.mdata(kv, t_inner);
+        let t_pi_wrapped = st.pi(Name::ANON, crate::expr::BI::Implicit, g, t_wrapped);
+        let s_pi_wrapped = st.mdata(kv, s);
+        let expected_pi_inner = st.pi(x_name, crate::expr::BI::Default, g, t_wrapped);
+        let expected_pi_wrapped = st.mdata(kv, expected_pi_inner);
+        assert_eq!(copy_names(&mut st, t_pi_wrapped, s_pi_wrapped), expected_pi_wrapped);
+
+        // Mismatched shape: metadata on `s` must not wrap an unrelated `t`.
+        let s_mismatch = st.mdata(kv, s_inner);
+        assert_eq!(copy_names(&mut st, g, s_mismatch), g);
     }
 }

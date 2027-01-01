@@ -1,43 +1,59 @@
 #!/usr/bin/env bash
-# stateless-run builds the merge in /home/agent/land. Build its first parent on the same VM. Exits 2 when the two need
-# different toolchain data: nothing to compare (bench/ci/job.sh reports it so).
+# shard-cli.sh base | OUT: the CI's cli job (bench/ci/job.sh) in the merge's checkout, /home/agent/land. `base` checks out
+# BASE (what the merge is compared with) beside it and builds its leap-elab, at the same time as job.sh builds the
+# merge's. With OUT, once both are built and the job's data is there: the smoke test and the scripts of bench/leap-build
+# at once, then, alone on the machine, the paired comparison of the merge with BASE, each over its own artifact toolchain
+# set (leap-toolchain.sh: the same one when their LeapMeta and Lean core are the same).
 set -euo pipefail
-out=$1
-tmp=$(mktemp -d)
-base=$(git rev-parse HEAD^1)
-git worktree add --quiet --detach "$tmp/base" "$base"
-# Compared by their names (leapmeta-key.py dir): the job's data holds the merge's set, not the base's.
-merge_key=$(python3 -B bench/leapmeta-key.py dir HEAD) || exit 1
-base_key=$(cd "$tmp/base" && python3 -B bench/leapmeta-key.py dir HEAD) || exit 1
-[[ $merge_key =~ ^[0-9a-f]{64}$ && $base_key =~ ^[0-9a-f]{64}$ ]] ||
-  { echo "shard-cli: no toolchain set names ($merge_key, $base_key)" >&2; exit 1; }
-[ "$merge_key" = "$base_key" ] || {
-  echo "The two revisions require different toolchain data" >&2
-  exit 2
-}
-toolchain=$(bench/leap-toolchain.sh .)
-export LEAP_TOOLCHAIN="$toolchain"
+base=$(git rev-parse --verify "$BASE^{commit}")
+# The base is built as the merge is (bench/ci/job.sh's build: CARGO_INCREMENTAL=0), in a tree beside it whose path is
+# as long: a build embeds its tree's path, so the same code built under paths of two lengths is laid out differently,
+# and its memory differs by whole transparent huge pages. pr-performance.py finds it at $tmp/base.
+tree=${PWD%/*}/base
+[ "${#tree}" = "${#PWD}" ] || { echo "shard-cli: the base's tree $tree is not as long a path as $PWD" >&2; exit 1; }
 RUSTUP_TOOLCHAIN=$(cd leap && rustup show active-toolchain | cut -d' ' -f1)
 export RUSTUP_TOOLCHAIN
-base_crate=$([ -f "$tmp/base/leap/Cargo.toml" ] && echo leap || echo elab)
-(
-  cd "$tmp/base/$base_crate"
-  cargo build --locked --release -q
-  ./native.sh
-)
-ln -sf leap-elab "$tmp/base/$base_crate/target/release/leap"
+base_crate() { [ -f "$tree/leap/Cargo.toml" ] && echo leap || echo elab; }
+if [ "$1" = base ]; then
+  git worktree add --quiet --detach "$tree" "$base"
+  cd "$tree/$(base_crate)"
+  CARGO_INCREMENTAL=0 exec cargo build --locked --release -q
+fi
+out=$1
+# On the filesystem of the toolchain sets, for the scripts' temporary directories too: in a home there leap links a set's artifacts, and across
+# filesystems it copies them, 4 GB for each home, which can keep the disk busy for longer than a script waits. The path is short, as sockets
+# lie below it. A script must not change the mode or the contents of a file that leap linked: it is the set's.
+TMPDIR=$(mktemp -d "$HOME/cli.XXXXXX")
+export TMPDIR
+trap 'find "$TMPDIR" -type d -exec chmod u+w {} +; rm -rf "$TMPDIR"' EXIT
+tmp=$(mktemp -d)
+ln -s "$tree" "$tmp/base"
+toolchain=$(bench/leap-toolchain.sh .)
+base_toolchain=$(bench/leap-toolchain.sh "$tree")
+export LEAP_TOOLCHAIN="$toolchain" BASE_LEAP_TOOLCHAIN="$base_toolchain"
+(cd "$tree/$(base_crate)" && LEAP_TOOLCHAIN=$base_toolchain ./native.sh)
+ln -sf leap-elab "$tree/$(base_crate)/target/release/leap"
 ln -sf leap-elab "$PWD/leap/target/release/leap"
-# Record CLI smoke and early-cutoff results independently so a failure still gives the contributor measurements.
-smoke_ok=0
-if bash bench/leap-build/smoke.sh; then
-  smoke_ok=1
-fi
+# What the builds wrote has to be on the disk first. Else each script waits for it with its own first write to its cache, and one that starts
+# leap with a limit of time can reach that without leap having done anything.
+behind=$(awk '/^(Dirty|Writeback):/ {kb += $2} END {print int(kb / 1024)}' /proc/meminfo)
+begun=$(date +%s%N)
+sync
+echo "shard-cli: $behind MB waited to be written to the disk, for $((($(date +%s%N) - begun) / 1000000)) ms"
+# Each has directories and a HOME of its own. A failed one leaves the contributor the measurements and the others' results.
+scripts=(smoke regressions early-cutoff baseline exact-manifests readonly-dist executable plan-cache unusable-artifacts old-version long-check waiting-root artifact-changes foreign-proc lost-builds edited-files install-ahead)
+pids=()
+for script in "${scripts[@]}"; do
+  bash "bench/leap-build/$script.sh" > "$tmp/$script.log" 2>&1 & pids+=($!)
+done
+scripts_ok=1
+for i in "${!scripts[@]}"; do
+  ended=0
+  wait "${pids[i]}" || ended=$?
+  echo "== ${scripts[i]}"
+  cat "$tmp/${scripts[i]}.log"
+  [ "$ended" = 0 ] || { echo "shard-cli: ${scripts[i]} failed (exit $ended)" >&2; scripts_ok=0; }
+done
 python3 -B bench/gate/pr-performance.py "$tmp" "$out"
-cutoff_ok=0
-if bash bench/leap-build/early-cutoff.sh; then
-  cutoff_ok=1
-fi
-if [ "$smoke_ok" = 1 ] && [ "$cutoff_ok" = 1 ]; then
-  touch "$out/smoke-passed"
-fi
-test -f "$out/smoke-passed"
+[ "$scripts_ok" = 1 ] || exit 1
+touch "$out/smoke-passed"

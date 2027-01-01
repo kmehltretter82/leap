@@ -150,11 +150,28 @@ pub type FunInfo = Rc<Vec<ParamInfo>>;
 /// A defeq cache key (Lean's `DefEqCacheKey`): the two terms in a fixed order and the configuration's key.
 pub type DefEqKey = (Expr, Expr, u64);
 
+/// A comparison's result and what finding it depended on: an instance search which reuses it depends on that as if it
+/// had compared the terms itself.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Verdict {
+    pub equal: bool,
+    /// Whether it consulted the unification hints.
+    hints: bool,
+    /// The dependencies of the instance searches it ran, when it ran some.
+    searches: Option<Rc<super::synth::SynthDeps>>,
+}
+
+impl Verdict {
+    fn new(equal: bool, deps: super::synth::SynthDeps) -> Self {
+        Verdict { equal, hints: deps.hints, searches: deps.has_searches().then(|| Rc::new(deps)) }
+    }
+}
+
 /// A comparison can read a metavariable through a local let value without either term mentioning it.
 /// Reuse those answers within the same metavariable state and local context.
 #[derive(Default)]
 pub struct LocalDefEqCache {
-    values: FxHashMap<(DefEqKey, super::Ctx, u32, u32), (u64, bool)>,
+    values: FxHashMap<(DefEqKey, super::Ctx, u32, u32), (u64, Verdict)>,
 }
 
 impl super::inst::Caches {
@@ -173,7 +190,7 @@ impl super::inst::Caches {
 pub struct DefEqState {
     /// Lean's `defEqTrans`: results of problems with metavariables (or under a custom unfolding predicate), keyed by
     /// the terms as instantiated when the result was found; emptied by every `checkpointDefEq`.
-    pub transient: FxHashMap<DefEqKey, bool>,
+    pub transient: FxHashMap<DefEqKey, Verdict>,
     pub fun_info: FxHashMap<(Expr, u32), FunInfo>,
     /// Metavariable-free terms whose free variables all belong to an immutable local context.
     pub(super) assignment_scopes: super::ctx::Membership,
@@ -216,8 +233,10 @@ impl Meta {
     /// `isDefEq`: unify, keeping assignments only on success.
     pub fn is_def_eq(&mut self, t: Expr, s: Expr) -> R<bool> {
         // Lean's `isExprDefEq` resets the permanent cache on every call: a result without metavariables in `t` and
-        // `s` can still depend on metavariables in their free variables' types. Closed problems keep theirs.
+        // `s` can still depend on metavariables in their free variables' types. Closed problems keep theirs. The call
+        // can switch to the caches of another setting, which have an earlier call's results.
         self.caches.clear_defeq_per_call();
+        for (caches, _) in self.config_stash.iter_mut().flatten() { caches.clear_defeq_per_call(); }
         let context = self.defeq_context.replace(super::DefEqContext { lhs: t, rhs: s, local: self.lctx });
         let result = self.checkpoint_defeq(true, |m| m.defeq(t, s));
         self.defeq_context = context;
@@ -624,6 +643,26 @@ impl Meta {
         Ok(true)
     }
 
+    /// A comparison's result and its own dependencies, which are those of what encloses it too.
+    fn with_own_deps<T>(&mut self, compare: impl FnOnce(&mut Self) -> T) -> (T, super::synth::SynthDeps) {
+        let outer = std::mem::take(&mut self.synth.deps);
+        self.synth.comparing += 1;
+        let r = compare(self);
+        self.synth.comparing -= 1;
+        let deps = std::mem::replace(&mut self.synth.deps, outer);
+        if self.records_deps() { self.synth.merge_deps(&deps); }
+        (r, deps)
+    }
+
+    /// A kept result, whose dependencies are then those of the running search or comparison too.
+    fn reuse(&mut self, verdict: &Verdict) -> bool {
+        if self.records_deps() {
+            self.synth.deps.hints |= verdict.hints;
+            if let Some(deps) = &verdict.searches { self.synth.merge_deps(deps); }
+        }
+        verdict.equal
+    }
+
     // Binders.
 
     fn defeq_binding(&mut self, a: Expr, b: Expr) -> R<bool> {
@@ -631,25 +670,29 @@ impl Meta {
         self.sync_reducibility();
         let state = self.state_id();
         if self.can_unfold_custom.is_none()
-            && let Some(&(cached_state, r, let_mvar)) = self.caches.binding.get(&key)
+            && let Some(&(cached_state, ref r, let_mvar)) = self.caches.binding.get(&key)
             && cached_state == state
         {
+            let r = r.clone();
             self.whnf_let_mvar |= let_mvar;
-            return Ok(r);
+            return Ok(self.reuse(&r));
         }
         let np = self.postponed.len();
         let outer = std::mem::replace(&mut self.whnf_let_mvar, false);
         let saved = self.lctx;
-        let r = self.defeq_binding_go(a, b, saved, &mut Vec::new(), &mut Vec::new());
+        let (r, deps) = self.with_own_deps(|m| m.defeq_binding_go(a, b, saved, &mut Vec::new(), &mut Vec::new()));
         self.lctx = saved;
         let let_mvar = self.whnf_let_mvar;
         self.whnf_let_mvar |= outer;
         if self.can_unfold_custom.is_none()
             && self.state_id() == state
             && self.postponed.len() == np
+            && self.reduction_complete()
             && let Ok(r) = r
+            // The key has the local instances, and not the `synthPending` depth and limit the searches ran at.
+            && !deps.has_searches()
         {
-            self.caches.binding.insert(key, (state, r, let_mvar));
+            self.caches.binding.insert(key, (state, Verdict::new(r, deps), let_mvar));
         }
         r
     }
@@ -675,8 +718,8 @@ impl Meta {
                     if !self.defeq(xt, ds2[i])? {
                         return Ok(false);
                     }
-                    if self.is_class(xt)?.is_some() {
-                        self.fvars[id as usize].inst = true;
+                    if let Some(class) = self.is_class(xt)? {
+                        self.fvars[id as usize].inst_class = Some(class);
                         let mut c = base;
                         for &y in fvars.iter() {
                             c = self.push_node_pub(c, self.fvar_id(y));
@@ -705,7 +748,7 @@ impl Meta {
             self.trace_leaf(super::trace::Class::AssignCheckTypes, |_| "metavariable expected".into());
             return Ok(false);
         };
-        let mt = self.mvar_ty(m);
+        let mt = self.mvar_ty_here(m);
         if self.opts.respect_instance_search_types && self.mvars[m as usize].instance_typed {
             // The value must have the instance's type up to instances transparency, or be the synthesized
             // instance (`backward.isDefEq.respectTransparency.instanceSearchTypes`).
@@ -976,7 +1019,9 @@ impl Meta {
             E::FVar(x) => {
                 if let Some(local) = self.local_fvar(lctx, x) {
                     self.st.fvar(local)
-                } else if let Some(v) = self.fvar_let_val(x) {
+                } else if let Some(local) = self.local_fvar(self.lctx, x)
+                    && let Some(v) = self.fvar_let_val(local)
+                {
                     self.ca_check(m, lctx, fvars, hcl, v, cache)?
                 } else if let Some(i) = self.st.fvar_pos(fvars, x) {
                     self.st.fvar(fvars[i])
@@ -1005,7 +1050,7 @@ impl Meta {
         if n == m {
             return Err(CA::Fail);
         }
-        if let Some(v) = self.assignment(n) {
+        if let Some(v) = self.assignment_here(n) {
             return self.ca_check(m, lctx, fvars, hcl, v, cache);
         }
         if hcl {
@@ -1044,7 +1089,7 @@ impl Meta {
             }
         }
         let new_lctx = self.ctx_erase(nl, &erase);
-        let nt = self.mvar_ty(n);
+        let nt = self.mvar_ty_here(n);
         let nt = self.ca_check(m, lctx, fvars, hcl, nt, cache)?;
         let nm = self.new_mvar_in(nt, new_lctx, MKind::Natural, Name::ANON);
         let nsa = self.mvars[n as usize].num_scope_args;
@@ -1127,7 +1172,7 @@ impl Meta {
     }
     fn assign_to_const_fun(&mut self, mvar: Expr, nargs: usize, v: Expr) -> R<bool> {
         let E::MVar(m) = self.st.get(mvar) else { return Ok(false) };
-        let mt = self.mvar_ty(m);
+        let mt = self.mvar_ty_here(m);
         let saved = self.lctx;
         let r = (|| {
             let xs = self.forall_bounded(mt, nargs)?;
@@ -1203,7 +1248,7 @@ impl Meta {
     }
     pub(crate) fn assign_const(&mut self, mvar: Expr, nargs: usize, v: Expr) -> R<bool> {
         let E::MVar(m) = self.st.get(mvar) else { return Ok(false) };
-        let mt = self.mvar_ty(m);
+        let mt = self.mvar_ty_here(m);
         let saved = self.lctx;
         let r = (|| {
             let xs = self.forall_bounded(mt, nargs)?;
@@ -1229,7 +1274,7 @@ impl Meta {
             return self.assign_const(mvar, args.len(), v);
         }
         // Abstract the pattern prefix, then the suffix as constant.
-        let mt = self.mvar_ty(m);
+        let mt = self.mvar_ty_here(m);
         let saved = self.lctx;
         let r = (|| {
             let t = self.instantiate_forall(mt, &args[..prefix])?;
@@ -1327,14 +1372,7 @@ impl Meta {
                 let n = self.st.lv.list_get(us).len();
                 match self.find(c) {
                     Some(k) if k.lparams.len() == n => Ok(()),
-                    Some(_) => Err(Ex::error("incorrect number of universe levels")),
-                    None => {
-                        let text = format!("Unknown constant `{}`", self.st.names.display(c));
-                        let msg = super::Msg::Throw { lean: super::LeanThrow::UnknownConstant(c), args: Vec::new() };
-                        let ctx = super::projection::DiagnosticReader::capture(self);
-                        let data = crate::elab::lean_meta::StructuredMessage::native(ctx, msg);
-                        Err(Ex::error(super::ErrMsg::from(text).with_structure(data)))
-                    }
+                    _ => Err(self.invalid_constant(e, c)),
                 }
             }
             E::Proj(_, _, x) => {
@@ -1815,18 +1853,20 @@ impl Meta {
                 self.caches.defeq_closed.clear();
             }
         }
-        let cached = if closed { self.caches.defeq_closed.get(&key) } else if perm { self.caches.defeq.get(&key) } else { self.dq.transient.get(&key) };
-        if let Some(&r) = cached {
-            return Ok(r);
+        // A closed comparison that ran instance searches is among the call's own: they read the local instances.
+        let cached = if closed { self.caches.defeq_closed.get(&key).or_else(|| self.caches.defeq.get(&key)) } else if perm { self.caches.defeq.get(&key) } else { self.dq.transient.get(&key) };
+        if let Some(r) = cached.cloned() {
+            return Ok(self.reuse(&r));
         }
         let state = self.state_id();
         let local_key = (key, self.lctx, self.depth, self.level_assign_depth);
         if self.can_unfold_custom.is_none()
-            && let Some(&(cached_state, r)) = self.caches.defeq_local.values.get(&local_key)
-            && cached_state == state
+            && let Some((cached_state, r)) = self.caches.defeq_local.values.get(&local_key)
+            && *cached_state == state
         {
+            let r = r.clone();
             self.whnf_let_mvar = true;
-            return Ok(r);
+            return Ok(self.reuse(&r));
         }
         let np = self.postponed.len();
         if self.trace_defeq {
@@ -1834,7 +1874,7 @@ impl Meta {
         }
         self.defeq_depth += 1;
         let outer = std::mem::replace(&mut self.whnf_let_mvar, false);
-        let r = self.expensive(t, s);
+        let (r, deps) = self.with_own_deps(|m| m.expensive(t, s));
         // Unfolding a local let can reveal metavariables whose assignments leave the cache key unchanged.
         let let_mvar = self.whnf_let_mvar;
         self.whnf_let_mvar |= outer;
@@ -1843,21 +1883,22 @@ impl Meta {
             eprintln!("{:w$}=> {:?}", "", r, w = self.defeq_depth);
         }
         let r = r?;
-        if np == self.postponed.len() {
+        if np == self.postponed.len() && self.reduction_complete() {
+            let verdict = Verdict::new(r, deps);
             if let_mvar {
                 if self.can_unfold_custom.is_none() && self.state_id() == state {
-                    self.caches.defeq_local.values.insert(local_key, (state, r));
+                    self.caches.defeq_local.values.insert(local_key, (state, verdict));
                 }
-            } else if closed {
-                self.caches.defeq_closed.insert(key, r);
+            } else if closed && verdict.searches.is_none() {
+                self.caches.defeq_closed.insert(key, verdict);
             } else if perm {
-                self.caches.defeq.insert(key, r);
+                self.caches.defeq.insert(key, verdict);
             } else {
                 // Keyed by the terms with the assignments made meanwhile instantiated, so that the key stays valid
                 // when they are undone (Lean's `cacheResult`).
                 let (t, s) = (self.instantiate_mvars(t), self.instantiate_mvars(s));
                 let key = self.defeq_key(t, s);
-                self.dq.transient.insert(key, r);
+                self.dq.transient.insert(key, verdict);
             }
         }
         Ok(r)
@@ -1976,7 +2017,7 @@ impl Meta {
             E::App(..) => {}
             _ => return None,
         }
-        let c = self.st.head_const(e)?;
+        let c = self.match_expr_const(e)?;
         let k = &self.k;
         // Only the operations below evaluate; the head decides before the spine is read.
         let ops = [k.nat_succ, k.nat_add, k.nat_sub, k.nat_mul, k.nat_div, k.nat_mod, k.nat_pow, k.of_nat, k.add_add, k.sub_sub,
@@ -1984,13 +2025,13 @@ impl Meta {
         if !ops.contains(&c) {
             return None;
         }
-        let (_, args) = self.st.app_args(e);
+        let (_, args) = self.match_expr(e);
         let k = &self.k;
-        let is = |me: &Self, i: Expr, c: Name| me.st.is_const_of(i, c);
+        let is = |me: &Self, i: Expr, c: Name| me.st.is_const_of(me.cleanup_annotations(i), c);
         // `instHOp _ i` with `i` the given instance constant.
         let is_h = |me: &Self, i: Expr, h: Name, c: Name| {
-            let (f, xs) = me.st.app_args(i);
-            me.st.is_const_of(f, h) && xs.len() == 2 && me.st.is_const_of(xs[1], c)
+            let (f, xs) = me.match_expr(i);
+            me.st.is_const_of(f, h) && xs.len() == 2 && is(me, xs[1], c)
         };
         let bin = |me: &mut Self, a: Expr, b: Expr| -> Option<(BigUint, BigUint)> { Some((me.eval_nat(a)?, me.eval_nat(b)?)) };
         let (op, a, b) = match args.len() {
@@ -2002,7 +2043,7 @@ impl Meta {
             2 if c == k.nat_mod => ('%', args[0], args[1]),
             2 if c == k.nat_pow => ('^', args[0], args[1]),
             3 if c == k.of_nat => {
-                let (f, xs) = self.st.app_args(args[2]);
+                let (f, xs) = self.match_expr(args[2]);
                 return (self.st.is_const_of(f, self.k.inst_of_nat_nat) && xs.len() == 1).then(|| self.eval_nat(args[1])).flatten();
             }
             4 if c == k.add_add && is(self, args[1], k.inst_add_nat) => ('+', args[2], args[3]),
@@ -2012,8 +2053,8 @@ impl Meta {
             4 if c == k.mod_mod && is(self, args[1], k.inst_mod_nat) => ('%', args[2], args[3]),
             4 if c == k.nat_pow_pow && is(self, args[1], k.inst_nat_pow_nat) => ('^', args[2], args[3]),
             5 if c == k.pow_pow && {
-                let (f, xs) = self.st.app_args(args[2]);
-                self.st.is_const_of(f, k.inst_pow_nat) && xs.len() == 2 && self.st.is_const_of(xs[1], k.inst_nat_pow_nat)
+                let (f, xs) = self.match_expr(args[2]);
+                self.st.is_const_of(f, k.inst_pow_nat) && xs.len() == 2 && is(self, xs[1], k.inst_nat_pow_nat)
             } => ('^', args[3], args[4]),
             6 if c == k.hadd && is_h(self, args[3], k.inst_hadd, k.inst_add_nat) => ('+', args[4], args[5]),
             6 if c == k.hsub && is_h(self, args[3], k.inst_hsub, k.inst_sub_nat) => ('-', args[4], args[5]),
@@ -2021,9 +2062,9 @@ impl Meta {
             6 if c == k.hdiv && is_h(self, args[3], k.inst_hdiv, k.inst_div_nat) => ('/', args[4], args[5]),
             6 if c == k.hmod && is_h(self, args[3], k.inst_hmod, k.inst_mod_nat) => ('%', args[4], args[5]),
             6 if c == k.hpow && {
-                let (f, xs) = self.st.app_args(args[3]);
-                let (g, ys) = if xs.len() == 3 { self.st.app_args(xs[2]) } else { (f, Vec::new().into()) };
-                self.st.is_const_of(f, k.inst_hpow) && xs.len() == 3 && self.st.is_const_of(g, k.inst_pow_nat) && ys.len() == 2 && self.st.is_const_of(ys[1], k.inst_nat_pow_nat)
+                let (f, xs) = self.match_expr(args[3]);
+                let (g, ys) = if xs.len() == 3 { self.match_expr(xs[2]) } else { (f, Vec::new().into()) };
+                self.st.is_const_of(f, k.inst_hpow) && xs.len() == 3 && self.st.is_const_of(g, k.inst_pow_nat) && ys.len() == 2 && is(self, ys[1], k.inst_nat_pow_nat)
             } => ('^', args[4], args[5]),
             _ => return None,
         };
@@ -2053,11 +2094,11 @@ impl Meta {
     }
     /// Lean's `mkOffset`: `e + k` as `HAdd.hAdd Nat Nat Nat (instHAdd Nat instAddNat) e k`, `k`
     /// itself when `e` evaluates to zero.
-    pub(crate) fn mk_offset(&mut self, e: Expr, k: u64) -> Expr {
-        if k == 0 {
+    pub(crate) fn mk_offset(&mut self, e: Expr, k: BigUint) -> Expr {
+        if k == BigUint::ZERO {
             return e;
         }
-        let lit = self.mk_nat_lit(BigUint::from(k));
+        let lit = self.mk_nat_lit(k);
         if self.eval_nat(e).is_some_and(|v| v == BigUint::default()) {
             return lit;
         }
@@ -2103,7 +2144,7 @@ impl Meta {
                     if !is_nat(self, s)? {
                         return Ok(LB::Undef);
                     }
-                    if v >= BigUint::from(k1) {
+                    if v >= k1 {
                         let lit = self.mk_nat_lit(v - k1);
                         Ok(lb(self.defeq(s1, lit)?))
                     } else {
@@ -2117,7 +2158,7 @@ impl Meta {
                     if !is_nat(self, t)? {
                         return Ok(LB::Undef);
                     }
-                    if v >= BigUint::from(k2) {
+                    if v >= k2 {
                         let lit = self.mk_nat_lit(v - k2);
                         Ok(lb(self.defeq(lit, t1)?))
                     } else {
@@ -2622,10 +2663,13 @@ impl Meta {
         if let Some(s2) = self.unstuck(s)? {
             return self.defeq(t, s2);
         }
-        if !self.cfg.no_unification_hints
-            && !(self.info.unification_hints.entries.is_empty() && self.unification_hint_scope.is_empty() && self.hint_overlay.is_none())
-        {
-            return Ok(self.try_unification_hints(t, s)? || self.try_unification_hints(s, t)?);
+        if !self.cfg.no_unification_hints {
+            if !matches!(self.st.get(t), E::MVar(_)) || !matches!(self.st.get(s), E::MVar(_)) {
+                self.synth.deps.hints = true;
+            }
+            if !(self.info.unification_hints.entries.is_empty() && self.unification_hint_scope.is_empty() && self.hint_overlay.is_none()) {
+                return Ok(self.try_unification_hints(t, s)? || self.try_unification_hints(s, t)?);
+            }
         }
         Ok(false)
     }
@@ -2958,7 +3002,7 @@ mod tests {
         assert!(m.assign_epoch > epoch_before);
         assert_eq!(m.state_id(), state_before);
         let key = (m.defeq_key(lhs, rhs), m.lctx, m.depth, m.level_assign_depth);
-        assert_eq!(m.caches.defeq_local.values.get(&key), Some(&(state_before, false)));
+        assert_eq!(m.caches.defeq_local.values.get(&key), Some(&(state_before, Verdict { equal: false, hints: true, searches: None })));
 
         // Rolling back past `id := zero` and assigning `id := one` must NOT reuse the old state_id.
         m.restore(saved);
@@ -3050,7 +3094,7 @@ mod tests {
         m.st.pool.give(seen); seen = m.st.pool.take();
         assert!(!m.ca_quick(ni, cb, &[], false, t, &mut seen));
         m.st.pool.give(seen); seen = m.st.pool.take();
-        m.set_assignment(ni, a);
+        m.assign(ni, a);
         assert!(!m.ca_quick(u32::MAX, cb, &[], false, t, &mut seen));
         m.st.pool.give(seen);
         assert_eq!(m.dq.assignment_scopes.get(cb, e.0), Some(true));

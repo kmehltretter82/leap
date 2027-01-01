@@ -101,6 +101,7 @@ theorem input_new_worldAgreesC {threads : core.num.nonzero.NonZero Usize core.nu
   obtain ⟨dg, _, hnew⟩ := bind_eq_ok hnew
   obtain ⟨s, _, hnew⟩ := bind_eq_ok hnew
   obtain ⟨_, _, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨_, _, hnew⟩ := bind_eq_ok hnew
   obtain ⟨c, hc, hnew⟩ := bind_eq_ok hnew
   simp only [lift, alloc.sync.Arc.new, node_memo.NodeMemo.Insts.CoreDefaultDefault.default, bind_ok] at hnew
   obtain ⟨hm, _, hnew⟩ := bind_eq_ok hnew

@@ -3,6 +3,7 @@
 //! what the run leaves (`Leap.Out`).
 #![forbid(unsafe_code)]
 use crate::elab::lean_meta::lend::Lend as _;
+use std::sync::Arc;
 use super::{state, syntax, MetaHost};
 use crate::core::Core;
 use crate::elab::hygiene::QuotationScope;
@@ -52,17 +53,8 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
         let pos = rt.elab().command_pos;
         drop(calls::set_command_pos(rt, Obj::<Nat>::small(pos as usize), Erased)?);
     }
-    // Lean code can inspect a local's type or let value even when the expression it
-    // received contains only the free variable. Project assignments reachable there too.
-    let el = rt.elab();
-    let locals = el.m.ctx_fvars(input.lctx);
     let mut roots = std::borrow::Cow::Borrowed(input.roots);
-    for &local in &locals {
-        let decl = el.m.fdecl(local);
-        for term in std::iter::once(decl.ty).chain(decl.val) {
-            if el.m.st_ref().ex.has_any_mvar(term) { roots.to_mut().push(term); }
-        }
-    }
+    state::local_roots(&rt.elab().m, input.lctx, |term| roots.to_mut().push(term));
     if !input.command {
         super::postponed::extend_roots(&mut rt.elab().m, &mut roots);
     }
@@ -73,21 +65,64 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
     let opts = super::options::caller(rt)?;
     let module_n = rt.elab().module;
     // Lean code's `mainModule` is its quotation context.
-    let qctx = crate::elab::hygiene::quot_context(&mut rt.elab().m.st().names, module_n);
+    let qctx = crate::elab::hygiene::quot_context(module_n);
     let main_module = syntax::lean_name_owned(&mut rt.host, qctx);
-    let ns = rt.elab().scope.ns;
+    let ns = rt.elab().command.scope.ns;
     let ns = syntax::lean_name_owned(&mut rt.host, ns);
-    let opens = rt.elab().scope.opens.clone();
+    let opens = rt.elab().command.scope.opens.clone();
     let opens = super::scopes::open_decls_cached(&mut rt.host, &opens);
     let (curr, next) = scope.current_and_next();
-    // Diagnostic/linter frames use a disjoint run-ID space so whether they run in-place or deferred
-    // never shifts elaboration `rt.host.runs` (and thus `_uniq` IDs persisted in extensions like Verso docstrings).
+    // Diagnostic/linter frames, isolated realization scopes, and top-level async theorem proof bodies each use a
+    // disjoint run-ID space so neither deferred vs sync linting, on-demand realizations, nor inline vs proof-reader
+    // scheduling shifts elaboration `rt.host.runs` or a proof body's own `_uniq` names.
     let lmvars = rt.elab().m.num_lmvars() as u32;
     let run_id = if rt.host.in_diagnostic_run > 0 {
         rt.host.diagnostic_runs += 1;
         let id = DIAGNOSTIC_RUN_BASE + rt.host.diagnostic_runs;
-        assert!(id < DIAGNOSTIC_RUN_LIMIT, "diagnostic Lean run counter overflow");
+        assert!(id < REALIZE_RUN_BASE, "diagnostic Lean run counter overflow");
         rt.host.diagnostic_run_lmvar_counts.push(lmvars);
+        id
+    } else if let Some(scope) = rt.host.realize_scope.as_ref() {
+        let (depth, local) = {
+            let mut scope = scope.borrow_mut();
+            scope.runs += 1;
+            let depth = scope.depth;
+            let local = scope.runs;
+            if depth <= REALIZE_MAX_DEPTH && local <= REALIZE_DEPTH_STRIDE {
+                scope.lmvar_counts.push(lmvars);
+            }
+            (depth, local)
+        };
+        if depth <= REALIZE_MAX_DEPTH && local <= REALIZE_DEPTH_STRIDE {
+            REALIZE_RUN_BASE + (depth - 1) * REALIZE_DEPTH_STRIDE + (local - 1)
+        } else {
+            rt.host.realize_overflow_runs += 1;
+            if rt.host.realize_overflow_runs == 1 {
+                eprintln!("warning: isolated-scope Lean run ID overflow (depth={depth}, local={local}); falling back to shared overflow range");
+            }
+            let id = REALIZE_OVERFLOW_BASE + rt.host.realize_overflow_runs - 1;
+            assert!(id < PROOF_RUN_BASE, "realization Lean run counter overflow");
+            rt.host.proof_run_lmvar_counts.insert(id, lmvars);
+            id
+        }
+    } else if let Some(epoch) = rt.host.proof_run_epoch {
+        let local = {
+            let count = rt.host.proof_run_counts.entry(epoch).or_insert(0);
+            *count += 1;
+            *count
+        };
+        let id = if (epoch as usize) <= PROOF_RUN_MAX_EPOCHS && local <= PROOF_RUN_STRIDE {
+            PROOF_RUN_BASE + (epoch as usize - 1) * PROOF_RUN_STRIDE + (local - 1)
+        } else {
+            rt.host.proof_overflow_runs += 1;
+            if rt.host.proof_overflow_runs == 1 {
+                eprintln!("warning: proof-body Lean run ID overflow (epoch={epoch}, local={local}); falling back to shared overflow range");
+            }
+            let id = PROOF_RUN_OVERFLOW_BASE + rt.host.proof_overflow_runs - 1;
+            assert!(id < PROOF_RUN_LIMIT, "proof Lean run counter overflow");
+            id
+        };
+        rt.host.proof_run_lmvar_counts.insert(id, lmvars);
         id
     } else {
         rt.host.runs += 1;
@@ -105,7 +140,7 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
         crate::name::Name::ANON => Obj::none(),
         n => Obj::some(syntax::lean_name_owned(&mut rt.host, n)),
     };
-    let names = if input.command && input.lctx == crate::meta::Ctx(0) { rt.elab().scope.univs.clone() } else { rt.elab().level_names.clone() };
+    let names = if input.command && input.lctx == crate::meta::Ctx(0) { rt.elab().command.scope.univs.clone() } else { rt.elab().level_names.clone() };
     let levels = encode_levels(rt, &names);
     let autos = match rt.elab().auto_bound.clone() {
         None => Obj::none(),
@@ -113,10 +148,10 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
     };
     // `Term.Context.sectionFVars`: the section variables among the frame's locals. A local `instantiateLCtxMVars`
     // redeclared is an alias of the section variable's free variable, the same `FVarId`.
-    let section: Vec<(crate::name::Name, Expr)> = {
+    let section: Vec<(crate::name::Name, Expr)> = if rt.elab().section_fvars.is_empty() { Vec::new() } else {
         let e = rt.elab();
         let st = e.m.st_ref();
-        let locals: rustc_hash::FxHashSet<u32> = locals.into_iter().map(|x| st.fvar_root(x)).collect();
+        let locals: rustc_hash::FxHashSet<u32> = e.m.ctx_fvars(input.lctx).into_iter().map(|x| st.fvar_root(x)).collect();
         e.section_fvars.iter().copied()
             .filter(|&(_, x)| matches!(st.get(x), crate::expr::E::FVar(id) if locals.contains(&st.fvar_root(id))))
             .collect()
@@ -125,7 +160,7 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
         .map(|(n, e)| Obj::pair(syntax::lean_name_owned(&mut rt.host, n), super::boundary::lean_expr(&mut rt.host, e))).collect::<Vec<_>>().into_iter());
     let (var_decls, var_uids) = section_variables(rt);
     let e = rt.elab();
-    let flags = [e.may_postpone, e.err_to_sorry, e.heed_elab_as_elim, e.save_rec_app_syntax, e.in_pattern, e.scope.noncomputable, e.scope.meta, e.scope.public, e.scope.expose, e.exporting(), e.check_deprecated,
+    let flags = [e.may_postpone, e.err_to_sorry, e.heed_elab_as_elim, e.save_rec_app_syntax, e.in_pattern, e.command.scope.noncomputable, e.command.scope.meta, e.command.scope.public, e.command.scope.expose, e.exporting(), e.check_deprecated,
         e.ignore_tc_failures, e.holes_as_synthetic_opaque];
     let env = super::env::environment(rt, module_n)?.into_obj();
     // SAFETY: the trace classes and the frame's reference syntax, owned.
@@ -137,18 +172,18 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
     let fixed = fixed_array(rt, &fixed)?;
     // `Scope.header`, `includedVars`, `omittedVars`, and for a command the scopes around this one.
     let header = Obj::<Str>::string_of(&super::scopes::current_header_string(rt));
-    let (includes, omits) = { let s = &rt.elab().scope; (s.includes.clone(), s.omits.clone()) };
+    let (includes, omits) = { let s = &rt.elab().command.scope; (s.includes.clone(), s.omits.clone()) };
     let includes = name_list(rt, &includes);
     let omits = name_list(rt, &omits);
     let outer = if input.command { super::scopes::outer(rt)? } else { Obj::list_of(std::iter::empty()) };
     let depth = rt.elab().m.recursion_depth();
-    let max_depth = depth.limit.map_or(Obj::none(), |n| Obj::some(Obj::<Nat>::small(n as usize)));
+    let max_depth = depth.limit.map_or(Obj::none(), |n| Obj::some(Obj::<Nat>::of_u64(n)));
     let postponed = if input.command { Vec::new() } else { rt.elab().m.postponed_levels().to_vec() };
     let postponed = super::postponed::encode(rt, &postponed, None)?;
     let [p, ep, el, ra, ip, nc, me, pu, ex, xp, cd, tc, ho] = flags;
-    calls::mk_frame_spec(rt, env, opts, traces, main_module, ns, opens, Obj::<Nat>::small(curr), Obj::<Nat>::small(next), prefix,
+    calls::mk_frame_spec(rt, env, opts, traces, main_module, ns, opens, Obj::<Nat>::of_u64(curr), Obj::<Nat>::of_u64(next), prefix,
         Obj::<Nat>::small(first_name), ref_stx, lctx, insts, mctx, config_key, decl_name, levels, autos, section, var_decls, var_uids,
-        macro_stack, fixed, header, includes, omits, outer, Obj::<Nat>::small(depth.current as usize), max_depth, postponed,
+        macro_stack, fixed, header, includes, omits, outer, Obj::<Nat>::of_u64(depth.current), max_depth, postponed,
         p, ep, el, ra, ip, nc, me, pu, ex, xp, cd, tc, ho)
 }
 
@@ -188,7 +223,7 @@ pub(super) fn decode_levels<C: Core>(rt: &mut Rt<H<C>>, list: Ref<'_, List<lean:
 /// Lean's `runTermElabM` elaborates. Frames of one scope share them, and extending a scope's variables reuses the
 /// already-converted prefix.
 fn section_variables<C: Core>(rt: &mut Rt<MetaHost<C>>) -> (Obj<Array<lean::Syntax>>, Obj<Array<lean::Name>>) {
-    let (decls, uids) = { let s = &rt.elab().scope; (s.var_decls.clone(), s.var_uids.clone()) };
+    let (decls, uids) = { let s = &rt.elab().command.scope; (s.var_decls.clone(), s.var_uids.clone()) };
     let arrays = section_variables_of(rt, &decls, &uids);
     rt.host.section_vars = Some(((decls, uids), arrays.clone()));
     arrays
@@ -203,11 +238,11 @@ pub(super) fn section_variables_of<C: Core>(
     let mut us: Vec<Obj<lean::Name>> = Vec::with_capacity(uids.len());
     let mut prefix = 0;
     if let Some(((k, u), (cached_ds, cached_us))) = &rt.host.section_vars {
-        if u.as_slice() == uids && k.len() == decls.len() && k.iter().zip(decls).all(|(a, b)| std::rc::Rc::ptr_eq(&a.0, &b.0) && a.1 == b.1) {
+        if u.as_slice() == uids && k.len() == decls.len() && k.iter().zip(decls).all(|(a, b)| Arc::ptr_eq(&a.0, &b.0) && a.1 == b.1) {
             return (cached_ds.clone(), cached_us.clone());
         }
         prefix = k.iter().zip(decls).zip(u.iter().zip(uids))
-            .take_while(|((a, b), (ua, ub))| std::rc::Rc::ptr_eq(&a.0, &b.0) && a.1 == b.1 && ua == ub)
+            .take_while(|((a, b), (ua, ub))| Arc::ptr_eq(&a.0, &b.0) && a.1 == b.1 && ua == ub)
             .count();
         for i in 0..prefix {
             ds.push(cached_ds.borrow().get(i).expect("cached section var decl").to_owned());
@@ -247,27 +282,26 @@ impl<T> Ran<T> {
 
 /// The `_uniq` indices of each Lean run: run `R` names from `R * RUN_NAMES`.
 pub(super) const RUN_NAMES: usize = 1 << 32;
-/// Disjoint run-ID range `[DIAGNOSTIC_RUN_BASE + 1, DIAGNOSTIC_RUN_LIMIT)` for diagnostic/linter frames,
-/// keeping `(id * RUN_NAMES)` strictly above elaboration runs (`< 2^60`) and below info-conversion names (`>= 2^62`).
+/// Disjoint run-ID range `[DIAGNOSTIC_RUN_BASE + 1, REALIZE_RUN_BASE)` for diagnostic/linter frames,
+/// keeping `(id * RUN_NAMES)` strictly above elaboration runs (`< 2^60`).
 pub(super) const DIAGNOSTIC_RUN_BASE: usize = 1 << 28;
-const DIAGNOSTIC_RUN_LIMIT: usize = 1 << 30;
-
-/// Share `Core.State.nextMacroScope` with the native elaborator across a callback.
-pub(super) fn take_macro_scope(state: Ref<'_, lean_rt::view::StRef<lean::CoreState>>) -> R<()> {
-    super::advance_macro_scope(state.get_owned().borrow().next_macro_scope())
-}
-
-pub(super) fn give_macro_scope<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, lean_rt::view::StRef<lean::CoreState>>) -> R<()> {
-    let next = Obj::<lean_rt::view::Nat>::small(crate::elab::hygiene::next_scope() as usize);
-    if state.get_owned().borrow().next_macro_scope().same(next.borrow()) {
-        return Ok(());
-    }
-    state.modify(rt, |st| {
-        let mut st = st.into_mut();
-        st.set_next_macro_scope(next);
-        (st.into_obj(), ())
-    })
-}
+/// Disjoint run-ID range `[REALIZE_RUN_BASE, PROOF_RUN_BASE)` (`2^27` IDs) for isolated realization scopes:
+/// - `[REALIZE_RUN_BASE, REALIZE_OVERFLOW_BASE)` (`2^26` IDs): partitioned by nesting depth
+///   (`REALIZE_MAX_DEPTH = 1_024` × `REALIZE_DEPTH_STRIDE = 2^16`), with each scope owning an `Rc<RefCell<_>>`
+///   counter shared with tasks it spawns so neither earlier realizations nor nested scopes shift or repeat IDs.
+/// - `[REALIZE_OVERFLOW_BASE, PROOF_RUN_BASE)` (`2^26` IDs): shared overflow tail logged on first hit.
+pub(super) const REALIZE_RUN_BASE: usize = (1 << 28) + (1 << 27);
+pub(super) const REALIZE_DEPTH_STRIDE: usize = 1 << 16;
+const REALIZE_MAX_DEPTH: usize = 1 << 10;
+pub(super) const REALIZE_OVERFLOW_BASE: usize = REALIZE_RUN_BASE + REALIZE_MAX_DEPTH * REALIZE_DEPTH_STRIDE;
+/// Disjoint run-ID range `[PROOF_RUN_BASE, PROOF_RUN_LIMIT)` for top-level asynchronous theorem proof bodies,
+/// keeping `(id * RUN_NAMES)` below info-conversion names (`>= 2^62`) and independent of inline vs proof-reader
+/// scheduling.
+pub(super) const PROOF_RUN_BASE: usize = 1 << 29;
+pub(super) const PROOF_RUN_STRIDE: usize = 1 << 14;
+pub(super) const PROOF_RUN_MAX_EPOCHS: usize = 32_000;
+const PROOF_RUN_OVERFLOW_BASE: usize = PROOF_RUN_BASE + PROOF_RUN_MAX_EPOCHS * PROOF_RUN_STRIDE;
+const PROOF_RUN_LIMIT: usize = 1 << 30;
 
 /// Take up the `EST.Out.ok (Out α)` a runner returns (`r`, owned) of a run that started in environment `env0` and at
 /// constants epoch `epoch0`: the next macro scope, the constants the run dropped, what the run's Lean code changed in the
@@ -289,7 +323,7 @@ pub(super) fn finish<C: Core, T>(
     };
     drop(r);
     let out_ref = out.borrow();
-    super::advance_macro_scope(out_ref.next_macro_scope())?;
+    super::set_macro_scope(out_ref.next_macro_scope())?;
     finish_environment(rt, env0, out_ref.env(), epoch0)?;
     state::sync(rt, out_ref.mctx())?;
     let levels = super::postponed::decode(rt, out_ref.postponed())?;
@@ -320,6 +354,8 @@ pub(super) fn finish_environment<C: Core>(rt: &mut Rt<H<C>>, env0: &super::env::
             let view = super::env::hidden_constants(rt, checked.epoch());
             rt.elab().m.engine().refresh_branch_view(view);
         }
+    } else {
+        super::layers::restore_frame_selection(rt).map_err(lean_rt::interp::Trap)?;
     }
     if super::file_build() && rt.host.realizing.is_empty() && !env0.ref_handle().same(env) {
         let recs = super::take_up_environment(rt, env0, env, None).map_err(lean_rt::interp::Trap)?;

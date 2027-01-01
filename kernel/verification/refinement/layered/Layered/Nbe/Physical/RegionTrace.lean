@@ -28,6 +28,8 @@ inductive Head (s : Input) (xs : List Source) : nbe.Head → nbe.region.EvacHead
   | var {lv ty vr} : Planned s.vals (ValueAt xs) ty vr → Head s xs (.Var lv ty) (.Var lv vr)
   | proj {n i r vr} : Planned s.vals (ValueAt xs) r vr → Head s xs (.Proj n i r) (.Proj n i vr)
   | stuck {f vf} : Planned s.vals (ValueAt xs) f vf → Head s xs (.Stuck f) (.Stuck vf)
+  | letVal {v tv rv rtv} : Planned s.vals (ValueAt xs) v rv → Planned s.vals (ValueAt xs) tv rtv →
+      Head s xs (.Let v tv) (.Let rv rtv)
   | localHead {i} : Head s xs (.Local i) (.Local i)
   | const {n ls c} : Head s xs (.Const n ls c) (.Const n ls c)
 
@@ -152,13 +154,13 @@ def Built (s : Input) (items : alloc.vec.Vec nbe.region.EvacItem)
 
 /-- Chasing dense frame cells can only add work. The borrowed store is returned intact. -/
 theorem dense_store
-    {t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4
+    {t s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 spineSearch retry o3 b4 o4
     live_root_count vals_mark envs_mark substs_mark frames items nats val_map env_map subst_map seen_vals
     seen_envs pending_stamps evacuated_vals s1 pass_roots extra_roots pass collect_stamps root i6 e b5 i7
     en start «end» s2 i8} :
     ∀ iter work out after,
-      nbe.region.Engine.evacuate_loop0_loop0_loop0_loop1 iter t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2
-      i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 live_root_count vals_mark envs_mark substs_mark frames items
+      nbe.region.Engine.evacuate_loop0_loop0_loop0_loop1 iter t s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2
+      i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 spineSearch retry o3 b4 o4 live_root_count vals_mark envs_mark substs_mark frames items
       nats val_map env_map subst_map seen_vals seen_envs pending_stamps work evacuated_vals s1 pass_roots
       extra_roots pass collect_stamps root i6 e b5 i7 en start «end» s2 i8 = ok (out, after) → after = s1
       := by
@@ -180,13 +182,13 @@ theorem dense_store
 
 /-- The same read-only guarantee holds for a multi-cell sparse frame. -/
 theorem pruned_store
-    {t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4
+    {t s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 spineSearch retry o3 b4 o4
     live_root_count vals_mark envs_mark substs_mark frames items nats val_map env_map subst_map seen_vals
     seen_envs pending_stamps evacuated_vals s1 pass_roots extra_roots pass collect_stamps root i6 e b5 i7
     en start «end» s2 ei i8} :
     ∀ iter work out after,
-      nbe.region.Engine.evacuate_loop0_loop0_loop0_loop2 iter t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2
-      i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 live_root_count vals_mark envs_mark substs_mark frames items
+      nbe.region.Engine.evacuate_loop0_loop0_loop0_loop2 iter t s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2
+      i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 spineSearch retry o3 b4 o4 live_root_count vals_mark envs_mark substs_mark frames items
       nats val_map env_map subst_map seen_vals seen_envs pending_stamps work evacuated_vals s1 pass_roots
       extra_roots pass collect_stamps root i6 e b5 i7 en start «end» s2 ei i8 = ok (out, after) → after =
       s1 := by

@@ -11,7 +11,7 @@ use std::rc::Rc;
 #[derive(Debug)]
 enum T {
     Node(String, Vec<T>),
-    Atom(Rc<str>),
+    Atom(std::sync::Arc<str>),
     Ident(String),
     Hole(String),
     Splice(String),
@@ -123,7 +123,7 @@ impl<C: Core> Elab<C> {
                 vec![Syntax::with_info(Node::Node(kind, args), info)]
             }
             T::Atom(a) => vec![Syntax::with_info(Node::Atom(a.clone()), info)],
-            T::Ident(n) => vec![Syntax::with_info(Node::Ident(self.m.st().names.of(n), Vec::new()), info)],
+            T::Ident(n) => vec![Syntax::with_info(Node::Ident(self.m.st().names.of(n), crate::syntax::IdentMeta::EMPTY), info)],
             T::Hole(x) => match find(x) {
                 Bind::One(s) => vec![s.clone()],
                 Bind::Many(_) => panic!("template: ${x} is a list"),

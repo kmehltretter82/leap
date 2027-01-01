@@ -269,7 +269,6 @@ fn discrimination_tree_match_counts_the_keys_it_computes() {
         let mut trie = super::discr::Trie::new();
         let path = m.dt_path(e, false).unwrap();
         trie.insert(&path, 0);
-        trie.prepare_reads();
         m.caches.dt_key.clear();
         let before = by_path();
         assert_eq!(m.dt_get_match(&trie, e).unwrap(), vec![0]);
@@ -291,19 +290,17 @@ fn a_discrimination_tree_match_ignores_invisible_entries_of_other_modules() {
     let vis_inst = m.n("vis_inst");
     let inv_inst = m.n("inv_inst");
     m.info.instances.push(crate::info::InstEntry {
-        name: vis_inst, class, prio: 1000.into(), synth_order: std::rc::Rc::new(Vec::new()), scope: None, module: 0,
+        name: vis_inst, class, prio: 1000.into(), synth_order: std::sync::Arc::new(Vec::new()), scope: None, module: 0,
     });
     m.info.instances.push(crate::info::InstEntry {
-        name: inv_inst, class, prio: 1000.into(), synth_order: std::rc::Rc::new(Vec::new()), scope: None, module: 1,
+        name: inv_inst, class, prio: 1000.into(), synth_order: std::sync::Arc::new(Vec::new()), scope: None, module: 1,
     });
     m.info.set_instance_view(&m.st.names, |module, _| module == 0);
     let mut alone = super::discr::InstTrie::new();
     alone.insert(&vis_path, 0);
-    alone.prepare_reads();
     let mut crowded = super::discr::InstTrie::new();
     crowded.insert(&vis_path, 0);
     crowded.insert(&inv_path, 1);
-    crowded.prepare_reads();
     let count = |m: &mut Meta, trie: &super::discr::InstTrie| {
         m.caches.dt_key.clear();
         let before = by_path();
@@ -473,6 +470,35 @@ fn instantiate_mvars_direct_units_grow_with_term_depth() {
     }
 }
 
+/// Pass 1 of each of many nested goals' assignments, one after the other, visits the goals below only once in all.
+#[test]
+fn pass1_of_each_nested_goal_is_linear_in_all() {
+    let visits = |depth: u32| {
+        let mut m = meta();
+        let nat = m.st.cnst(m.k.nat, &[]);
+        let zero = m.st.nat_lit(0);
+        let (mut e, mut pendings) = (zero, Vec::new());
+        for _ in 0..depth {
+            let x = m.push_local_raw(Name::ANON, nat, None, BI::Default);
+            let (d, p, a) = (m.new_mvar(nat, MKind::SyntheticOpaque), m.new_mvar(nat, MKind::SyntheticOpaque), m.new_mvar(nat, MKind::Natural));
+            let (E::MVar(id), E::MVar(pending), E::MVar(assigned)) = (m.st.get(d), m.st.get(p), m.st.get(a)) else { unreachable!() };
+            m.assign_delayed(id, vec![m.fvar_id(x)], pending);
+            m.assign(assigned, x);
+            let e1 = m.st.app(e, a);
+            m.assign(pending, e1);
+            pendings.push(p);
+            e = m.st.app(d, zero);
+        }
+        let before = by_path();
+        for &p in pendings.iter().rev() {
+            m.instantiate_direct_pass1(p);
+        }
+        since(before, Path::Traverse)
+    };
+    let (short, long) = (visits(50), visits(200));
+    assert!(long <= 5 * short, "{short} {long}");
+}
+
 /// Canonical shape-key hashing (`ShapeKeys::key`) counts traversal units growing with term depth (G4).
 #[test]
 fn shape_key_units_grow_with_term_depth() {
@@ -544,6 +570,49 @@ fn omega_units_grow_with_constraint_elimination() {
     let small = solve(10);
     let large = solve(25);
     assert!(small >= 10 && large > small, "{small} {large}");
+}
+
+#[test]
+fn header_units_follow_the_inspected_prefix() {
+    use crate::build::plan::{parse_header, same_header_input};
+    for (input, expected, error) in [
+        (String::new(), 0, false),
+        (format!("module public {}imporX A", " ".repeat(111)), 3, false),
+        (format!("{}import 1", " ".repeat(60)), 2, true),
+    ] {
+        let before = by_path();
+        assert_eq!(parse_header(&input, |_, _, _, _| ()).is_err(), error);
+        assert_eq!(since(before, Path::Scan), expected);
+    }
+    let source = "module\npublic meta imporX A";
+    let (_, _, read) = parse_header(source, |_, _, _, _| ()).unwrap();
+    assert!(!same_header_input(source.as_bytes(), b"module\npublic meta import A", read));
+    assert!(same_header_input(source.as_bytes(), b"module\npublic meta imporX B", read));
+    for (offset, expected) in [(64, 2), (128, 3)] {
+        let a = [b'a'; 129];
+        let mut b = a;
+        b[offset] = b'b';
+        let before = by_path();
+        assert!(!same_header_input(&a, &b, a.len()));
+        assert_eq!(since(before, Path::Compare), expected);
+    }
+    for n in [64, 640] {
+        let mut text = " ".repeat(n) + "def a := 0";
+        let before = by_path();
+        parse_header(&text, |_, _, _, _| ()).unwrap();
+        assert_eq!(since(before, Path::Scan), 1 + n as u64 / 64);
+        let copy = text.clone();
+        let before = by_path();
+        assert!(same_header_input(text.as_bytes(), copy.as_bytes(), text.len()));
+        assert_eq!(since(before, Path::Compare), 1 + n as u64 / 64);
+        let before = by_path();
+        assert!(same_header_input(text.as_bytes(), text.as_bytes(), text.len()));
+        assert!(!same_header_input(text.as_bytes(), b"", text.len()));
+        assert_eq!(since(before, Path::Compare), 0);
+        text.replace_range(0..1, "-");
+        assert!(!same_header_input(text.as_bytes(), copy.as_bytes(), text.len()));
+        assert_eq!(since(before, Path::Compare), 1);
+    }
 }
 
 /// R1 of ideas/heartbeats.md, measured in isolation: each path's instructions per unit on its G4 case, at two sizes to
@@ -682,6 +751,21 @@ fn r1_cases() {
         let goal = instance_chain(&mut m, n);
         Box::new(move || assert!(m.synth_instance(goal).unwrap().is_some()))
     });
+    // Scan the import grammar without constructing Lean objects, whose allocations count separately.
+    measure(Path::Scan, [5_000, 50_000], &mut |n| {
+        let input = "import Data.List.Basic\nimport Data.Array.Basic\n".repeat(n as usize);
+        Box::new(move || {
+            let header = crate::build::plan::parse_header(&input, |parts, _, _, _| parts.len()).unwrap();
+            std::hint::black_box(header);
+        })
+    });
+    measure(Path::Compare, [5_000, 50_000], &mut |n| {
+        let input = vec![b'x'; 64 * n as usize];
+        let copy = input.clone();
+        Box::new(move || assert!(crate::build::plan::same_header_input(&input, &copy, input.len())))
+    });
+    measure(Path::SyntaxVisit, [512, 4_096], &mut crate::elab::lean_meta::syntax_visit_case);
+    measure(Path::GuardChar, [1_024, 16_384], &mut crate::elab::lean_meta::guard_char_case);
     for p in crate::units::PATHS {
         if let Some(c) = cost[p as usize] {
             println!("r1 cost {:8} {c:9.1}", p.name());
@@ -703,6 +787,44 @@ fn a_view_shared_synthesis_state_comes_back_through_the_exported_view() {
     m.switch_view(View::Exported);
     m.switch_view(View::Public);
     assert_eq!(m.xcands.hits, 7);
+}
+
+/// Non-exporting and kernel lookups must still see a public unexposed definition's body while
+/// the native elaborator is inside `View::Public` or `View::Exported`.
+#[test]
+fn non_exporting_and_kernel_lookups_ignore_native_public_and_exported_views() {
+    let mut m = meta();
+    let mod_name = m.st.names.of("PublicViewTest");
+    let mut modules = crate::modules::Modules::empty();
+    let idx = modules.add_module(mod_name, &[], true);
+    modules.current = Some(idx);
+    m.modules = Some(modules);
+    let prop = m.st.prop();
+    let ty = m.st.pi(Name::ANON, crate::expr::BI::Default, prop, prop);
+    let b0 = m.st.bvar(0);
+    let val = m.st.lam(Name::ANON, crate::expr::BI::Default, prop, b0);
+    let unexposed = m.st.names.of("PublicViewTest.unexposedDef");
+    let priv_name = m.st.names.of("_private.PublicViewTest.0.privDef");
+    for (name, export) in [(unexposed, crate::modules::Exported::Axiom), (priv_name, crate::modules::Exported::Absent)] {
+        m.add_const(Const {
+            name,
+            lparams: vec![],
+            ty,
+            kind: Kind::Def { value: val, hints: Hints::Regular(0), all: crate::env::Block::Alone, partial: false },
+            unsafe_: false,
+        }, export);
+    }
+
+    for view in [View::Public, View::Exported] {
+        m.switch_view(view);
+        assert!(!m.find(unexposed).unwrap().has_value(), "native find in {view:?} sees unexposed def as axiom");
+        assert!(m.find_non_exporting(unexposed).unwrap().has_value(), "find_non_exporting in {view:?} sees body");
+        assert!(m.find_kernel(unexposed).unwrap().has_value(), "find_kernel in {view:?} sees body");
+        assert!(m.find_non_exporting(priv_name).unwrap().has_value(), "find_non_exporting in {view:?} sees private def");
+        assert!(m.find_kernel(priv_name).unwrap().has_value(), "find_kernel in {view:?} sees private def");
+        assert!(m.contains_kernel(priv_name), "contains_kernel in {view:?} sees private def");
+    }
+    assert!(m.find(priv_name).is_none(), "native find in View::Exported hides private def");
 }
 
 /// Asking for a pending `decide +kernel` check without an active kernel must record `kernel_missed`,

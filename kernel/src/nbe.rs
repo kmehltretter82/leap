@@ -31,6 +31,8 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::sync::Arc;
 
+use wide::WideReads;
+
 /// Zero-sized error marker returned on the hot path; the payload lives in `Engine::failure`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Fail;
@@ -59,6 +61,7 @@ mod diagnostic;
 mod env_index;
 mod reduction;
 mod region;
+mod wide;
 use diagnostic::{DiagnosticExpr, DiagnosticKind};
 use env_index::{EnvIndex, NeuIndex};
 
@@ -117,11 +120,8 @@ fn env_id(len: usize) -> EnvId {
 /// The next index into `Store::frame_values`, kept strictly below `ENV_LINK_LIMIT`
 /// so a frame start in `EnvNode::link` never collides with the kind tags.
 #[inline(always)]
-fn frame_id(len: usize) -> u32 {
-    match u32::try_from(len) {
-        Ok(i) if i < ENV_LINK_LIMIT => i,
-        _ => panic!("frame store exhausted"),
-    }
+fn frame_id(len: usize) -> Option<u32> {
+    if len < ENV_LINK_LIMIT as usize { Some(len as u32) } else { None }
 }
 
 /// The next index of a store table of `len` entries. Indices stay below the
@@ -227,6 +227,8 @@ enum Head {
     Var(u32, V),
     /// A local of the term-level interface; an index into `Store::locals`.
     Local(u32),
+    /// A checked `let` binding carrying its evaluated value `.0` and declared type `.1`.
+    Let(V, V),
     /// A stuck projection `s.i` out of structure `n` (whose receiver `s` may be
     /// a neutral or a non-neutral value).
     Proj(Name, u32, V),
@@ -298,6 +300,7 @@ fn head_hash(head: Head) -> u64 {
         Head::Proj(n, i, s) => (pack(3, n), pack(i, s.0)),
         Head::Const(n, l, _) => (pack(4, n), u64::from(l.0)),
         Head::Stuck(f) => (pack(5, f.0), 0),
+        Head::Let(v, ty) => (pack(6, v.0), u64::from(ty.0)),
     };
     (a.wrapping_mul(K) ^ b).wrapping_mul(K)
 }
@@ -530,6 +533,8 @@ struct LocalInfo {
 /// creates, and to the store's own universe levels. Read-back, which creates
 /// terms, is only used by the term-level interface with stores of its own.
 pub(crate) struct Store {
+    /// Immutable image verdicts, shared by a pool and its fresh limit retries.
+    seed: Option<NativeSeed>,
     /// The universe levels of values; independent of any term storage, so
     /// that a store can outlive the term snapshots it evaluated.
     u: Universes,
@@ -558,6 +563,16 @@ pub(crate) struct Store {
     complete_envs: Table<()>,
     /// Variable and value vector payloads owned by the sparse-key caches.
     sparse_bytes: usize,
+    /// A speculative check can change which reductions another job reaches.
+    /// Keep the mark with the store, including across clears that retain
+    /// signatures or native decisions.
+    pub(crate) speculative: bool,
+    /// Peak capacity of discarded passes, charged at job completion.
+    discarded_peak: usize,
+    /// Support belongs to one declaration, including its native retries.
+    wide: Option<Box<WideReads>>,
+    /// Live allocation and the high-water mark over this job.
+    support: wide::Usage,
     lists: Vec<Box<[Level]>>,
     /// Heap payload bytes owned by `lists` and `list_ids` boxed slices.
     lists_bytes: usize,
@@ -565,6 +580,7 @@ pub(crate) struct Store {
     list2: Table<List>,
     list_ids: FxHashMap<Box<[Level]>, List>,
     nats: Vec<Arc<BigUint>>,
+    nats_bytes: usize,
     nat_ids: FxHashMap<Arc<BigUint>, V>,
     substs: Vec<Subst>,
     locals: Vec<LocalInfo>,
@@ -626,9 +642,12 @@ pub(crate) struct Store {
     verdict_known: Known,
 }
 
+pub(crate) type NativeSeed = Arc<(Known, FxHashMap<Name, bool>)>;
+
 impl Default for Store {
     fn default() -> Self {
         let mut store = Self {
+            seed: None,
             u: Universes::default(),
             level_eqs: Default::default(),
             imported: Default::default(),
@@ -644,12 +663,17 @@ impl Default for Store {
             sparse_keys: Default::default(),
             complete_envs: Default::default(),
             sparse_bytes: 0,
+            speculative: false,
+            discarded_peak: 0,
+            wide: None,
+            support: wide::Usage::default(),
             lists: Default::default(),
             lists_bytes: 0,
             list1: Default::default(),
             list2: Default::default(),
             list_ids: Default::default(),
             nats: Default::default(),
+            nats_bytes: 0,
             nat_ids: Default::default(),
             substs: Default::default(),
             locals: Default::default(),
@@ -695,11 +719,19 @@ impl Default for Store {
 }
 
 impl Store {
+    pub(crate) fn finish_job_size(&mut self) -> usize {
+        let bytes = self.size().max(self.discarded_peak);
+        self.discarded_peak = 0;
+        self.support = wide::Usage::default();
+        bytes
+    }
+
     /// Start afresh, keeping what is known about constants independently of
     /// any value (relevance signatures and arithmetic authorizations) and the
     /// tables' allocations.
     pub(crate) fn clear(&mut self) {
         let Store {
+            seed: _,
             u,
             level_eqs,
             imported,
@@ -715,12 +747,17 @@ impl Store {
             sparse_keys,
             complete_envs,
             sparse_bytes,
+            speculative: _,
+            discarded_peak,
+            wide,
+            support,
             lists,
             lists_bytes,
             list1,
             list2,
             list_ids,
             nats,
+            nats_bytes,
             nat_ids,
             substs,
             locals,
@@ -775,12 +812,16 @@ impl Store {
         sparse_keys.clear();
         complete_envs.clear();
         *sparse_bytes = 0;
+        *discarded_peak = 0;
+        *wide = None;
+        *support = wide::Usage::default();
         lists.clear();
         *lists_bytes = 0;
         list1.clear();
         list2.clear();
         list_ids.clear();
         nats.clear();
+        *nats_bytes = 0;
         nat_ids.clear();
         substs.clear();
         locals.clear();
@@ -826,6 +867,8 @@ impl Store {
     /// Signatures and native authorizations refer only to declaration names.
     pub(crate) fn release_values(&mut self) {
         *self = Self {
+            seed: self.seed.take(),
+            speculative: self.speculative,
             native: std::mem::take(&mut self.native),
             signatures: std::mem::take(&mut self.signatures),
             generation: self.generation,
@@ -837,7 +880,29 @@ impl Store {
     /// This store afresh, keeping its native verdicts, which depend only on declarations installed before them: for a
     /// store that serves the checks of the next package.
     pub(crate) fn reset_keeping_verdicts(&mut self) {
-        *self = Self { native: std::mem::take(&mut self.native), verdict_known: self.verdict_known, ..Self::default() };
+        *self = Self {
+            seed: self.seed.take(),
+            speculative: self.speculative,
+            native: std::mem::take(&mut self.native),
+            verdict_known: self.verdict_known,
+            ..Self::default()
+        };
+    }
+
+    /// Start a worker with the image's verdicts, or reuse its pooled store.
+    pub(crate) fn pooled(store: Option<Self>, seed: NativeSeed) -> Self {
+        let mut store = store.unwrap_or_else(|| Self::with_verdicts(seed.0, seed.1.clone()));
+        store.seed = Some(seed);
+        store
+    }
+
+    /// Discard the worker's values and dynamic decisions before rewinding terms.
+    pub(crate) fn into_seed(self) -> Option<NativeSeed> {
+        self.seed
+    }
+
+    pub(crate) fn record_discarded_peak(&mut self, capacity: usize) {
+        self.discarded_peak = capacity;
     }
 
     /// A fresh store holding `verdicts`, checked with the engine-known names `known`.
@@ -877,7 +942,7 @@ impl Store {
     /// definitions, which no check unfolds), and on those names.
     pub(crate) fn for_context(mut self, context: &crate::synthetic::Context) -> Self {
         if self.generation.is_some_and(|g| g != context.generation) {
-            self = Self { native: std::mem::take(&mut self.native), verdict_known: self.verdict_known, ..Self::default() };
+            self.reset_keeping_verdicts();
         }
         self.keep_verdicts_for(context.known());
         self.generation = Some(context.generation);
@@ -940,6 +1005,7 @@ impl Store {
             t.size()
         }
         let Store {
+            seed: _,
             u,
             level_eqs,
             imported,
@@ -955,12 +1021,17 @@ impl Store {
             sparse_keys,
             complete_envs,
             sparse_bytes,
+            speculative: _,
+            discarded_peak: _,
+            wide: _,
+            support,
             lists,
             lists_bytes,
             list1,
             list2,
             list_ids,
             nats,
+            nats_bytes,
             nat_ids,
             substs,
             locals,
@@ -1003,7 +1074,7 @@ impl Store {
         } = self;
         let (u_base_cap, u_tail_cap) = u.levels.allocation_counts();
         let (_, um_base_cap, _, um_tail_cap) = u.map.allocation_counts();
-        (u_base_cap + u_tail_cap) * std::mem::size_of::<crate::term::Univ>()
+        let table_size = (u_base_cap + u_tail_cap) * std::mem::size_of::<crate::term::Univ>()
             + map_cap::<crate::term::Univ, Level>(um_base_cap)
             + map_cap::<crate::term::Univ, Level>(um_tail_cap)
             + map(level_eqs)
@@ -1020,6 +1091,7 @@ impl Store {
             + table(sparse_keys)
             + table(complete_envs)
             + *sparse_bytes
+            + support.peak
             + vec(lists)
             + *lists_bytes
             + table(list1)
@@ -1060,13 +1132,14 @@ impl Store {
                 .map(table)
                 .sum::<usize>()
             + map(scopes)
-            + vec(&last_scope.0)
+            + vec(&last_scope.0);
+        table_size.saturating_add(*nats_bytes)
     }
 
-    /// The bytes of live entries currently held across every value and cache
-    /// table of the store (drops back to `Store::default().live_size()` after
-    /// [`Store::clear`]).
-    pub(crate) fn live_size(&self) -> usize {
+    /// The bytes of live entries held across value and cache tables, excluding
+    /// `BigUint` limb storage in `nats`. In-check admission thresholds use this
+    /// so numeral limb accounting does not alter within-declaration behavior.
+    pub(super) fn table_live_size(&self) -> usize {
         fn vec<T>(v: &Vec<T>) -> usize {
             v.len() * std::mem::size_of::<T>()
         }
@@ -1077,6 +1150,7 @@ impl Store {
             t.live_size()
         }
         let Store {
+            seed: _,
             u,
             level_eqs,
             imported,
@@ -1092,12 +1166,17 @@ impl Store {
             sparse_keys,
             complete_envs,
             sparse_bytes,
+            speculative: _,
+            discarded_peak: _,
+            wide: _,
+            support,
             lists,
             lists_bytes,
             list1,
             list2,
             list_ids,
             nats,
+            nats_bytes: _,
             nat_ids,
             substs,
             locals,
@@ -1153,6 +1232,7 @@ impl Store {
             + table(sparse_keys)
             + table(complete_envs)
             + *sparse_bytes
+            + support.live
             + vec(lists)
             + *lists_bytes
             + table(list1)
@@ -1192,6 +1272,20 @@ impl Store {
                 .map(table)
                 .sum::<usize>()
             + map(scopes)
+    }
+
+    /// The bytes of live entries currently held across every value and cache
+    /// table of the store, plus estimated `BigUint` limb bytes in `nats`
+    /// (drops back to `Store::default().live_size()` after [`Store::clear`]).
+    pub(crate) fn live_size(&self) -> usize {
+        self.table_live_size().saturating_add(self.nats_bytes)
+    }
+
+    #[cfg(any(debug_assertions, test))]
+    pub(crate) fn expected_nats_bytes(&self) -> usize {
+        self.nats
+            .iter()
+            .fold(0usize, |acc, n| acc.saturating_add(nat_limb_bytes(n)))
     }
 }
 
@@ -1301,11 +1395,31 @@ fn numeral_bytes(n: &BigUint) -> u64 {
     if limbs == 0 { 8 } else { limbs * 8 }
 }
 
+/// Estimated heap bytes of one resident `BigUint` entry in `Store::nats` (at least 8 bytes, including zero).
+pub(super) fn nat_limb_bytes(n: &BigUint) -> usize {
+    let bytes = numeral_bytes(n);
+    if bytes > usize::MAX as u64 {
+        usize::MAX
+    } else {
+        bytes as usize
+    }
+}
+
 /// One step of conversion: a verdict, or an equivalent pair to compare next.
 enum Step {
     Done(bool),
     Next(V, V),
     Unfolded(V, V),
+}
+
+/// How an attempt compares arguments of equally headed definitions.
+/// Only a bounded comparison can request a full comparison on a new pass.
+#[derive(Clone, Copy)]
+enum SpineSearch {
+    Pooled,
+    Bounded,
+    Exhausted,
+    Full,
 }
 
 pub(crate) struct Engine<'a> {
@@ -1345,6 +1459,9 @@ pub(crate) struct Engine<'a> {
     eager: bool,
     /// When binary Nat operations compute natively.
     native: Native,
+    /// Only the first pass of a declaration can project wide keys.
+    wide_inference: bool,
+    wide_remaining: u32,
     /// The operation whose missing verdict stopped this check ([`Native::OnDemand`]).
     wanted: Option<Name>,
     /// Binder depth: every variable in scope has a smaller level.
@@ -1365,11 +1482,14 @@ pub(crate) struct Engine<'a> {
     /// reused after rollback receives its new key before any evacuation.
     region_subst_keys: FxHashMap<u32, u64>,
     closures: FxHashMap<(bool, Expr, EnvId, Expr), V>,
+    spine_search: SpineSearch,
+    /// Last argument pair to exhaust its local probe, and the steps
+    /// available for a repeated pair in this attempt. Never a verdict.
+    retry: Option<(V, V, u32)>,
     /// Remaining conversion and reduction steps of the current argument
     /// probe.
     probe: Option<u32>,
-    /// Whether the current probe ran out of steps inside a reduction, which
-    /// it then abandons with an error.
+    /// Whether the current probe abandoned reduction due to a cycle or its step limit.
     aborted: bool,
     /// The failure payload recorded by the most recent `Err(Fail)` return.
     failure: Option<Failure>,
@@ -1609,9 +1729,9 @@ impl<'v, 'a> View<'v, 'a> {
     }
 
     #[inline(always)]
-    fn packed(self, e: Expr) -> &'v PackedNode {
+    fn packed(self, e: Expr) -> PackedNode {
         match self.packed.get(e as usize) {
-            Some(p) => p,
+            Some(&p) => p,
             None => self.t.scope.packed_ref(e),
         }
     }
@@ -1645,7 +1765,7 @@ impl<'v, 'a> View<'v, 'a> {
     /// The universe arguments of constant `e`.
     #[inline]
     fn universe_args(self, e: Expr) -> SmallVec<[Level; 4]> {
-        self.t.const_universe_args_from_packed(*self.packed(e))
+        self.t.const_universe_args_from_packed(self.packed(e))
     }
 
     fn str_literal(self, e: Expr) -> &'v str {
@@ -1664,7 +1784,7 @@ impl<'v, 'a> View<'v, 'a> {
         spill: &'b mut Vec<Expr>,
     ) -> (Expr, PackedNode, &'b [Expr]) {
         loop {
-            let p = *self.packed(e);
+            let p = self.packed(e);
             if p.kind() != PackedKind::App {
                 return (e, p, &buf[..n]);
             }
@@ -1672,7 +1792,7 @@ impl<'v, 'a> View<'v, 'a> {
             if n == SPINE {
                 spill.extend_from_slice(buf);
                 loop {
-                    let p = *self.packed(e);
+                    let p = self.packed(e);
                     if p.kind() != PackedKind::App {
                         return (e, p, spill);
                     }
@@ -1699,20 +1819,32 @@ impl<'v, 'a> View<'v, 'a> {
         matches!(self.val(v), Val::Pi(..) | Val::LamType(..))
     }
 
-    fn reducible(self, mut v: V) -> bool {
+    /// A hidden definition is neutral except for a possible primitive arithmetic step.
+    /// The caller checks the operands before allowing that step.
+    fn reducible(self, context: &crate::synthetic::Context, mut v: V) -> bool {
         loop {
             match self.val(v) {
-                Val::Neutral(Head::Const(_, _, c), _) => {
-                    return matches!(
-                        c,
-                        Class::Definition | Class::Recursor | Class::QuotLift | Class::QuotInd
-                    );
+                Val::Neutral(head, sp) => match head {
+                    Head::Const(n, _, Class::Definition) => {
+                        return !context.is_opaque_def(n)
+                            || (self.spine_len(sp) == 2 && context.is_hidden_native(n));
+                    }
+                    Head::Const(_, _, Class::Recursor | Class::QuotLift | Class::QuotInd) => {
+                        return true;
+                    }
+                    Head::Const(_, _, Class::Constructor | Class::Inductive | Class::Opaque | Class::QuotMk) => {
+                        return false;
+                    }
+                    Head::Local(id) => {
+                        return self.s.locals[id as usize].value.is_some();
+                    }
+                    Head::Let(..) => return true,
+                    Head::Proj(_, _, s) => v = s,
+                    Head::Var(..) | Head::Stuck(_) => return false,
+                },
+                Val::Lam(..) | Val::Pi(..) | Val::LamType(..) | Val::Sort(_) | Val::Nat(_) | Val::Str(_) | Val::Unused => {
+                    return false;
                 }
-                Val::Neutral(Head::Local(id), _) => {
-                    return self.s.locals[id as usize].value.is_some();
-                }
-                Val::Neutral(Head::Proj(_, _, s), _) => v = s,
-                _ => return false,
             }
         }
     }
@@ -1724,11 +1856,9 @@ impl<'v, 'a> View<'v, 'a> {
         )
     }
 
-    fn is_definition(self, v: V) -> bool {
-        matches!(
-            self.val(v),
-            Val::Neutral(Head::Const(_, _, Class::Definition), _)
-        )
+    fn is_definition(self, context: &crate::synthetic::Context, v: V) -> bool {
+        matches!(self.val(v), Val::Neutral(Head::Const(n, _, Class::Definition), sp)
+            if !context.is_opaque_def(n) || (self.spine_len(sp) == 2 && context.is_hidden_native(n)))
     }
 
     /// Whether `v` is an application of a recursor or a quotient eliminator.
@@ -1742,13 +1872,19 @@ impl<'v, 'a> View<'v, 'a> {
         )
     }
 
-    /// Whether `v` is a let-bound local or a projection out of a reducible term,
-    /// which reduce before any comparison of heads.
-    fn reduces_first(self, v: V) -> bool {
+    /// Whether `v` is a let-bound local, a checked `let` value, or a projection
+    /// out of a reducible term, which reduce before any comparison of heads.
+    fn reduces_first(self, context: &crate::synthetic::Context, v: V) -> bool {
         match self.val(v) {
-            Val::Neutral(Head::Local(_), _) => self.reducible(v),
-            Val::Neutral(Head::Proj(_, _, s), _) => self.reducible(s),
-            _ => false,
+            Val::Neutral(head, _) => match head {
+                Head::Local(_) => self.reducible(context, v),
+                Head::Let(..) => true,
+                Head::Proj(_, _, s) => self.reducible(context, s),
+                Head::Var(..) | Head::Stuck(_) | Head::Const(..) => false,
+            },
+            Val::Lam(..) | Val::Pi(..) | Val::LamType(..) | Val::Sort(_) | Val::Nat(_) | Val::Str(_) | Val::Unused => {
+                false
+            }
         }
     }
 
@@ -1817,10 +1953,13 @@ impl<'v, 'a> View<'v, 'a> {
     }
 
     #[inline(always)]
-    fn delta_rank(self, v: V) -> (u8, u32) {
+    fn delta_rank(self, context: &crate::synthetic::Context, v: V) -> (u8, u32) {
         let Val::Neutral(Head::Const(n, _, Class::Definition), _) = self.val(v) else {
             return (0, 0);
         };
+        if context.is_opaque_def(n) {
+            return (0, 0);
+        }
         if !self.decl_meta.is_empty() {
             let m = self.decl_meta[n as usize];
             return ((m.flags >> 2) & 3, m.height);
@@ -1938,6 +2077,8 @@ impl<'a> Engine<'a> {
             string_expansion_supported: None,
             eager: false,
             native: Native::Recorded,
+            wide_inference: false,
+            wide_remaining: 1 << 25,
             wanted: None,
             d: 0,
             depth: 0,
@@ -1950,6 +2091,8 @@ impl<'a> Engine<'a> {
             dropped_whnf_fps: FxHashMap::default(),
             region_subst_keys: FxHashMap::default(),
             closures: FxHashMap::default(),
+            spine_search: SpineSearch::Bounded,
+            retry: None,
             probe: None,
             aborted: false,
             failure: None,
@@ -1992,7 +2135,28 @@ impl<'a> Engine<'a> {
     /// The operation whose missing verdict stopped the check, which its owner authorizes (`native::authorized`)
     /// before checking again.
     pub(crate) fn wanted(&self) -> Option<Name> {
-        self.wanted
+        if self.wanted.is_some() && self.budget.frames_exhausted() { None } else { self.wanted }
+    }
+
+    pub(crate) fn enable_wide_inference(&mut self) {
+        self.wide_inference = true;
+        if self.s.wide.is_some() {
+            self.wide_remaining = 0;
+        }
+    }
+
+    /// Only for a declaration pass whose limit refusals are retried from
+    /// scratch. Both the allowance and stopping early can affect that limit.
+    pub(crate) fn enable_probe_pool(&mut self) {
+        self.spine_search = SpineSearch::Pooled;
+    }
+
+    pub(crate) fn compare_full_spines(&mut self) {
+        self.spine_search = SpineSearch::Full;
+    }
+
+    pub(crate) fn spine_probe_exhausted(&self) -> bool {
+        matches!(self.spine_search, SpineSearch::Exhausted)
     }
 
     pub(crate) fn limit_recursion(&mut self, max_rec_depth: u32) {
@@ -2015,8 +2179,16 @@ impl<'a> Engine<'a> {
         index
     }
 
+    /// Only for retrying the same declaration after authorizing a native operation.
+    /// The verifier runs with its own store and rewinds only its private suffix.
+    pub(crate) fn into_native_retry(self) -> (Terms, Store) {
+        (self.t, self.s)
+    }
+
     /// The term storage and the store, handed back to their owner.
-    pub(crate) fn into_parts(self) -> (Terms, Store) {
+    pub(crate) fn into_parts(mut self) -> (Terms, Store) {
+        self.s.wide = None;
+        self.s.support.live = 0;
         (self.t, self.s)
     }
 
@@ -2235,6 +2407,7 @@ impl<'a> Engine<'a> {
                 return v;
             }
             let i = id(self.s.nats.len());
+            self.s.nats_bytes = self.s.nats_bytes.saturating_add(nat_limb_bytes(&n));
             self.s.nats.push(Arc::clone(&n));
             let v = self.push(Val::Nat(i));
             self.insert_nat_id(n, v);
@@ -2245,6 +2418,7 @@ impl<'a> Engine<'a> {
         }
         let i = id(self.s.nats.len());
         let n = Arc::new(n);
+        self.s.nats_bytes = self.s.nats_bytes.saturating_add(nat_limb_bytes(&n));
         self.s.nats.push(Arc::clone(&n));
         let v = self.push(Val::Nat(i));
         self.s.nat_ids.insert(n, v);
@@ -2466,6 +2640,7 @@ impl<'a> Engine<'a> {
         match h {
             Head::Var(level, ty) => self.fresh(level, ty),
             Head::Local(id) => self.s.locals[id as usize].head,
+            Head::Let(v, ty) => self.neutral_apply_head(Head::Let(v, ty), &[]),
             Head::Proj(n, i, s) => self.neutral_proj(s, n, i),
             Head::Stuck(f) => f,
             Head::Const(n, l, _) => self.constant(n, l),
@@ -2534,7 +2709,7 @@ impl<'a> Engine<'a> {
                 < ENV_LINK_LIMIT as usize
         {
             // Collapse a 64-deep cons run into a flat dense frame so deep lookups stay O(1).
-            let start = frame_id(self.s.frame_values.len());
+            let start = frame_id(self.s.frame_values.len()).expect("dense frame fits");
             self.s.frame_values.reserve(p.len as usize + 1);
             self.s.frame_values.push(value);
             let mut cur = parent;
@@ -2596,14 +2771,24 @@ impl<'a> Engine<'a> {
     }
 
     /// Cache exact loose-variable sets by postorder traversal of the term DAG.
-    fn exact_vars(&mut self, e: Expr) {
+    /// A speculative walk can stop before finishing the root. Only fully
+    /// computed sets enter the cache, so a mandatory walk can resume from them.
+    fn exact_vars(&mut self, e: Expr, speculative: bool) {
         if self.s.exact_vars.contains_key(&e) {
             return;
         }
         let mut todo = vec![(e, false)];
+        let mut remaining = 128u32;
         while let Some((e, ready)) = todo.pop() {
             if self.s.exact_vars.contains_key(&e) {
                 continue;
+            }
+            // Bound repeated scans of a long uncached path to a dense subterm.
+            if speculative {
+                if remaining == 0 {
+                    return;
+                }
+                remaining -= 1;
             }
             let mut bits = self.view().mask(e);
             let mut vars = Vec::new();
@@ -2662,6 +2847,11 @@ impl<'a> Engine<'a> {
                     _ => {}
                 }
             }
+            // A dense application spine can otherwise retain a quadratic
+            // number of indices across its prefixes.
+            if speculative && vars.len() > 64 {
+                return;
+            }
             self.s.sparse_bytes += vars.len() * std::mem::size_of::<u32>();
             self.s.exact_vars.insert(e, vars);
         }
@@ -2674,7 +2864,7 @@ impl<'a> Engine<'a> {
         if let Some(key) = self.s.sparse_keys.get(cache_key) {
             return Ok(key);
         }
-        self.exact_vars(e);
+        self.exact_vars(e, false);
         let vars = self.s.exact_vars.get(&e).expect("cached variable set");
         if self.view().packed(e).short_bound() <= 64 {
             let mut mask = 0;
@@ -2777,7 +2967,7 @@ impl<'a> Engine<'a> {
             match found {
                 Some(c) => c,
                 None => {
-                    let canonical = self.prune_sparse(env, &key.1);
+                    let canonical = self.prune_sparse(env, &key.1)?;
                     if let Some(frame) = &mut self.region {
                         frame.scratch.sparse_envs.insert(key, canonical);
                     }
@@ -2788,8 +2978,8 @@ impl<'a> Engine<'a> {
             match self.s.sparse_envs.get(&key) {
                 Some(&canonical) => canonical,
                 None => {
+                    let canonical = self.prune_sparse(env, &key.1)?;
                     self.s.sparse_bytes += key.1.len() * std::mem::size_of::<(u32, V)>();
-                    let canonical = self.prune_sparse(env, &key.1);
                     self.s.sparse_envs.insert(key, canonical);
                     canonical
                 }
@@ -2801,9 +2991,24 @@ impl<'a> Engine<'a> {
         Ok(canonical)
     }
 
+    /// Only a new out-of-line frame needs a representable start.
+    #[inline]
+    fn frame_start(&mut self) -> Result<u32> {
+        let n = self.s.frame_values.len();
+        #[cfg(test)]
+        let n = if n >= self.budget.frame_limit { usize::MAX } else { n };
+        match frame_id(n) {
+            Some(start) => Ok(start),
+            None => {
+                let error = self.budget.exhaust_frames();
+                Err(self.fail(error))
+            }
+        }
+    }
+
     /// Retain exactly the sparse key's cells, in chained 64-index frames.
     /// Empty ranges occupy one frame regardless of their length.
-    fn prune_sparse(&mut self, env: EnvId, values: &[(u32, V)]) -> EnvId {
+    fn prune_sparse(&mut self, env: EnvId, values: &[(u32, V)]) -> Result<EnvId> {
         let len = values.last().expect("nonempty sparse support").0 + 1;
         let subst = self.s.envs[env.0 as usize].subst;
         let mut parent = self.view().root_of(env);
@@ -2818,7 +3023,7 @@ impl<'a> Engine<'a> {
             let (mask, start, inline_val) = if end - first == 1 {
                 (1u64 << (values[first].0 - base), 0, values[first].1)
             } else {
-                let start = frame_id(self.s.frame_values.len());
+                let start = self.frame_start()?;
                 let mut mask = 0u64;
                 let mut i = first;
                 while i < end {
@@ -2832,9 +3037,10 @@ impl<'a> Engine<'a> {
             end = first;
         }
         if base > 0 {
-            parent = self.sparse_frame(parent, len, subst, 0, frame_id(self.s.frame_values.len()), V(0));
+            let start = self.frame_start()?;
+            parent = self.sparse_frame(parent, len, subst, 0, start, V(0));
         }
-        parent
+        Ok(parent)
     }
 
     /// A frame's parent starts after the difference in environment lengths.
@@ -2957,7 +3163,7 @@ impl<'a> Engine<'a> {
     }
 
     /// Intern a pruned frame holding `captured` values for `(subst, m)`.
-    fn intern_frame(&mut self, subst: u32, m: u64, captured: &[V]) -> EnvId {
+    fn intern_frame(&mut self, subst: u32, m: u64, captured: &[V]) -> Result<EnvId> {
         if self.region.is_some() {
             return self.intern_frame_scratch(subst, m, captured);
         }
@@ -2966,15 +3172,15 @@ impl<'a> Engine<'a> {
 
     #[cold]
     #[inline(never)]
-    fn intern_frame_scratch(&mut self, subst: u32, m: u64, captured: &[V]) -> EnvId {
+    fn intern_frame_scratch(&mut self, subst: u32, m: u64, captured: &[V]) -> Result<EnvId> {
         self.intern_frame_inner(true, subst, m, captured)
     }
 
     #[inline(always)]
-    fn intern_frame_inner(&mut self, scratch: bool, subst: u32, m: u64, captured: &[V]) -> EnvId {
+    fn intern_frame_inner(&mut self, scratch: bool, subst: u32, m: u64, captured: &[V]) -> Result<EnvId> {
         debug_assert_eq!(captured.len(), m.count_ones() as usize);
         if captured.len() == 1 {
-            return self.intern_frame_one(subst, m, captured[0]);
+            return Ok(self.intern_frame_one(subst, m, captured[0]));
         }
         let hash = frame_hash(subst, m, captured);
         let envs = &self.s.envs;
@@ -2991,7 +3197,7 @@ impl<'a> Engine<'a> {
             let active = self.region.as_mut().expect("active region");
             if captured.last().is_none_or(|v| (v.0 as usize) < active.vals_mark) {
                 if let Some(hit) = self.s.frame_ids.get(hash, matches) {
-                    return hit;
+                    return Ok(hit);
                 }
             }
             active.scratch.frame_ids.probe(hash, matches, hash_of)
@@ -2999,9 +3205,9 @@ impl<'a> Engine<'a> {
             self.s.frame_ids.probe(hash, matches, hash_of)
         };
         match probe {
-            Probe::Found(f) => f,
+            Probe::Found(f) => Ok(f),
             Probe::Vacant(slot) => {
-                let start = frame_id(self.s.frame_values.len());
+                let start = self.frame_start()?;
                 self.s.frame_values.extend_from_slice(captured);
                 let f = env_id(self.s.envs.len());
                 self.s.envs.push(EnvNode {
@@ -3019,7 +3225,7 @@ impl<'a> Engine<'a> {
                 } else {
                     self.s.frame_ids.insert_at(slot, hash, f);
                 }
-                f
+                Ok(f)
             }
         }
     }
@@ -3033,7 +3239,7 @@ impl<'a> Engine<'a> {
             return Err(self.fail_str("loose bound variable"));
         }
         let f = if m == 0 {
-            self.intern_frame(node.subst, 0, &[])
+            self.intern_frame(node.subst, 0, &[])?
         } else if m.is_power_of_two() {
             let v = self.lookup(env, m.trailing_zeros())?;
             self.intern_frame_one(node.subst, m, v)
@@ -3043,14 +3249,14 @@ impl<'a> Engine<'a> {
                 Ok(n) => n,
                 Err(err) => return Err(self.fail_lookup(err)),
             };
-            self.intern_frame(node.subst, m, &stack[..n])
+            self.intern_frame(node.subst, m, &stack[..n])?
         } else {
             let mut stack = [UNUSED; 64];
             let n = match self.collect_values_slice(env, m, &mut stack) {
                 Ok(n) => n,
                 Err(err) => return Err(self.fail_lookup(err)),
             };
-            self.intern_frame(node.subst, m, &stack[..n])
+            self.intern_frame(node.subst, m, &stack[..n])?
         };
         let old = self.s.envs[env.0 as usize].pruned;
         if !self.in_region() {
@@ -3197,14 +3403,14 @@ impl<'a> Engine<'a> {
                 Ok(n) => n,
                 Err(err) => return Err(self.fail_lookup(err)),
             };
-            Ok(self.intern_frame(subst, m, &stack[..n]))
+            self.intern_frame(subst, m, &stack[..n])
         } else {
             let mut stack = [UNUSED; 64];
             let n = match self.collect_values_pushed(base, pushed, m, &mut stack) {
                 Ok(n) => n,
                 Err(err) => return Err(self.fail_lookup(err)),
             };
-            Ok(self.intern_frame(subst, m, &stack[..n]))
+            self.intern_frame(subst, m, &stack[..n])
         }
     }
 
@@ -3339,7 +3545,7 @@ impl<'a> Engine<'a> {
 
     #[inline(always)]
     fn eval(&mut self, env: EnvId, e: Expr) -> Result<V> {
-        let p = *self.view().packed(e);
+        let p = self.view().packed(e);
         match p.kind() {
             PackedKind::Bound => self.lookup(env, p.unary()),
             PackedKind::App
@@ -3424,7 +3630,7 @@ impl<'a> Engine<'a> {
     #[cold]
     #[inline(never)]
     fn fast_key_env_slow(&mut self, env: EnvId, e: Expr) -> Result<EnvId> {
-        let p = *self.view().packed(e);
+        let p = self.view().packed(e);
         let mask = self.t.scope.mask_from_packed(&p);
         if mask != ALL_VARIABLES {
             return self.masked_key(env, mask);
@@ -3439,9 +3645,29 @@ impl<'a> Engine<'a> {
                 let base = self.s.envs[node.base_env().0 as usize];
                 base.len == 0 || base.is_dense()
             });
-        if !complete
-            || (node.len <= 128 && matches!(p.kind(), PackedKind::Lam | PackedKind::Pi))
-        {
+        let binder = matches!(p.kind(), PackedKind::Lam | PackedKind::Pi);
+        if complete && node.len > 128 && binder {
+            // Sibling binders can share a body under different environments.
+            // Project when its exact support is cached or cheap to compute.
+            self.exact_vars(e, true);
+            if !self.s.exact_vars.contains_key(&e) {
+                return Ok(env);
+            }
+        }
+        // A projected prefix already has genuine holes. Saturated
+        // children may use this key directly, preserving its suffix.
+        if !complete && self.wide_inference && node.len > 128 && !self.in_region()
+            && self.first_trial_env == NONE && self.probe.is_none() {
+            let frame = if node.is_cons() { node.base_env() } else { env };
+            // One bounded frame hash and lookup. Charge the work without
+            // introducing a cancellation poll in the shared key selector.
+            if let Some(wide) = &mut self.s.wide
+                && wide.debit(&self.s.support) && self.is_wide_frame(frame)
+            {
+                return Ok(env);
+            }
+        }
+        if !complete || binder {
             self.sparse_key(env, e)
         } else {
             Ok(env)
@@ -3560,7 +3786,7 @@ impl<'a> Engine<'a> {
         body: Expr,
     ) -> Result<V> {
         let k = *n;
-        let bp = *self.view().packed(body);
+        let bp = self.view().packed(body);
         if bp.kind() == PackedKind::Bound {
             let idx = bp.unary() as usize;
             return if idx < k {
@@ -3738,7 +3964,7 @@ impl<'a> Engine<'a> {
 
     #[inline]
     fn eval_app(&mut self, env: EnvId, first_f: Expr, first_a: Expr) -> Result<V> {
-        let fp = *self.view().packed(first_f);
+        let fp = self.view().packed(first_f);
         if fp.kind() != PackedKind::App {
             if fp.kind() == PackedKind::Const {
                 let h = self.eval_const_head(env, first_f, fp);
@@ -3879,7 +4105,7 @@ impl<'a> Engine<'a> {
     fn eval_let(&mut self, mut env: EnvId, mut value: Expr, mut body: Expr) -> Result<V> {
         loop {
             let v = self.eval(env, value)?;
-            let p = *self.view().packed(body);
+            let p = self.view().packed(body);
             if p.kind() == PackedKind::Let {
                 let [nv, nb] = self.view().extra(p.extra_index());
                 env = self.extend(env, v);
@@ -4282,7 +4508,7 @@ impl<'a> Engine<'a> {
     fn observe_whnf(&mut self, v: V, name: Name, start: usize) -> Result<V> {
         if self.admission.head == Some(name)
             && start >= self.admission.observe_at.saturating_add(128 * 1024)
-            && start < 1024 * 1024 && self.s.live_size() < 100 * 1024 * 1024
+            && start < 1024 * 1024 && self.s.table_live_size() < 100 * 1024 * 1024
         {
             return self.scoped_whnf(v);
         }
@@ -4358,7 +4584,7 @@ impl<'a> Engine<'a> {
                     }
                 }
                 *trail = prefix;
-                let remapped = self.checkpoint_region(&[cur, tortoise]);
+                let remapped = self.checkpoint_region(&[cur, tortoise])?;
                 cur = remapped[0];
                 tortoise = remapped[1];
             }
@@ -4434,6 +4660,7 @@ impl<'a> Engine<'a> {
                 }
                 None => Ok(None),
             },
+            Head::Let(value, _) => en.apply_spine(value, sp).map(Some),
             Head::Proj(n, i, s) => en.step_proj(n, i, s, sp),
             // Fold a unary `Nat.succ` over any closed numeral (literal, `Nat.zero`,
             // or definition/let reducing to one), checking `nat_max_size`, only when
@@ -4456,7 +4683,11 @@ impl<'a> Engine<'a> {
             Head::Const(n, levels, Class::Definition) => en.unfold(n, levels, sp, whnf),
             Head::Const(n, levels, Class::Recursor) => en.iota(n, levels, sp),
             Head::Const(n, levels, Class::QuotLift | Class::QuotInd) => en.quot(n, levels, sp),
-            _ => Ok(None),
+            Head::Var(..)
+            | Head::Stuck(_)
+            | Head::Const(_, _, Class::Constructor | Class::Inductive | Class::Opaque | Class::QuotMk) => {
+                Ok(None)
+            }
         })?;
         self.set_red(v, r.map_or(STUCK, |r| r.0));
         Ok(r)
@@ -4469,6 +4700,11 @@ impl<'a> Engine<'a> {
         self.heartbeat()?;
         if let Some(left) = self.probe {
             if left == 0 {
+                // Refusing a charge is distinct from completing on the last
+                // step or abandoning a cyclic reduction.
+                if matches!(self.spine_search, SpineSearch::Bounded) {
+                    self.spine_search = SpineSearch::Exhausted;
+                }
                 self.aborted = true;
                 return Err(self.fail(Error::Unsupported("argument probe exhausted".into())));
             }
@@ -4489,6 +4725,9 @@ impl<'a> Engine<'a> {
 
     /// The value of definition `n` at `levels`, evaluated once per store.
     fn definition(&mut self, n: Name, levels: List) -> Result<Option<V>> {
+        if self.context.is_opaque_def(n) {
+            return Ok(None);
+        }
         if let Some(v) = self.lookup_unfolded(&(n, levels)) {
             return Ok(Some(v));
         }
@@ -4544,18 +4783,28 @@ impl<'a> Engine<'a> {
                 continue;
             }
             match self.view().val(v) {
-                Val::Neutral(Head::Var(..), _) => {
-                    self.s.closed[v.0 as usize] = Some(false);
-                    self.s.closed[root.0 as usize] = Some(false);
-                    return false;
-                }
-                Val::Neutral(head, sp) => {
-                    todo.push((v, true));
-                    if let Head::Proj(_, _, s) | Head::Stuck(s) = head {
-                        todo.push((s, false));
+                Val::Neutral(head, sp) => match head {
+                    Head::Var(..) => {
+                        self.s.closed[v.0 as usize] = Some(false);
+                        self.s.closed[root.0 as usize] = Some(false);
+                        return false;
                     }
-                    self.view().push_spine_args(sp, &mut todo);
-                }
+                    Head::Let(val, ty) => {
+                        todo.push((v, true));
+                        todo.push((val, false));
+                        todo.push((ty, false));
+                        self.view().push_spine_args(sp, &mut todo);
+                    }
+                    Head::Proj(_, _, s) | Head::Stuck(s) => {
+                        todo.push((v, true));
+                        todo.push((s, false));
+                        self.view().push_spine_args(sp, &mut todo);
+                    }
+                    Head::Local(_) | Head::Const(..) => {
+                        todo.push((v, true));
+                        self.view().push_spine_args(sp, &mut todo);
+                    }
+                },
                 Val::Lam(_, env, _) | Val::Pi(_, env, _) | Val::LamType(_, env, _) => {
                     todo.push((v, true));
                     self.view().push_env_values(env, &mut todo);
@@ -4563,7 +4812,9 @@ impl<'a> Engine<'a> {
                         todo.push((domain, false));
                     }
                 }
-                _ => self.s.closed[v.0 as usize] = Some(true),
+                Val::Sort(_) | Val::Nat(_) | Val::Str(_) | Val::Unused => {
+                    self.s.closed[v.0 as usize] = Some(true);
+                }
             }
         }
         true
@@ -4617,8 +4868,12 @@ impl<'a> Engine<'a> {
         if probed {
             self.probe = Some(PROBE_BUDGET);
         }
+        let search = self.spine_search;
         let operands = self.native_operands(op, n, arg0, arg1, whnf);
         if probed {
+            // This allowance belonged to the operation, not an enclosing
+            // argument comparison.
+            self.spine_search = search;
             self.probe = None;
             if std::mem::take(&mut self.aborted) {
                 self.failure = None;
@@ -5290,6 +5545,7 @@ impl<'a> Engine<'a> {
         match h {
             Head::Var(_, ty) => Ok(ty),
             Head::Local(id) => Ok(self.s.locals[id as usize].ty),
+            Head::Let(_, ty) => Ok(ty),
             Head::Proj(n, i, s) => {
                 let st = self.value_type(s)?;
                 self.projection_type(s, st, n, i, false)
@@ -5385,7 +5641,7 @@ impl<'a> Engine<'a> {
                 return self.projection_type(s, st, n, i, true);
             }
             Head::Stuck(f) => return self.checked_type(f),
-            _ => {}
+            Head::Var(..) | Head::Local(_) | Head::Let(..) => {}
         }
         self.head_type(h)
     }
@@ -5699,7 +5955,7 @@ impl<'a> Engine<'a> {
                 let i = p.unary();
                 let v = self.lookup(env, i)?;
                 if check {
-                    if let Val::Neutral(Head::Var(_, ty), 0) = self.view().val(v) {
+                    if let Val::Neutral(Head::Var(_, ty) | Head::Let(_, ty), 0) = self.view().val(v) {
                         return Ok(ty);
                     }
                     self.checked_type(v)
@@ -5767,7 +6023,6 @@ impl<'a> Engine<'a> {
             }
             PackedKind::Str => self.string_type(),
             _ => {
-                let p = *p;
                 let meta = p.meta();
                 self.heartbeat()?;
                 let cacheable = !meta.has_free();
@@ -5802,11 +6057,219 @@ impl<'a> Engine<'a> {
                 {
                     return Ok(t);
                 }
+                if check && meta.short_bound() > u64::BITS as u16 && self.wide_inference {
+                    return self.infer_wide(key, e, p, scope);
+                }
                 let t = self.guarded(|en| en.infer_compound(check, key, e, p))?;
                 self.insert_infer(pack(key.0, e), (t, scope));
                 Ok(t)
             }
         }
+    }
+
+    #[cold]
+    fn infer_wide(&mut self, env: EnvId, e: Expr, p: PackedNode, scope: u32) -> Result<V> {
+        let key = if !self.in_region() && self.first_trial_env == NONE && self.probe.is_none()
+            && (e as usize) < self.t.base_node_len() && self.project_wide(env)
+        {
+            self.wide_key(env, e)?
+        } else {
+            env
+        };
+        if key != env && let Some((t, stamp)) = self.lookup_infer(pack(key.0, e)) && stamp == scope {
+            return Ok(t);
+        }
+        let t = self.guarded(|en| en.infer_compound(true, key, e, p))?;
+        self.insert_infer(pack(key.0, e), (t, scope));
+        Ok(t)
+    }
+
+    // A checked let adds a binding without raising the rigid depth.
+    // Count that excess on wide memo misses to defer the scan on cheap
+    // declarations. Short chains can still build up enough repeated work.
+    fn project_wide(&mut self, env: EnvId) -> bool {
+        let len = self.s.envs[env.0 as usize].len;
+        if len <= 64 { return false; }
+        self.wide_remaining = self.wide_remaining.saturating_sub(len.saturating_sub(self.d));
+        self.wide_remaining == 0
+    }
+
+    fn is_wide_frame(&self, id: EnvId) -> bool {
+        let Some(wide) = &self.s.wide else { return false };
+        let node = self.s.envs[id.0 as usize];
+        if node.is_cons() || node.is_dense() { return false; }
+        let hash = env_frame_hash(&self.s.envs, &self.s.frame_values, id);
+        wide.frame(node.parent, hash) == Some(id)
+    }
+
+    /// Drop exactly 64 recent bindings. A dense frame restored from a
+    /// region need not retain its extension chain, so check the index.
+    #[inline(never)]
+    fn wide_suffix(&mut self, mut env: EnvId) -> Option<EnvId> {
+        for k in 0..64 {
+            let node = self.s.envs[env.0 as usize];
+            if node.is_cons() || node.is_dense() {
+                let hash = binding_hash(node.parent, node.value);
+                self.s.extended.get(hash, |id| id == env)?;
+                env = node.parent;
+            } else {
+                if !self.is_wide_frame(env) { return None; }
+                let mut tail = node.parent;
+                for i in ((64 - k)..64).rev() {
+                    let v = self.view().lookup(env, i).ok()?;
+                    tail = self.extend(tail, v);
+                }
+                return Some(tail);
+            }
+        }
+        Some(env)
+    }
+
+    /// Remove only unread cells from the leading run of rigid binders.
+    /// The rest of the environment stays in the inference key.
+    #[inline(never)]
+    fn wide_key(&mut self, env: EnvId, e: Expr) -> Result<EnvId> {
+        // Even a declined projection can affect later reduction decisions
+        // through live storage, or intern a suffix before a missing cell.
+        self.s.speculative = true;
+        if self.s.wide.is_none() {
+            self.s.wide = Some(WideReads::new(&mut self.s.support));
+        }
+        if !self.wide_step()? { return Ok(env); }
+        let node = self.s.envs[env.0 as usize];
+        let mut run = 0;
+        while run < 64 {
+            if let Ok(v) = self.view().lookup(env, run)
+                && !matches!(self.view().val(v), Val::Neutral(Head::Var(..), 0))
+            {
+                break;
+            }
+            run += 1;
+        }
+        if run == 0 { return Ok(env); }
+        let Some(bits) = self.read_word(e)? else { return Ok(env) };
+        let mask = bits | u64::MAX.checked_shl(run).unwrap_or(0);
+        if mask == node.presence { return Ok(env); }
+        let mut saved = [UNUSED; 64];
+        let Ok(n) = self.collect_values_slice(env, mask, &mut saved) else { return Ok(env) };
+        let Some(parent) = self.wide_suffix(env) else { return Ok(env) };
+        let values = &saved[..n];
+        let hash = frame_hash(node.subst, mask, values);
+        if let Some(id) = self.s.wide.as_ref().unwrap().frame(parent, hash) {
+            let old = self.s.envs[id.0 as usize];
+            if old.parent == parent && old.len == node.len && old.subst == node.subst && old.presence == mask {
+                let same = if n == 1 {
+                    old.value == values[0]
+                } else {
+                    let start = old.frame_start() as usize;
+                    self.s.frame_values[start..start + n] == *values
+                };
+                if same { return Ok(id); }
+            }
+            // A hash collision declines the projection, without eviction.
+            return Ok(env);
+        }
+        if !self.wide_step()? { return Ok(env); }
+        let (start, inline) = if n == 1 {
+            (0, values[0])
+        } else {
+            let start = self.frame_start()?;
+            self.s.frame_values.extend_from_slice(values);
+            (start, UNUSED)
+        };
+        let id = self.sparse_frame(parent, node.len, node.subst, mask, start, inline);
+        match self.s.wide.as_mut().unwrap()
+            .remember_frame(parent, hash, id, &mut self.s.support, &mut self.budget)
+        {
+            Ok(stored) => Ok(if stored { id } else { env }),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    fn wide_step(&mut self) -> Result<bool> {
+        match self.s.wide.as_mut().unwrap().step(&self.s.support, &mut self.budget) {
+            Ok(step) => Ok(step),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    /// One conservative word per expression. Only a clear bit licenses
+    /// dropping a binding. A partial traversal never supplies a word.
+    fn read_word(&mut self, root: Expr) -> Result<Option<u64>> {
+        if let Some(mask) = self.s.wide.as_ref().unwrap().get(root) {
+            return Ok(Some(mask));
+        }
+        let mut stack = wide::Pending::default();
+        let result = self.scan_word(root, &mut stack);
+        stack.release(&mut self.s.support);
+        result
+    }
+
+    fn scan_word(&mut self, root: Expr, stack: &mut wide::Pending) -> Result<Option<u64>> {
+        use wide::Step::Visit;
+        let mut bits = 0;
+        stack.push(Visit(root), &mut self.s.support);
+        while let Some(step) = stack.pop(&mut self.s.support) {
+            if !self.wide_step()? { return Ok(None); }
+            let Some(next) = self.scan_step(step, stack, bits)? else { return Ok(None); };
+            bits = next;
+        }
+        Ok(Some(bits))
+    }
+
+    fn scan_step(&mut self, step: wide::Step, stack: &mut wide::Pending, bits: u64) -> Result<Option<u64>> {
+        use wide::Step::{Finish, Shift, Visit};
+        let e = match step {
+            Finish(e, siblings) => {
+                match self.s.wide.as_mut().unwrap().insert(e, bits, &mut self.s.support, &mut self.budget) {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(None),
+                    Err(error) => return Err(self.fail(error)),
+                }
+                return Ok(Some(bits | siblings));
+            }
+            Shift(body) => {
+                // The body runs first, in isolation. Its index 64
+                // becomes 63 and is outside the cached word.
+                let loose = self.t.scope.loose_from_packed(&self.view().packed(body));
+                return Ok(Some((bits >> 1) | (u64::from(loose > 64) << 63)));
+            }
+            Visit(e) => e,
+        };
+        let p = self.view().packed(e);
+        let mask = self.t.scope.mask_from_packed(&p);
+        if mask != ALL_VARIABLES {
+            return Ok(Some(bits | mask));
+        }
+        if p.kind() == PackedKind::Bound {
+            return Ok(Some(bits | 1u64.checked_shl(p.unary()).unwrap_or(0)));
+        }
+        if let Some(word) = self.s.wide.as_ref().unwrap().get(e) {
+            return Ok(Some(bits | word));
+        }
+        stack.push(Finish(e, bits), &mut self.s.support);
+        let node = self.view().view_node(e);
+        let usage = &mut self.s.support;
+        match node {
+            NodeView::App(a, b) => {
+                stack.push(Visit(a), usage);
+                stack.push(Visit(b), usage);
+            }
+            NodeView::Pi(a, b) | NodeView::Lam(a, b) => {
+                stack.push(Visit(a), usage);
+                stack.push(Shift(b), usage);
+                stack.push(Visit(b), usage);
+            }
+            NodeView::Let(a, v, b) => {
+                stack.push(Visit(a), usage);
+                stack.push(Visit(v), usage);
+                stack.push(Shift(b), usage);
+                stack.push(Visit(b), usage);
+            }
+            NodeView::Proj(_, _, a) => stack.push(Visit(a), usage),
+            _ => {}
+        }
+        Ok(Some(0))
     }
 
     fn infer_compound(&mut self, check: bool, env: EnvId, e: Expr, p: PackedNode) -> Result<V> {
@@ -5839,7 +6302,7 @@ impl<'a> Engine<'a> {
                         };
                         head_env = self.extend(head_env, av);
                         head = body;
-                        hp = *self.view().packed(head);
+                        hp = self.view().packed(head);
                         args_len -= 1;
                     }
                     args = &args[..args_len];
@@ -5945,7 +6408,7 @@ impl<'a> Engine<'a> {
                                     let dom_v = self.pi_domain(pi)?;
                                     self.check_argument(e, env, a, dom_v, t, 0)?;
                                 }
-                                let bp = *self.view().packed(body);
+                                let bp = self.view().packed(body);
                                 if bp.meta().short_bound() == 0 {
                                     return self.eval(self.view().root_of(pi_env), body);
                                 }
@@ -6008,7 +6471,7 @@ impl<'a> Engine<'a> {
                                         )));
                                     }
                                 }
-                                let bp = *self.view().packed(body);
+                                let bp = self.view().packed(body);
                                 if bp.meta().short_bound() == 0 {
                                     pi_env = self.view().root_of(pi_env);
                                     n = 0;
@@ -6083,7 +6546,7 @@ impl<'a> Engine<'a> {
             PackedKind::Let => {
                 let ty = p.unary();
                 let [value, body] = self.view().extra(p.extra_index());
-                if check {
+                let let_ty = if check {
                     let tt = self.infer(true, env, ty)?;
                     self.source_sort_level(tt, env, ty)?;
                     let vt = self.infer(true, env, value)?;
@@ -6095,9 +6558,16 @@ impl<'a> Engine<'a> {
                             expected_type: tv,
                         }));
                     }
-                }
+                    Some(tv)
+                } else {
+                    None
+                };
                 let v = self.eval(env, value)?;
-                let inner = self.extend(env, v);
+                let bound = match let_ty {
+                    Some(tv) => self.neutral_apply_head(Head::Let(v, tv), &[]),
+                    None => v,
+                };
+                let inner = self.extend(env, bound);
                 self.infer(check, inner, body)
             }
             PackedKind::Proj => {
@@ -6202,7 +6672,7 @@ impl<'a> Engine<'a> {
                     }
                 }
                 *visited = prefix;
-                let remapped = self.checkpoint_region(&[x, y]);
+                let remapped = self.checkpoint_region(&[x, y])?;
                 x = remapped[0];
                 y = remapped[1];
             }
@@ -6321,15 +6791,15 @@ impl<'a> Engine<'a> {
             if x == y || self.same_closure(x, y)? {
                 return Ok(true);
             }
-            if matches!(self.view().val(x), Val::Neutral(Head::Local(_), _))
-                && self.view().reducible(x)
+            if matches!(self.view().val(x), Val::Neutral(Head::Local(_) | Head::Let(..), _))
+                && self.view().reducible(self.context, x)
                 && let Some(r) = self.step(x, false)?
             {
                 x = r;
                 continue;
             }
-            if matches!(self.view().val(y), Val::Neutral(Head::Local(_), _))
-                && self.view().reducible(y)
+            if matches!(self.view().val(y), Val::Neutral(Head::Local(_) | Head::Let(..), _))
+                && self.view().reducible(self.context, y)
                 && let Some(r) = self.step(y, false)?
             {
                 y = r;
@@ -6388,7 +6858,7 @@ impl<'a> Engine<'a> {
         let neutrals =
             matches!(self.view().val(x), Val::Neutral(..)) && matches!(self.view().val(y), Val::Neutral(..));
         if neutrals
-            && !self.view().reducible(x)
+            && !self.view().reducible(self.context, x)
             && !matches!(self.view().val(x), Val::Neutral(Head::Stuck(_), _))
         {
             if self.same_head(x, y) && self.conv_spines(x, y)? {
@@ -6408,7 +6878,7 @@ impl<'a> Engine<'a> {
                 return Ok(Step::Done(true));
             }
         }
-        if self.view().reducible(x) || self.view().reducible(y) {
+        if self.view().reducible(self.context, x) || self.view().reducible(self.context, y) {
             return self.conv_delta(x, y, unfolded);
         }
         self.conv_cold(x, y, unfolded)
@@ -6464,8 +6934,77 @@ impl<'a> Engine<'a> {
         };
         match (hx, hy) {
             (Head::Const(a, la, _), Head::Const(b, lb, _)) => a == b && self.levels_eq(la, lb),
-            _ => hx == hy,
+            (Head::Var(a, ta), Head::Var(b, tb)) => a == b && ta == tb,
+            (Head::Local(a), Head::Local(b)) => a == b,
+            (Head::Let(va, ta), Head::Let(vb, tb)) => va == vb && ta == tb,
+            (Head::Proj(na, ia, sa), Head::Proj(nb, ib, sb)) => na == nb && ia == ib && sa == sb,
+            (Head::Stuck(a), Head::Stuck(b)) => a == b,
+            (Head::Const(..), _)
+            | (Head::Var(..), _)
+            | (Head::Local(_), _)
+            | (Head::Let(..), _)
+            | (Head::Proj(..), _)
+            | (Head::Stuck(_), _) => false,
         }
+    }
+
+    /// Two applications differing only at binders absent from the exposed
+    /// definition and its residual type need no argument reductions.
+    fn absent_pair(&mut self, x: V, y: V) -> bool {
+        let (Val::Neutral(Head::Const(n, _, Class::Definition), sx), Val::Neutral(_, sy)) =
+            (self.view().val(x), self.view().val(y)) else {
+            return false;
+        };
+        if self.view().spine_len(sx) > 64 || self.view().spine_len(sx) != self.view().spine_len(sy)
+            || !self.same_head(x, y)
+        {
+            return false;
+        }
+        let absent = self.absent_arguments(n);
+        let mut i = 0;
+        while i < self.view().args(sx).len() {
+            if (i >= 64 || (absent >> i) & 1 == 0) && self.view().args(sx)[i] != self.view().args(sy)[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    /// Follow the single outstanding argument of equally headed applications.
+    /// A miss leaves the ordinary argument comparison available.
+    fn congruent_chain(&mut self, mut x: V, mut y: V) -> bool {
+        // Every descent goes to an older value, so the value count bounds the walk.
+        let mut fuel = self.s.vals.len();
+        while x != y {
+            if fuel == 0 {
+                return false;
+            }
+            fuel -= 1;
+            let (Val::Neutral(_, sx), Val::Neutral(_, sy)) = (self.view().val(x), self.view().val(y)) else {
+                return false;
+            };
+            if !self.same_head(x, y) || self.view().spine_len(sx) != self.view().spine_len(sy) {
+                return false;
+            }
+            let mut next = None;
+            let mut i = 0;
+            while i < self.view().args(sx).len() {
+                let a = self.view().args(sx)[i];
+                let b = self.view().args(sy)[i];
+                if a != b && !self.absent_pair(a, b) {
+                    if next.is_some() {
+                        return false;
+                    }
+                    next = Some((a, b));
+                }
+                i += 1;
+            }
+            let Some((a, b)) = next else { return true };
+            x = a;
+            y = b;
+        }
+        true
     }
 
     /// Whether `x` and `y` are equal by structure, comparing at most `budget`
@@ -6610,11 +7149,13 @@ impl<'a> Engine<'a> {
     }
 
     /// Compare the spines of two equally headed terms before deciding to
-    /// unfold them, each pair of arguments under its own step budget: true
-    /// only when every pair is decided equal. Inside a probe, the spines are
-    /// compared under the probe's remaining budget.
+    /// unfold them. Each pair gets a local step budget except for regular
+    /// definitions in the recovery pass. A surrounding probe's remaining
+    /// budget always applies. Only equality of every relevant pair suffices.
     fn probe_spines(&mut self, x: V, y: V) -> Result<bool> {
-        if self.probe.is_some() {
+        if self.probe.is_some()
+            || (matches!(self.spine_search, SpineSearch::Full) && self.view().delta_rank(self.context, x).0 == 1)
+        {
             return self.conv_spines(x, y);
         }
         let ((_, sx), (_, sy)) = (self.view().spine(x), self.view().spine(y));
@@ -6647,13 +7188,41 @@ impl<'a> Engine<'a> {
             if a == b {
                 continue;
             }
-            self.probe = Some(PROBE_BUDGET);
+            // Unfolding can duplicate an expensive argument at the leaves
+            // of a tree. Save up a batch of failed allowances before
+            // spending them on a repeat. Small draws can drain the pool
+            // without reaching the end of the duplicated argument.
+            let allowance = match self.retry {
+                Some((x, y, credit))
+                    if a == x && b == y && credit >= 32 * PROBE_BUDGET && !self.in_region() && self.first_trial_env == NONE =>
+                {
+                    self.retry = None;
+                    credit
+                }
+                _ => PROBE_BUDGET,
+            };
+            self.probe = Some(allowance);
             let r = self.conv(a, b);
-            self.probe = None;
+            let exhausted = self.probe.take() == Some(0);
             if std::mem::take(&mut self.aborted) {
                 self.failure = None;
-                decided = false;
-                continue;
+                if !matches!(self.spine_search, SpineSearch::Pooled) {
+                    decided = false;
+                    continue;
+                }
+                // Stopping early changes the caches even before a larger
+                // allowance is drawn. Every draw follows such an abort.
+                self.s.speculative = true;
+                if exhausted && !self.in_region() && self.first_trial_env == NONE {
+                    // A linear run of one exhausted pair earns only one allowance.
+                    let credit = match self.retry {
+                        Some((x, y, n)) if a == x && b == y => n,
+                        Some((_, _, n)) => n.saturating_add(PROBE_BUDGET),
+                        None => PROBE_BUDGET,
+                    };
+                    self.retry = Some((a, b, credit));
+                }
+                return Ok(false);
             }
             if !r? {
                 return Ok(false);
@@ -6687,27 +7256,28 @@ impl<'a> Engine<'a> {
     fn conv_delta(&mut self, x: V, y: V, unfolded: bool) -> Result<Step> {
         // Let-bound locals, and projections out of definitions, reduce
         // before any comparison of heads.
-        if self.view().reduces_first(x)
+        if self.view().reduces_first(self.context, x)
             && let Some(r) = self.step(x, false)?
         {
             return Ok(Step::Unfolded(r, y));
         }
-        if self.view().reduces_first(y)
+        if self.view().reduces_first(self.context, y)
             && let Some(r) = self.step(y, false)?
         {
             return Ok(Step::Unfolded(x, r));
         }
         // Equally headed definitions: compare the arguments first, as equal
         // arguments make equal applications. Arguments of the same structure
-        // are found without reducing them; regular definitions, which may be
-        // costly to unfold, then have their arguments compared in full, both
-        // under a budget.
+        // are found without reducing them. For the remaining pairs, the
+        // argument search decides whether to impose a local step bound.
         let same = self.same_head(x, y);
-        let rank = self.view().delta_rank(x).0;
+        let rank = self.view().delta_rank(self.context, x).0;
         let mut budget = PROBE_BUDGET;
         if same
             && rank > 0
-            && (self.congruent(x, y, &mut budget)? || self.probe_spines(x, y)?)
+            && (self.congruent(x, y, &mut budget)?
+                || (budget == 0 && !unfolded && self.probe.is_none() && self.congruent_chain(x, y))
+                || self.probe_spines(x, y)?)
         {
             return Ok(Step::Done(true));
         }
@@ -6724,9 +7294,9 @@ impl<'a> Engine<'a> {
         {
             return Ok(Step::Unfolded(x, r));
         }
-        match (self.view().is_definition(x), self.view().is_definition(y)) {
+        match (self.view().is_definition(self.context, x), self.view().is_definition(self.context, y)) {
             (true, true) => {
-                let (rx, ry) = (self.view().delta_rank(x), self.view().delta_rank(y));
+                let (rx, ry) = (self.view().delta_rank(self.context, x), self.view().delta_rank(self.context, y));
                 let (sx, sy) = if self.same_head(x, y) || rx == ry {
                     (self.step(x, false)?, self.step(y, false)?)
                 } else if rx > ry {
@@ -6867,7 +7437,7 @@ impl<'a> Engine<'a> {
                 let sig = self.signature(n)?;
                 Ok((sig.known & (1 << k) != 0).then_some(sig.proofs & (1 << k) != 0))
             }
-            Val::Neutral(Head::Var(_, ty), 0) => {
+            Val::Neutral(Head::Var(_, ty) | Head::Let(_, ty), 0) => {
                 if matches!(self.view().val(ty), Val::Sort(_)) {
                     return Ok(Some(false));
                 }
@@ -6916,6 +7486,9 @@ impl<'a> Engine<'a> {
     /// them, and the rest of its type after them never mention. The
     /// definition must be one `definition` unfolds.
     fn absent_arguments(&mut self, n: Name) -> u64 {
+        if self.context.is_opaque_def(n) {
+            return 0;
+        }
         let Some(d) = self.view().decl(n) else {
             return 0;
         };
@@ -7017,15 +7590,6 @@ impl<'a> Engine<'a> {
         res
     }
 
-    /// The type of a lambda's body at variable `v`, by full inference.
-    fn body_type(&mut self, lam: V, v: V) -> Result<V> {
-        let Val::Lam(_, env, body) = self.view().val(lam) else {
-            unreachable!("body_type of a non-lambda")
-        };
-        let env = self.extend(env, v);
-        self.infer(true, env, body)
-    }
-
     /// Compare two lambdas binder by binder, checking domain equality and
     /// instantiating both bodies at a fresh rigid variable.
     fn conv_lambdas(&mut self, mut x: V, mut y: V) -> Result<bool> {
@@ -7061,9 +7625,9 @@ impl<'a> Engine<'a> {
         res
     }
 
-    /// Eta: a lambda against a neutral `other`, whose function type must have
-    /// the lambda's domain, with fully inferred convertible body types and
-    /// convertible bodies.
+    /// Eta: a lambda against a neutral `other`, whose function type has a
+    /// convertible domain; then the bodies at a fresh rigid variable of the
+    /// lambda's domain.
     fn conv_eta(&mut self, lam: V, other: V) -> Result<bool> {
         let t = self.value_type(other)?;
         let t = self.whnf(t)?;
@@ -7078,11 +7642,6 @@ impl<'a> Engine<'a> {
         self.under(dl, |en, v| {
             let bl = en.apply(lam, v)?;
             let bo = en.apply(other, v)?;
-            let tl = en.body_type(lam, v)?;
-            let to = en.checked_type(bo)?;
-            if !en.conv_types(tl, to)? {
-                return Ok(false);
-            }
             en.conv(bl, bo)
         })
     }
@@ -7201,6 +7760,10 @@ impl<'a> Engine<'a> {
                         let index = en.s.locals[id as usize].index;
                         en.t.node(Node::Free(index))
                     }
+                    Head::Let(v, _) => {
+                        let applied = en.apply_spine(v, sp)?;
+                        return en.quote(applied);
+                    }
                     Head::Proj(n, i, s) => {
                         let se = en.quote(s)?;
                         en.t.node(Node::Proj(n, i, se))
@@ -7311,7 +7874,7 @@ impl<'a> Engine<'a> {
                 match self.sort_level(tt) {
                     Ok(l) => Ok(l),
                     Err(Fail) => {
-                        self.failure = Some(err);
+                        if !self.budget.frames_exhausted() { self.failure = Some(err); }
                         Err(Fail)
                     }
                 }

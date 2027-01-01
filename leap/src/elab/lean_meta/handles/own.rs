@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 use super::*;
 use super::super::env::State;
-use lean_rt::obj::{ObjId, Root};
+use lean_rt::obj::{GraphNode, ObjId, Root};
 
 /// LIFO cycle-detection path for `Published::immutable`: a small linear slice for typical tree depths
 /// (1-instruction `pop` and zero hashing), spilling into a reusable hash set only on deep graphs.
@@ -68,6 +68,23 @@ impl SmallPath {
     }
 }
 
+/// Classification of an escaped publication result (outside strict `published` immutability).
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(in crate::elab::lean_meta) enum EscapedKind {
+    None,
+    /// Reaches only escaped `Thunk`s, immutable extension versions, and certified `Task`s (no `ST.Ref`s).
+    ThunksOnly,
+    /// Also reaches escaped `ST.Ref` cells (such as `Environment`'s `RealizationContext` ref).
+    WithRefs,
+}
+
+impl EscapedKind {
+    #[inline(always)]
+    pub(in crate::elab::lean_meta) fn is_escaped(self) -> bool {
+        self != Self::None
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Objects {
     /// Converted inputs by address: the input and the converted result, one reference owned each.
@@ -75,8 +92,38 @@ pub(crate) struct Objects {
     /// Converted immutable graphs made persistent by their owners; their addresses cannot be recycled.
     persistent: super::persistent::Persistent,
     published: Published,
+    /// Module-scoped roots whose only non-pure descendants are already-escaped `Thunk`s (tracked in
+    /// `escaped_cells`), completed converted `Task`s, and immutable (`0` / `FROZEN`) extension versions —
+    /// with ZERO `ST.Ref` cells. Skipped by `copy_graph` without weakening `published`'s strict
+    /// immutability invariant (`is_immutable_graph`, `check_global_constant`, `handoff_pure`) and never
+    /// invalidated by writes to mutable `ST.Ref`s (such as `RealizationContext` or `Core.State`).
+    escaped: FxHashSet<Root>,
+    /// Escaped `Thunk` addresses reachable from roots in `escaped`. Writing a non-thunk-escaped-safe
+    /// value through one of these thunks invalidates `escaped` (and `escaped_with_refs`).
+    escaped_cells: FxHashSet<usize>,
+    escaped_live_after_sweep: usize,
+    /// Module-scoped roots that also reach escaped `ST.Ref` cells (such as `parserExtension`'s lazy
+    /// thunks capturing `env_root -> RealizationContext.ref_`). Invalidated independently of `escaped`
+    /// when a tracked `ST.Ref` receives a non-escaped-safe write.
+    escaped_with_refs: FxHashSet<Root>,
+    /// Escaped `ST.Ref` (and ref-reaching `Thunk`) addresses reachable from roots in `escaped_with_refs`.
+    escaped_ref_cells: FxHashSet<usize>,
+    escaped_with_refs_live_after_sweep: usize,
+    /// Whether `escaped_ref_cells` currently tracks at least one locally-owned pending `Task`.
+    /// Checked against [`lean_rt::obj::shared_resolver_epoch`] before trusting `escaped_with_refs`
+    /// so sharing a promise's resolver across threads after tracking invalidates `escaped_with_refs`.
+    has_escaped_pending_task: bool,
+    shared_resolver_epoch: u64,
+    /// While a cell's next value is walked: its [`LARGE`] parts that were indexed.
+    parts: Option<Vec<ObjId>>,
+    /// By cell, the parts indexed for its values. The index is the last owner of those of a value that is gone.
+    cell_parts: FxHashMap<usize, Vec<ObjId>>,
+    /// Reusable `values` table for `copy_graph` to avoid per-call hash map allocation.
+    scratch_values: FxHashMap<usize, Out>,
     /// Indexed immutable subgraphs whose values contain no runtime-specific handle or closure, by address.
     handoff_pure: FxHashSet<Root>,
+    /// `lean_rt::obj::big_object_bytes()` after the last big-object-triggered sweep.
+    big_live_after_sweep: usize,
     pub(crate) versions: rustc_hash::FxHashSet<usize>,
     /// The extension versions whose states the declaration has made lasting, and those states' addresses. Each entry
     /// holds its version's object: a version's states change in place only while that object is exclusive, and the
@@ -97,7 +144,58 @@ struct Published {
     nodes: FxHashSet<Root>,
     live_after_sweep: usize,
     path: SmallPath,
+    /// Negative results are valid only during this immutable walk. Captured
+    /// environments share earlier context maps, including their mutable memo cells.
+    unstable: FxHashSet<usize>,
+    declarations: Option<std::rc::Rc<Frontier>>,
     open: Vec<bool>,
+}
+
+/// The immutable edges of a saved declaration map lead to a small set of
+/// mutable objects. Retain the root to prevent exclusive updates. Edges
+/// *out* of a cell, promise or unfinished task must be read on every visit.
+struct Frontier {
+    root: Root,
+    mutable: std::cell::OnceCell<Option<Vec<Root>>>,
+}
+
+impl Frontier {
+    /// A captured error may be discarded without forcing its message.
+    /// Index the map only when a consumer actually reaches it.
+    fn edges(&self, objects: &Objects, images: &mut super::ImageRanges) -> Option<&[Root]> {
+        self.mutable.get_or_init(|| self.scan(objects, images)).as_deref()
+    }
+
+    fn scan(&self, objects: &Objects, images: &mut super::ImageRanges) -> Option<Vec<Root>> {
+        use lean_rt::obj::GraphNode::*;
+        let results = lean_rt::obj::Holder::default();
+        let mut todo = vec![self.root.ref_handle()];
+        let mut seen = FxHashSet::default();
+        let mut mutable = Vec::new();
+        while let Some(o) = todo.pop() {
+            if o.is_scalar() || !seen.insert(o.id()) { continue; }
+            if o.ref_count() == 0 && (images.contains(o.addr()) || objects.persistent.contains(o.addr())) { continue; }
+            if objects.published.contains(o) { continue; }
+            match o.graph_node() {
+                Compound(children) => todo.extend(children.iter().rev().copied()),
+                Leaf => {}
+                External if local_handle(o) => return None,
+                External if !extensions(o) || super::super::env::published_extension(o) => {}
+                Ref | Thunk if o.is_shared_cell() => {}
+                Task => {
+                    let state = o.task_state();
+                    if !state.converted {
+                        mutable.push(Root::of(o));
+                    } else if !state.stable {
+                        // Only the conversion can replace a task's result.
+                        todo.push(results.keep(o.task_result_owned().expect("converted task")));
+                    }
+                }
+                External | Promise | Ref | Thunk => mutable.push(Root::of(o)),
+            }
+        }
+        Some(mutable)
+    }
 }
 
 /// Whether `o` is a handle of the declaration's terms.
@@ -117,10 +215,14 @@ impl Published {
         assert!(self.zygote_nodes.is_empty(), "a lane forked from a lane");
         self.zygote_nodes = std::mem::take(&mut self.nodes);
         self.live_after_sweep = 0;
+        std::mem::forget(std::mem::take(&mut self.path));
+        std::mem::forget(std::mem::take(&mut self.unstable));
+        std::mem::forget(std::mem::take(&mut self.open));
     }
 
     fn shrink_scratch(&mut self) {
         self.path.shrink();
+        if self.unstable.capacity() > 256 { self.unstable = FxHashSet::default(); }
         if self.open.capacity() > 256 {
             self.open.clear();
             self.open.shrink_to(256);
@@ -155,6 +257,8 @@ impl Published {
     /// edge, so it needs no path entry and its parent keeps it alive. A cycle reachable from the
     /// root has a node with an incoming edge from within and from outside the cycle.
     fn immutable<const DELTA: bool>(&mut self, root: Ref<'_>, previous: Ref<'_>, images: &mut super::ImageRanges, persistent: &mut super::persistent::Persistent) -> bool {
+        self.unstable.clear();
+        if let Some(frontier) = &self.declarations { self.unstable.insert(frontier.root.addr()); }
         if DELTA {
             self.immutable_delta(root, previous, images, persistent)
         } else {
@@ -164,7 +268,7 @@ impl Published {
 
     #[inline(always)]
     fn child_needs_visit(&self, field: Ref<'_>, images: &mut super::ImageRanges, persistent: &mut super::persistent::Persistent) -> bool {
-        if field.is_scalar() { return false; }
+        if field.is_scalar() || images.in_startup_pack(field.addr()) { return false; }
         let kind_needs = match field.graph_node() {
             lean_rt::obj::GraphNode::Leaf => return false,
             lean_rt::obj::GraphNode::Compound(fs) => {
@@ -177,7 +281,7 @@ impl Published {
         };
         if !kind_needs { return false; }
         let frc = field.ref_count();
-        if frc != 1 {
+        if frc.unsigned_abs() != 1 {
             if frc == 0 {
                 let fa = field.addr();
                 if images.contains(fa) || persistent.contains(fa) { return false; }
@@ -187,6 +291,33 @@ impl Published {
         true
     }
 
+    /// True when a non-root compound's fields form a linear chain of at most 4 small (`<= 2`-field)
+    /// pure constructors terminating at scalars, startup pack objects, leaves, or empty compounds (e.g. `IR.Arg.var`,
+    /// `Name.str`, `Name.num`, `LCNF.Arg.fvar`). Such nodes are acyclic and immutable and cheaper to
+    /// re-check in place than to probe, pin, and sweep in `Published::nodes`.
+    #[inline]
+    fn is_shallow_pure(mut fields: &[Ref<'_>], images: &super::ImageRanges) -> bool {
+        for _ in 0..4 {
+            if fields.len() > 2 { return false; }
+            let mut next: Option<&[Ref<'_>]> = None;
+            for &f in fields {
+                if f.is_scalar() || images.in_startup_pack(f.addr()) { continue; }
+                match f.graph_node() {
+                    lean_rt::obj::GraphNode::Leaf => {}
+                    lean_rt::obj::GraphNode::Compound(fs) => {
+                        if fs.is_empty() { continue; }
+                        if next.is_some() { return false; }
+                        next = Some(fs);
+                    }
+                    _ => return false,
+                }
+            }
+            let Some(fs) = next else { return true; };
+            fields = fs;
+        }
+        false
+    }
+
     fn immutable_fresh(&mut self, root: Ref<'_>, images: &mut super::ImageRanges, persistent: &mut super::persistent::Persistent) -> bool {
         if root.is_scalar() || images.contains(root.addr()) { return true; }
         self.path.clear();
@@ -194,61 +325,82 @@ impl Published {
     }
 
     /// Returns `Some(true)` if immutable, `Some(false)` if mutable content was found, `None` if a cycle aborted the walk.
+    /// Callers must filter out scalars and mapped image objects before calling.
     fn immutable_fresh_rec(
         &mut self,
-        o: Ref<'_>,
+        mut o: Ref<'_>,
         is_root: bool,
         depth: u32,
         images: &mut super::ImageRanges,
         persistent: &mut super::persistent::Persistent,
     ) -> Option<bool> {
-        if o.is_scalar() { return Some(true); }
-        let fields = match o.graph_node() {
-            lean_rt::obj::GraphNode::Compound(fields) => {
-                if fields.is_empty() { return Some(true); }
-                fields
+        let mut tail_ok = true;
+        loop {
+            if o.is_scalar() || images.in_startup_pack(o.addr()) { return Some(tail_ok); }
+            let fields = match o.graph_node() {
+                lean_rt::obj::GraphNode::Compound(fields) => {
+                    if fields.is_empty() { return Some(tail_ok); }
+                    fields
+                }
+                lean_rt::obj::GraphNode::Leaf => return Some(tail_ok),
+                lean_rt::obj::GraphNode::Ref | lean_rt::obj::GraphNode::Thunk => {
+                    return Some(tail_ok && o.ref_count() <= 0);
+                }
+                lean_rt::obj::GraphNode::Promise => return Some(false),
+                lean_rt::obj::GraphNode::Task => {
+                    let state = o.task_state();
+                    return Some(tail_ok && state.completed && state.converted && state.stable);
+                }
+                lean_rt::obj::GraphNode::External => {
+                    return Some(tail_ok && !(extensions(o) || local_handle(o)));
+                }
+            };
+            let rc = o.ref_count();
+            if rc.unsigned_abs() != 1 {
+                let addr = o.addr();
+                if rc == 0 {
+                    if images.contains(addr) || persistent.contains(addr) { return Some(tail_ok); }
+                } else {
+                    if !is_root && fields.len() <= 2 && Self::is_shallow_pure(fields, images) { return Some(tail_ok); }
+                    if self.contains_id(o.id()) { return Some(tail_ok); }
+                }
+                if self.unstable.contains(&addr) { return Some(false); }
             }
-            lean_rt::obj::GraphNode::Leaf => return Some(true),
-            lean_rt::obj::GraphNode::Ref | lean_rt::obj::GraphNode::Thunk => {
-                let rc = o.ref_count();
-                return Some(rc <= 0);
+            if depth >= 1024 {
+                // `depth` does not change in the tail loop, so this only fires on entry before `tail_ok` can clear.
+                debug_assert!(tail_ok);
+                // Preserve any active ancestor path while completing this deep subtree iteratively.
+                return Some(self.immutable_fresh_iter(o, is_root, images, persistent));
             }
-            lean_rt::obj::GraphNode::Promise => return Some(false),
-            lean_rt::obj::GraphNode::Task => {
-                let state = o.task_state();
-                return Some(state.completed && state.converted && state.stable);
+            if !is_root && rc.unsigned_abs() == 1 {
+                // Sole owner (`rc == 1` or atomic `-1`, not root): cannot close a cycle without passing through an
+                // `rc.unsigned_abs() != 1` node, so tail-loop on the last field without stack growth.
+                let Some((&last, init)) = fields.split_last() else {
+                    return Some(tail_ok);
+                };
+                for &field in init {
+                    if field.is_scalar() { continue; }
+                    tail_ok &= self.immutable_fresh_rec(field, false, depth + 1, images, persistent)?;
+                }
+                o = last;
+                continue;
             }
-            lean_rt::obj::GraphNode::External => {
-                return Some(!(extensions(o) || local_handle(o)));
+            let addr = o.addr();
+            if !self.path.push(addr) {
+                return None;
             }
-        };
-        let addr = o.addr();
-        let rc = o.ref_count();
-        if rc != 1 {
-            if rc == 0 && (images.contains(addr) || persistent.contains(addr)) { return Some(true); }
-            if self.contains_id(o.id()) { return Some(true); }
-        }
-        if depth >= 1024 {
-            // Preserve any active ancestor path while completing this deep subtree iteratively.
-            return Some(self.immutable_fresh_iter(o, is_root, images, persistent));
-        }
-        let track = is_root || rc != 1;
-        if track && !self.path.push(addr) {
-            return None;
-        }
-        let mut all_ok = true;
-        for &field in fields {
-            if field.is_scalar() { continue; }
-            match self.immutable_fresh_rec(field, false, depth + 1, images, persistent) {
-                Some(true) => {}
-                Some(false) => all_ok = false,
-                None => {
-                    if track { self.path.pop(addr); }
-                    return None;
+            let mut all_ok = true;
+            for &field in fields {
+                if field.is_scalar() || images.contains(field.addr()) { continue; }
+                match self.immutable_fresh_rec(field, false, depth + 1, images, persistent) {
+                    Some(true) => {}
+                    Some(false) => all_ok = false,
+                    None => {
+                        self.path.pop(addr);
+                        return None;
+                    }
                 }
             }
-        }
-        if track {
             self.path.pop(addr);
             if all_ok {
                 if rc == 0 {
@@ -256,9 +408,11 @@ impl Published {
                 } else {
                     self.nodes.insert(Root::of(o));
                 }
+            } else if rc.unsigned_abs() != 1 {
+                self.unstable.insert(addr);
             }
+            return Some(tail_ok && all_ok);
         }
-        Some(all_ok)
     }
 
     #[cold]
@@ -280,10 +434,9 @@ impl Published {
                     } else {
                         self.nodes.insert(Root::of(closing));
                     }
-                } else if let Some(top) = self.open.last_mut() {
-                    *top = false;
                 } else {
-                    root_ok = false;
+                    if !closing.is_sole_reference() { self.unstable.insert(closing.addr()); }
+                    if let Some(top) = self.open.last_mut() { *top = false; } else { root_ok = false; }
                 }
                 continue;
             }
@@ -319,11 +472,19 @@ impl Published {
             };
             let addr = o.addr();
             let rc = o.ref_count();
-            if rc != 1 {
-                if rc == 0 && (images.contains(addr) || persistent.contains(addr)) { continue; }
-                if self.contains_id(o.id()) { continue; }
+            if rc.unsigned_abs() != 1 {
+                if rc == 0 {
+                    if images.contains(addr) || persistent.contains(addr) { continue; }
+                } else {
+                    if !o.same(root) && fields.len() <= 2 && Self::is_shallow_pure(fields, images) { continue; }
+                    if self.contains_id(o.id()) { continue; }
+                }
+                if self.unstable.contains(&addr) {
+                    if let Some(top) = self.open.last_mut() { *top = false; } else { root_ok = false; }
+                    continue;
+                }
             }
-            let track = o.same(root) || rc != 1;
+            let track = o.same(root) || rc.unsigned_abs() != 1;
             let mark = pending.len();
             if track {
                 pending.push(o);
@@ -352,6 +513,27 @@ impl Published {
         root_ok
     }
 
+    #[inline(always)]
+    fn delta_next_prior<'a>(
+        fields: &[Ref<'a>],
+        prior: Ref<'a>,
+        prior_fields: &[Ref<'a>],
+        same_tag: bool,
+        old: Ref<'a>,
+    ) -> Ref<'a> {
+        if fields.len() == 1 && prior_fields.len() > 1 && prior_fields.len() <= 5 {
+            prior
+        } else if !same_tag && fields.len() <= 32 && prior_fields.len() <= 5 && fields.len() > prior_fields.len() {
+            prior
+        } else if !old.is_scalar() {
+            old
+        } else if same_tag {
+            prior
+        } else {
+            Ref::scalar(0)
+        }
+    }
+
     fn immutable_delta(&mut self, root: Ref<'_>, previous: Ref<'_>, images: &mut super::ImageRanges, persistent: &mut super::persistent::Persistent) -> bool {
         if root.same(previous) || root.is_scalar() || images.contains(root.addr()) { return true; }
         self.path.clear();
@@ -367,7 +549,7 @@ impl Published {
         images: &mut super::ImageRanges,
         persistent: &mut super::persistent::Persistent,
     ) -> Option<bool> {
-        if o.same(prior) || o.is_scalar() { return Some(true); }
+        if o.same(prior) || o.is_scalar() || images.in_startup_pack(o.addr()) || images.contains(o.addr()) { return Some(true); }
         if prior.is_scalar() {
             return self.immutable_fresh_rec(o, is_root, depth, images, persistent);
         }
@@ -391,26 +573,31 @@ impl Published {
         };
         let addr = o.addr();
         let rc = o.ref_count();
-        if rc != 1 {
-            if rc == 0 && (images.contains(addr) || persistent.contains(addr)) { return Some(true); }
-            if self.contains_id(o.id()) { return Some(true); }
+        if rc.unsigned_abs() != 1 {
+            if rc == 0 {
+                if images.contains(addr) || persistent.contains(addr) { return Some(true); }
+            } else {
+                if !is_root && fields.len() <= 2 && Self::is_shallow_pure(fields, images) { return Some(true); }
+                if self.contains_id(o.id()) { return Some(true); }
+            }
+            if self.unstable.contains(&addr) { return Some(false); }
         }
         let prior_fields = prior.children_slice();
-        if !is_root && prior_fields.len() <= 4 && prior_fields.iter().any(|&pf| o.same(pf)) {
+        if !is_root && prior_fields.len() <= 5 && prior_fields.iter().any(|&pf| o.same(pf)) {
             return Some(true);
         }
         if depth >= 1024 {
             return Some(self.immutable_delta_iter(o, prior, is_root, images, persistent));
         }
-        let track = is_root || rc != 1;
+        let track = is_root || rc.unsigned_abs() != 1;
         let mut pushed = false;
         let same_tag = o.tag() == prior.tag();
         let mut all_ok = true;
         for (index, &field) in fields.iter().enumerate() {
-            if field.is_scalar() || field.same(prior) { continue; }
+            if field.is_scalar() || field.same(prior) || images.contains(field.addr()) { continue; }
             let old = prior_fields.get(index).copied().unwrap_or(Ref::scalar(0));
             if field.same(old) { continue; }
-            if prior_fields.len() <= 4 && prior_fields.iter().any(|&pf| field.same(pf)) { continue; }
+            if prior_fields.len() <= 5 && prior_fields.iter().any(|&pf| field.same(pf)) { continue; }
             if track && !pushed {
                 if !self.path.push(addr) { return None; }
                 pushed = true;
@@ -444,6 +631,8 @@ impl Published {
                 } else {
                     self.nodes.insert(Root::of(o));
                 }
+            } else if rc.unsigned_abs() != 1 {
+                self.unstable.insert(addr);
             }
         }
         Some(all_ok)
@@ -469,17 +658,20 @@ impl Published {
                     } else {
                         self.nodes.insert(Root::of(closing));
                     }
-                } else if let Some(top) = self.open.last_mut() {
-                    *top = false;
                 } else {
-                    root_ok = false;
+                    if !closing.is_sole_reference() { self.unstable.insert(closing.addr()); }
+                    if let Some(top) = self.open.last_mut() { *top = false; } else { root_ok = false; }
                 }
                 continue;
             }
             let addr = o.addr();
             let rc = o.ref_count();
             if rc == 0 && persistent.contains(addr) { continue; }
-            if rc != 1 && self.contains_id(o.id()) { continue; }
+            if rc.unsigned_abs() != 1 && self.contains_id(o.id()) { continue; }
+            if rc.unsigned_abs() != 1 && self.unstable.contains(&addr) {
+                if let Some(top) = self.open.last_mut() { *top = false; } else { root_ok = false; }
+                continue;
+            }
             let fields = match o.graph_node() {
                 lean_rt::obj::GraphNode::Compound(fields) => fields,
                 lean_rt::obj::GraphNode::Ref | lean_rt::obj::GraphNode::Thunk if rc <= 0 => continue,
@@ -501,8 +693,9 @@ impl Published {
                 _ => continue,
             };
             if fields.is_empty() { continue; }
+            if !o.same(root) && rc != 1 && rc != 0 && fields.len() <= 2 && Self::is_shallow_pure(fields, images) { continue; }
             if prior.is_scalar() {
-                let track = o.same(root) || rc != 1;
+                let track = o.same(root) || rc.unsigned_abs() != 1;
                 let mark = pending.len();
                 if track {
                     pending.push((Ref::scalar(0), o));
@@ -529,10 +722,10 @@ impl Published {
                 continue;
             }
             let prior_fields = prior.children_slice();
-            if !o.same(root) && prior_fields.len() <= 4 && prior_fields.iter().any(|&pf| o.same(pf)) {
+            if !o.same(root) && prior_fields.len() <= 5 && prior_fields.iter().any(|&pf| o.same(pf)) {
                 continue;
             }
-            let track = o.same(root) || rc != 1;
+            let track = o.same(root) || rc.unsigned_abs() != 1;
             let mark = pending.len();
             if track {
                 pending.push((Ref::scalar(0), o));
@@ -543,7 +736,7 @@ impl Published {
                 if field.is_scalar() || field.same(prior) { continue; }
                 let old = prior_fields.get(index).copied().unwrap_or(Ref::scalar(0));
                 if field.same(old) { continue; }
-                if prior_fields.len() <= 4 && prior_fields.iter().any(|&pf| field.same(pf)) { continue; }
+                if prior_fields.len() <= 5 && prior_fields.iter().any(|&pf| field.same(pf)) { continue; }
                 if self.child_needs_visit(field, images, persistent) {
                     let next_prior = if !old.is_scalar() {
                         old
@@ -593,34 +786,130 @@ impl Published {
             if rc == 1 || rc == -1 { dead.push(node.id()); }
             true
         });
-        let mut children: Vec<ObjId> = Vec::new();
-        while let Some(id) = dead.pop() {
-            if let Some(root) = self.nodes.take(&id) {
-                // Only indexed children remain alive after the parent is dropped.
-                children.clear();
-                children.extend(
-                    root.ref_handle().children_slice().iter()
-                        .filter(|c| !c.is_scalar())
-                        .map(|c| c.id())
-                        .filter(|cid| self.nodes.contains(cid)),
-                );
-                drop(root);
-                dead.extend(children.iter().copied().filter(|cid| self.nodes.get(cid).is_some_and(|n| n.ref_handle().is_sole_reference())));
+        self.release(dead);
+        self.live_after_sweep = self.nodes.len();
+    }
+
+    /// Dropping an indexed root can leave its children (direct or behind sole-ref unindexed wrappers) with no other owner.
+    fn release(&mut self, dead: Vec<ObjId>) {
+        release_root_set_cascade(&mut self.nodes, dead);
+    }
+
+    /// Release indexed nodes to a fixpoint across unindexed wrappers and non-compound holders (`Task`/`Thunk`/`External`).
+    /// Used on LSP rollback where `end_module` never runs, and on geometric `big_object_bytes` growth in batch builds.
+    fn collect_fixpoint(&mut self, persistent: &mut super::persistent::Persistent) {
+        let mut dead: Vec<ObjId> = Vec::new();
+        loop {
+            self.nodes.retain(|node| {
+                let b = node.ref_handle();
+                let rc = b.ref_count();
+                if rc == 0 {
+                    persistent.insert(b.addr());
+                    return false;
+                }
+                if rc == 1 || rc == -1 { dead.push(node.id()); }
+                true
+            });
+            if dead.is_empty() || !release_root_set_fixpoint(&mut self.nodes, &mut dead) {
+                break;
             }
         }
         self.live_after_sweep = self.nodes.len();
     }
 }
 
+/// Drop `dead` roots from `set`, cascading immediately to indexed direct children that become sole-referenced.
+fn release_root_set_cascade(set: &mut FxHashSet<Root>, mut dead: Vec<ObjId>) {
+    let mut children: Vec<ObjId> = Vec::new();
+    while let Some(id) = dead.pop() {
+        if let Some(root) = set.take(&id) {
+            children.clear();
+            children.extend(
+                root.ref_handle().children_slice().iter()
+                    .filter(|c| !c.is_scalar())
+                    .map(|c| c.id())
+                    .filter(|cid| set.contains(cid)),
+            );
+            drop(root);
+            dead.extend(children.iter().copied().filter(|cid| {
+                set.get(cid).is_some_and(|n| n.ref_handle().is_sole_reference())
+            }));
+        }
+    }
+}
+
+/// Drop `dead` roots from `set`, cascading immediately through indexed direct children and sole-referenced
+/// unindexed small compound wrappers. Returns `true` if any dropped root may have released a shared, large,
+/// or non-compound indirect holder that owns other roots in `set`, signaling the caller to scan `set` again.
+fn release_root_set_fixpoint(set: &mut FxHashSet<Root>, dead: &mut Vec<ObjId>) -> bool {
+    let mut children: Vec<ObjId> = Vec::new();
+    let mut may_reach_indirect = false;
+    while let Some(id) = dead.pop() {
+        if let Some(root) = set.take(&id) {
+            children.clear();
+            {
+                let mut walk: smallvec::SmallVec<[Ref<'_>; 16]> = smallvec::SmallVec::new();
+                match root.ref_handle().graph_node() {
+                    GraphNode::Compound(fields) => {
+                        for &c in fields {
+                            if c.is_scalar() { continue; }
+                            let cid = c.id();
+                            if set.contains(&cid) {
+                                children.push(cid);
+                            } else if c.ref_count() != 0 {
+                                match c.graph_node() {
+                                    GraphNode::Leaf => {}
+                                    GraphNode::Compound(sub) if c.is_sole_reference() && sub.len() <= 64 => {
+                                        walk.push(c);
+                                    }
+                                    _ => { may_reach_indirect = true; }
+                                }
+                            }
+                        }
+                    }
+                    GraphNode::Leaf => {}
+                    GraphNode::Promise | GraphNode::Ref | GraphNode::Thunk | GraphNode::Task | GraphNode::External => {
+                        may_reach_indirect = true;
+                    }
+                }
+                while let Some(cur) = walk.pop() {
+                    if let GraphNode::Compound(fields) = cur.graph_node() {
+                        for &c in fields {
+                            if c.is_scalar() { continue; }
+                            let cid = c.id();
+                            if set.contains(&cid) {
+                                children.push(cid);
+                            } else if c.ref_count() != 0 {
+                                match c.graph_node() {
+                                    GraphNode::Leaf => {}
+                                    GraphNode::Compound(sub) if c.is_sole_reference() && sub.len() <= 64 => {
+                                        walk.push(c);
+                                    }
+                                    _ => { may_reach_indirect = true; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            drop(root);
+            dead.extend(children.iter().copied().filter(|cid| {
+                set.get(cid).is_some_and(|n| n.ref_handle().is_sole_reference())
+            }));
+        }
+    }
+    may_reach_indirect
+}
+
 enum Shape {
     Plain,
     Native { kind: usize, tag: usize, data: u64, scalar: Option<u64> },
     Compound,
-    /// A cell, with whether it has a value and a function.
-    Cell { value: bool, fun: bool },
+    /// A cell, with whether it is a thunk (vs `ST.Ref`) and whether it has a value and a function.
+    Cell { is_thunk: bool, value: bool, fun: bool },
     Task { convert: bool },
     Promise,
-    Extensions,
+    Extensions { immutable_version: bool },
 }
 
 enum Children<'s> {
@@ -642,31 +931,93 @@ struct Node<'s> {
     shape: Shape,
     children: Children<'s>,
     tracked: bool,
+    had_escaped_child: bool,
+    had_escaped_ref_child: bool,
+    /// How many objects the walk had opened before this one.
+    opened: usize,
+    /// Where its children begin in the walk's list of large parts.
+    large: usize,
 }
 
-/// An object's conversion: in progress, in progress with the shell a cycle refers to, or done (stable or unstable).
+/// An immutable part of this many objects of a cell's value is indexed although it has one owner, when what holds it is
+/// not immutable itself. A map of tasks has an unfinished one whenever it is written, and its finished entries are
+/// visited once.
+const LARGE: usize = 64;
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum DeltaClass {
+    Pure,
+    EscapedThunk,
+    EscapedRef,
+}
+
+impl DeltaClass {
+    #[inline(always)]
+    fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::EscapedRef, _) | (_, Self::EscapedRef) => Self::EscapedRef,
+            (Self::EscapedThunk, _) | (_, Self::EscapedThunk) => Self::EscapedThunk,
+            (Self::Pure, Self::Pure) => Self::Pure,
+        }
+    }
+}
+
+/// An object's conversion: in progress, reached by a cycle while still pending, in progress with the shell a
+/// changing cycle refers to, or done (stable, escaped, or unstable).
 enum Out {
     Pending,
+    /// A pending ancestor reached again by a back-edge. We assume it keeps its identity during this pass so
+    /// unchanged cycles (such as an error message referencing its own environment through a converted task)
+    /// do not allocate a shell and rebuild immutable subgraphs; if the ancestor turns out to change, we retry
+    /// with a `Shell` for it.
+    PendingCycle,
     Shell(lean_rt::obj::Shell),
     DoneStable(Obj),
+    DoneEscaped(Obj),
+    DoneEscapedRef(Obj),
     DoneUnstable(Obj),
-    /// The object keeps its identity unchanged, but reaches a mutable cell, pending task, or uncertified prior subtree.
+    /// The object keeps its identity unchanged and only reaches already-escaped thunks / immutable extension versions.
+    UnchangedEscaped,
+    /// The object keeps its identity unchanged and also reaches escaped `ST.Ref`s.
+    UnchangedEscapedRef,
+    /// The object keeps its identity unchanged, but reaches a pending task, promise, or uncertified prior subtree.
     UnchangedUnstable,
 }
 
 const _: () = assert!(std::mem::size_of::<Out>() == 16);
 
+pub(crate) fn verify_pure_publish() -> bool {
+    static VERIFY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VERIFY.get_or_init(|| std::env::var_os("LEAP_VERIFY_PURE_PUBLISH").is_some())
+}
+
 #[inline(always)]
 fn out_obj(o: Ref<'_>, values: &FxHashMap<usize, Out>) -> Obj {
     if o.is_scalar() { return o.to_owned(); }
     match values.get(&o.addr()) {
-        Some(Out::DoneStable(v) | Out::DoneUnstable(v)) => v.clone(),
+        Some(Out::DoneStable(v) | Out::DoneEscaped(v) | Out::DoneEscapedRef(v) | Out::DoneUnstable(v)) => v.clone(),
         Some(Out::Shell(shell)) => shell.object(),
         _ => o.to_owned(),
     }
 }
 
 impl Objects {
+    /// An object can be indexed both for its immutable edges and for its
+    /// interpretation by the host. Neither index is a user. Drop the
+    /// host's entry first, then retire our certificate and its children.
+    pub(crate) fn sweep_with(&mut self, sweep: impl FnOnce(&mut dyn FnMut(Ref<'_>) -> bool)) {
+        let mut dead = Vec::new();
+        sweep(&mut |o| match o.ref_count().unsigned_abs() {
+            1 => true,
+            2 if self.published.nodes.contains(&o.id()) => {
+                dead.push(o.id());
+                true
+            }
+            _ => false,
+        });
+        self.published.release(dead);
+    }
+
     fn clear_memo(&mut self) {
         for (_, (_, output)) in self.stable.drain() {
             let output = output.borrow();
@@ -677,29 +1028,117 @@ impl Objects {
     }
 
     pub(crate) fn layer_for_lane(&mut self) {
+        self.persistent.layer_for_lane();
         self.published.layer_for_lane();
+        std::mem::forget(std::mem::take(&mut self.scratch_values));
     }
 
     pub(crate) fn end_declaration(&mut self) {
+        self.published.declarations = None;
         self.owned_states.clear();
         self.owned_versions.clear();
         self.clear_memo();
-        if self.published.nodes.len() >= self.published.live_after_sweep.saturating_mul(2).max(4096) {
+        let sets_grew = self.published.nodes.len() > self.published.live_after_sweep
+            || self.escaped.len() > self.escaped_live_after_sweep
+            || self.escaped_with_refs.len() > self.escaped_with_refs_live_after_sweep;
+        let big_growth = sets_grew
+            && lean_rt::obj::big_object_bytes_approx()
+                >= self.big_live_after_sweep.saturating_add((self.big_live_after_sweep / 2).max(32 << 20));
+        if big_growth {
             self.handoff_pure.retain(|o| {
                 let rc = o.ref_handle().ref_count();
-                rc == 0 || !matches!(rc, 2 | -2)
+                rc == 0 || rc.unsigned_abs() > 2
             });
+            Self::collect_root_set_fixpoint(&mut self.escaped_with_refs, &mut self.escaped_with_refs_live_after_sweep);
+            Self::collect_root_set_fixpoint(&mut self.escaped, &mut self.escaped_live_after_sweep);
+            self.published.collect_fixpoint(&mut self.persistent);
+            self.big_live_after_sweep = lean_rt::obj::big_object_bytes();
+        } else {
+            if self.published.nodes.len() >= self.published.live_after_sweep.saturating_mul(2).max(4096) {
+                self.handoff_pure.retain(|o| {
+                    let rc = o.ref_handle().ref_count();
+                    rc == 0 || rc.unsigned_abs() > 2
+                });
+            }
+            Self::collect_root_set_grown(&mut self.escaped_with_refs, &mut self.escaped_with_refs_live_after_sweep);
+            Self::collect_root_set_grown(&mut self.escaped, &mut self.escaped_live_after_sweep);
+            self.published.collect_grown(&mut self.persistent);
         }
-        self.published.collect_grown(&mut self.persistent);
         self.published.shrink_scratch();
         crate::shared::clear_map(&mut self.stable);
+        if self.scratch_values.capacity() > 4096 {
+            self.scratch_values = FxHashMap::default();
+        }
+    }
+
+    fn collect_root_set_fixpoint(set: &mut FxHashSet<Root>, live_after_sweep: &mut usize) {
+        let mut dead: Vec<ObjId> = Vec::new();
+        loop {
+            set.retain(|node| {
+                let rc = node.ref_handle().ref_count();
+                if rc == 0 { return false; }
+                if rc == 1 || rc == -1 { dead.push(node.id()); }
+                true
+            });
+            if dead.is_empty() || !release_root_set_fixpoint(set, &mut dead) {
+                break;
+            }
+        }
+        *live_after_sweep = set.len();
+    }
+
+    fn collect_root_set_grown(set: &mut FxHashSet<Root>, live_after_sweep: &mut usize) {
+        if set.len() < live_after_sweep.saturating_mul(2).max(4096) {
+            return;
+        }
+        let mut dead: Vec<ObjId> = Vec::new();
+        set.retain(|node| {
+            let rc = node.ref_handle().ref_count();
+            if rc == 0 {
+                return false;
+            }
+            if rc == 1 || rc == -1 {
+                dead.push(node.id());
+            }
+            true
+        });
+        release_root_set_cascade(set, dead);
+        *live_after_sweep = set.len();
     }
 
     /// After a module, whose extension states the next one no longer reads: release what only the index keeps.
     pub(crate) fn end_module(&mut self) {
         self.end_declaration();
+        self.cell_parts.clear();
         self.handoff_pure.clear();
+        self.escaped.clear();
+        self.escaped_cells.clear();
+        self.escaped_live_after_sweep = 0;
+        self.escaped_with_refs.clear();
+        self.escaped_ref_cells.clear();
+        self.escaped_with_refs_live_after_sweep = 0;
+        self.has_escaped_pending_task = false;
         self.published.collect(&mut self.persistent);
+        self.big_live_after_sweep = lean_rt::obj::big_object_bytes();
+    }
+
+    /// Reclaim unreferenced conversion-cache entries on LSP rollback, where `end_module` never runs.
+    pub(crate) fn collect_rollback(&mut self) {
+        self.published.declarations = None;
+        self.cell_parts.clear();
+        self.handoff_pure.clear();
+        self.escaped.clear();
+        self.escaped_cells.clear();
+        self.escaped_live_after_sweep = 0;
+        self.escaped_with_refs.clear();
+        self.escaped_ref_cells.clear();
+        self.escaped_with_refs_live_after_sweep = 0;
+        self.has_escaped_pending_task = false;
+        self.published.collect_fixpoint(&mut self.persistent);
+    }
+
+    pub(crate) fn published_lens(&self) -> (usize, usize, usize) {
+        (self.published.nodes.len(), self.escaped.len(), self.escaped_with_refs.len())
     }
 
     pub(crate) fn handoff_is_pure(&self, o: Ref<'_>) -> bool { self.handoff_pure.contains(&o.id()) }
@@ -717,27 +1156,34 @@ impl Objects {
     /// conversion skips them: a value a module converts many times (a realization's action, reaching much of the
     /// environment) is certified once.
     pub(crate) fn copy_immutable_indexed<C: Core>(&mut self, rt: &mut Rt<MetaHost<C>>, root: Ref) -> R<(Obj, bool)> {
-        self.copy_graph::<_, true>(rt, root, Ref::scalar(0))
+        self.copy_graph::<_, true, false>(rt, root, Ref::scalar(0)).map(|(v, s, _)| (v, s))
     }
 
     /// [`Objects::copy_immutable`]'s value, of `root`'s type.
-    pub(crate) fn copy<C: Core, T: lean_rt::verified::Shape>(&mut self, rt: &mut Rt<MetaHost<C>>, root: Ref<'_, T>) -> R<Obj<T>> {
+    pub(crate) fn copy<C: Core, T: lean_rt::verified::Shape + lean_rt::obj::Erasable>(&mut self, rt: &mut Rt<MetaHost<C>>, root: Ref<'_, T>) -> R<Obj<T>> {
         self.copy_immutable(rt, root.erase())?.0.downcast().or_else(trap)
+    }
+
+    pub(crate) fn track_declarations(&mut self, map: Ref<'_>) {
+        if map.is_scalar() || self.published.contains(map) {
+            self.published.declarations = None;
+        } else if self.published.declarations.as_ref().is_none_or(|f| f.root.addr() != map.addr()) {
+            let frontier = Frontier { root: Root::of(map), mutable: Default::default() };
+            self.published.declarations = Some(std::rc::Rc::new(frontier));
+        }
     }
 
     /// The converted value, and whether no mutable cell or extension version can introduce local handles.
     pub(crate) fn copy_immutable<C: Core>(&mut self, rt: &mut Rt<MetaHost<C>>, root: Ref) -> R<(Obj, bool)> {
-        self.copy_graph::<_, false>(rt, root, Ref::scalar(0))
+        self.copy_graph::<_, false, false>(rt, root, Ref::scalar(0)).map(|(v, s, _)| (v, s))
     }
 
     /// Convert a value that outlives the declaration (an extension state, a logged message), indexing its immutable
     /// compound values as published.
     pub(crate) fn copy_published<C: Core>(&mut self, rt: &mut Rt<MetaHost<C>>, root: Ref) -> R<Obj> {
-        self.copy_graph::<_, true>(rt, root, Ref::scalar(0)).map(|(value, _)| value)
+        self.copy_graph::<_, true, false>(rt, root, Ref::scalar(0)).map(|(value, _, _)| value)
     }
 
-    /// Convert a changed extension state. The previous state has already escaped the declaration,
-    /// so physically shared parts can be retained, including cells with the runtime's escape barrier.
     /// Certify an already-immutable compound value (such as the `PersistentEnvExtensionState` wrapper around
     /// immutable `OrderedEntries` and an already-published payload) so subsequent `copy_delta` calls see
     /// `known_prior == true` and diff only the changed subtree instead of walking the full graph.
@@ -747,8 +1193,199 @@ impl Objects {
         }
     }
 
+    /// Record an already-escaped `Thunk` cell address reachable from [`Self::certify_escaped`] roots.
+    pub(crate) fn note_escaped_cell(&mut self, addr: usize) {
+        self.escaped_cells.insert(addr);
+    }
+
+    /// Record an already-escaped cell address (`ST.Ref` or ref-reaching `Thunk`) reachable from
+    /// [`Self::certify_escaped_with_refs`] roots.
+    pub(crate) fn note_escaped_ref_cell(&mut self, addr: usize) {
+        self.escaped_ref_cells.insert(addr);
+    }
+
+    /// Certify an already-escaped module-scoped object whose only non-pure descendants are escaped `Thunk`s,
+    /// completed converted `Task`s, and immutable (`0` / `FROZEN`) extension versions (no `ST.Ref`s).
+    pub(crate) fn certify_escaped(&mut self, o: Ref<'_>, hs: &mut super::Handles, im: &lean_rt::images::Images) {
+        self.certify_escaped_inner::<false>(o, hs, im);
+    }
+
+    /// Like [`Self::certify_escaped`], for roots that also reach escaped `ST.Ref` cells (tracked in
+    /// `escaped_ref_cells` so `ST.Ref` mutations invalidate only `escaped_with_refs`, not `escaped`).
+    pub(crate) fn certify_escaped_with_refs(&mut self, o: Ref<'_>, hs: &mut super::Handles, im: &lean_rt::images::Images) {
+        self.certify_escaped_inner::<true>(o, hs, im);
+    }
+
+    #[inline]
+    fn invalidate_if_shared_resolver(&mut self) {
+        if self.has_escaped_pending_task && lean_rt::obj::shared_resolver_epoch() != self.shared_resolver_epoch {
+            self.escaped_with_refs.clear();
+            self.escaped_ref_cells.clear();
+            self.escaped_with_refs_live_after_sweep = 0;
+            self.has_escaped_pending_task = false;
+        }
+    }
+
+    #[inline]
+    fn note_escaped_pending_task(&mut self, addr: usize) {
+        if !self.has_escaped_pending_task {
+            self.shared_resolver_epoch = lean_rt::obj::shared_resolver_epoch();
+            self.has_escaped_pending_task = true;
+        }
+        self.escaped_ref_cells.insert(addr);
+    }
+
+    /// Independently walks `root` without trusting `published`, `persistent`, `escaped`, or `escaped_with_refs`
+    /// membership, asserting every invariant required for `LEAP_VERIFY_PURE_PUBLISH`.
+    fn verify_escaped_graph(&self, root: Ref<'_>, allow_refs: bool, pure_only: bool, owner_id: Option<usize>, images: &mut super::ImageRanges) {
+        let holder = lean_rt::obj::Holder::default();
+        let mut seen = FxHashSet::default();
+        let mut stack = vec![root];
+        while let Some(n) = stack.pop() {
+            if n.is_scalar() || !seen.insert(n.addr()) || images.contains(n.addr()) {
+                continue;
+            }
+            match n.graph_node() {
+                lean_rt::obj::GraphNode::Leaf => {}
+                lean_rt::obj::GraphNode::Compound(fs) => stack.extend(fs.iter().copied()),
+                lean_rt::obj::GraphNode::Thunk => {
+                    if n.ref_count() > 0 {
+                        assert!(!pure_only, "verify_escaped_graph saw mutable Thunk in pure graph");
+                        assert_eq!(n.cell_context(), lean_rt::obj::ESCAPED_CONTEXT, "verify_escaped_graph saw unescaped thunk");
+                        let tracked = self.escaped_cells.contains(&n.addr())
+                            || (allow_refs && self.escaped_ref_cells.contains(&n.addr()));
+                        assert!(tracked, "verify_escaped_graph saw untracked thunk cell");
+                        if let Some((v, f)) = n.cell_contents() {
+                            if let Some(v) = v { stack.push(holder.keep(v)); }
+                            if let Some(f) = f { stack.push(holder.keep(f)); }
+                        }
+                    }
+                }
+                lean_rt::obj::GraphNode::Ref => {
+                    if n.ref_count() > 0 {
+                        assert!(!pure_only, "verify_escaped_graph saw mutable ST.Ref in pure graph");
+                        assert!(allow_refs, "verify_escaped_graph saw mutable ST.Ref in thunk-only graph");
+                        assert_eq!(n.cell_context(), lean_rt::obj::ESCAPED_CONTEXT, "verify_escaped_graph saw unescaped ST.Ref");
+                        assert!(self.escaped_ref_cells.contains(&n.addr()), "verify_escaped_graph saw untracked ST.Ref cell");
+                        if let Some((v, f)) = n.cell_contents() {
+                            if let Some(v) = v { stack.push(holder.keep(v)); }
+                            if let Some(f) = f { stack.push(holder.keep(f)); }
+                        }
+                    }
+                }
+                lean_rt::obj::GraphNode::Promise => panic!("verify_escaped_graph saw Promise"),
+                lean_rt::obj::GraphNode::Task => {
+                    let st = n.task_state();
+                    if !st.completed {
+                        assert!(!pure_only, "verify_escaped_graph saw pending Task in pure graph");
+                        assert!(allow_refs, "verify_escaped_graph saw pending Task in thunk-only graph");
+                        if let Some(expected_owner) = owner_id {
+                            assert_eq!(st.owner, expected_owner, "verify_escaped_graph saw foreign-owned pending Task");
+                        }
+                        assert!(!n.task_has_shared_resolver(), "verify_escaped_graph saw pending Task with shared resolver");
+                        assert!(!n.task_has_foreign_observer(), "verify_escaped_graph saw foreign-observed pending Task");
+                        assert!(n.task_has_escaped_observer(), "verify_escaped_graph saw unobserved pending Task");
+                        assert!(self.escaped_ref_cells.contains(&n.addr()), "verify_escaped_graph saw untracked pending Task");
+                    } else {
+                        assert!(st.converted, "verify_escaped_graph saw unconverted Task");
+                        if pure_only {
+                            assert!(st.stable, "verify_escaped_graph saw unstable Task in pure graph");
+                        }
+                        if let Some(res) = n.task_result_owned() {
+                            stack.push(holder.keep(res));
+                        }
+                    }
+                }
+                lean_rt::obj::GraphNode::External => {
+                    assert!(!local_handle(n), "verify_escaped_graph saw local handle");
+                    if extensions(n) {
+                        assert!(!pure_only, "verify_escaped_graph saw extension version in pure graph");
+                        let v = super::super::env::exts_version(n).expect("exts version");
+                        assert!(v == 0 || (v & (1 << 63)) != 0, "verify_escaped_graph saw mutable extension version {v}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn certify_escaped_inner<const ALLOW_REFS: bool>(&mut self, o: Ref<'_>, hs: &mut super::Handles, im: &lean_rt::images::Images) {
+        self.invalidate_if_shared_resolver();
+        if o.is_scalar() || o.is_persistent() {
+            return;
+        }
+        if !ALLOW_REFS && verify_pure_publish() {
+            assert!(
+                !self.escaped_with_refs.contains(&o.id()),
+                "certify_escaped::<false> called on object already in escaped_with_refs"
+            );
+        }
+        hs.images.update(im);
+        if self.is_certified_in(o, &mut hs.images)
+            || self.escaped.contains(&o.id())
+            || (ALLOW_REFS && self.escaped_with_refs.contains(&o.id()))
+        {
+            return;
+        }
+        if verify_pure_publish() {
+            self.verify_escaped_graph(o, ALLOW_REFS, false, None, &mut hs.images);
+        }
+        if ALLOW_REFS {
+            self.escaped_with_refs.insert(Root::of(o));
+        } else {
+            self.escaped.insert(Root::of(o));
+        }
+    }
+
+    /// Certify a batch of escaped roots produced together (e.g. a materialized `ParserExtensionState`
+    /// after `pending` folds): updates image ranges once, skips redundant set probes on fresh sole-owner
+    /// (`rc == 1`) nodes, and lets the visitor prune already-certified subtrees when `visit` returns `false`.
+    pub(crate) fn certify_escaped_batch<const ALLOW_REFS: bool>(
+        &mut self,
+        hs: &mut super::Handles,
+        im: &lean_rt::images::Images,
+        verify_roots: &[Ref<'_>],
+        visit: impl FnOnce(&mut dyn FnMut(Ref<'_>) -> bool),
+    ) {
+        hs.images.update(im);
+        let verify = verify_pure_publish();
+        if verify {
+            for &root in verify_roots {
+                if !root.is_scalar() && !root.is_persistent() {
+                    self.verify_escaped_graph(root, ALLOW_REFS, false, None, &mut hs.images);
+                }
+            }
+        }
+        let mut insert_one = |o: Ref<'_>| -> bool {
+            if o.is_scalar() || o.is_persistent() {
+                return false;
+            }
+            if !ALLOW_REFS && verify {
+                assert!(
+                    !self.escaped_with_refs.contains(&o.id()),
+                    "certify_escaped::<false> called on object already in escaped_with_refs"
+                );
+            }
+            if o.ref_count() != 1
+                && (self.is_certified_in(o, &mut hs.images)
+                    || self.escaped.contains(&o.id())
+                    || (ALLOW_REFS && self.escaped_with_refs.contains(&o.id())))
+            {
+                return false;
+            }
+            if ALLOW_REFS {
+                self.escaped_with_refs.insert(Root::of(o));
+            } else {
+                self.escaped.insert(Root::of(o));
+            }
+            true
+        };
+        visit(&mut insert_one);
+    }
+
+    /// Convert a changed extension state. The previous state has already escaped the declaration,
+    /// so physically shared parts can be retained, including cells with the runtime's escape barrier.
     pub(crate) fn copy_delta<C: Core>(&mut self, rt: &mut Rt<MetaHost<C>>, root: Ref, previous: Ref) -> R<(Obj, bool)> {
-        self.copy_graph::<_, true>(rt, root, previous)
+        self.copy_graph::<_, true, false>(rt, root, previous).map(|(v, s, _)| (v, s))
     }
 
     #[inline(always)]
@@ -762,6 +1399,19 @@ impl Objects {
     pub(crate) fn is_certified(&self, o: Ref<'_>, hs: &mut super::Handles, im: &lean_rt::images::Images) -> bool {
         hs.images.update(im);
         self.is_certified_in(o, &mut hs.images)
+    }
+
+    pub(crate) fn is_escaped(&self, o: Ref<'_>) -> bool {
+        if o.is_scalar() {
+            return false;
+        }
+        if self.escaped.contains(&o.id()) {
+            return true;
+        }
+        if self.has_escaped_pending_task && lean_rt::obj::shared_resolver_epoch() != self.shared_resolver_epoch {
+            return false;
+        }
+        self.escaped_with_refs.contains(&o.id())
     }
 
     /// Certify `o` as immutable without mutating it; returns `false` if any reachable node is mutable or local.
@@ -780,8 +1430,7 @@ impl Objects {
         if root.is_scalar() || self.is_certified_in(root, &mut hs.images) {
             return;
         }
-        static VERIFY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *VERIFY.get_or_init(|| std::env::var_os("LEAP_VERIFY_PURE_PUBLISH").is_some()) {
+        if verify_pure_publish() {
             let mut probe = Published::default();
             let mut probe_persistent = super::persistent::Persistent::default();
             assert!(
@@ -823,63 +1472,433 @@ impl Objects {
     }
 
     pub(crate) fn copy_import_checked<C: Core>(&mut self, rt: &mut Rt<MetaHost<C>>, root: Ref, previous: Ref) -> R<(Obj, bool)> {
+        self.copy_import_checked_escaped(rt, root, previous).map(|(v, s, _)| (v, s))
+    }
+
+    pub(crate) fn copy_import_checked_escaped<C: Core>(&mut self, rt: &mut Rt<MetaHost<C>>, root: Ref, previous: Ref) -> R<(Obj, bool, EscapedKind)> {
+        self.invalidate_if_shared_resolver();
         rt.host.hs.images.update(&rt.host.im);
-        let previous = if !previous.is_scalar() && self.is_certified_in(previous, &mut rt.host.hs.images) {
+        let previous = if !previous.is_scalar()
+            && (self.is_certified_in(previous, &mut rt.host.hs.images)
+                || self.escaped.contains(&previous.id())
+                || self.escaped_with_refs.contains(&previous.id()))
+        {
             previous
         } else {
             Ref::scalar(0)
         };
-        self.copy_delta(rt, root, previous)
+        self.copy_graph::<_, true, false>(rt, root, previous)
     }
 
     /// The value written into a cell that outlives its invocation, after the cell's `previous` value (by address; may
     /// have been freed unless certified). A value the cell kept without converting it (written before the cell escaped)
     /// can hold local handles, so the previous value is a predecessor only with a certificate.
-    pub(crate) fn copy_cell<C: Core>(&mut self, rt: &mut Rt<MetaHost<C>>, root: Ref, previous: usize) -> R<Obj> {
-        let previous = self.published.get(previous);
-        self.copy_delta(rt, root, previous.as_ref().map_or_else(|| Ref::scalar(0), Obj::borrow)).map(|(value, _)| value)
+    pub(crate) fn copy_cell<C: Core>(&mut self, rt: &mut Rt<MetaHost<C>>, target: usize, root: Ref, previous: usize) -> R<Obj> {
+        self.invalidate_if_shared_resolver();
+        let raw_previous = previous;
+        // An object's address is even, and a scalar is odd.
+        let replaces = previous != 0 && previous % 2 == 0;
+        let previous = self.published.get(previous)
+            .or_else(|| ObjId::from_addr(previous).and_then(|id| {
+                self.escaped.get(&id)
+                    .or_else(|| self.escaped_with_refs.get(&id))
+                    .map(|r| r.clone().into_obj())
+            }));
+        // A task or a thunk is written once, and nothing would release the parts of its value.
+        self.parts = (target != 0 && replaces).then(Vec::new);
+        let copied = self.copy_graph::<_, true, false>(rt, root, previous.as_ref().map_or_else(|| Ref::scalar(0), Obj::borrow));
+        if let Some(parts) = self.parts.take() { self.keep_parts(target, parts); }
+        let (value, _, escaped_kind) = copied?;
+        drop(previous);
+        if replaces && !value.borrow().is_scalar() && value.borrow().addr() != raw_previous
+            && let Some(prev_id) = ObjId::from_addr(raw_previous)
+        {
+            if self.escaped_with_refs.get(&prev_id).is_some_and(|r| r.ref_handle().is_sole_reference()) {
+                self.escaped_with_refs.remove(&prev_id);
+            } else if self.escaped.get(&prev_id).is_some_and(|r| r.ref_handle().is_sole_reference()) {
+                self.escaped.remove(&prev_id);
+            }
+        }
+        if target != 0 {
+            if escaped_kind != EscapedKind::ThunksOnly && self.escaped_cells.contains(&target) {
+                // A `Thunk` reachable from `escaped` now holds an `ST.Ref`, incomplete task, promise,
+                // or mutable extension version; clear both escaped sets (since `escaped_with_refs`
+                // roots can also reach `escaped_cells`).
+                self.escaped.clear();
+                self.escaped_cells.clear();
+                self.escaped_live_after_sweep = 0;
+                self.escaped_with_refs.clear();
+                self.escaped_ref_cells.clear();
+                self.escaped_with_refs_live_after_sweep = 0;
+                self.has_escaped_pending_task = false;
+            } else if escaped_kind == EscapedKind::None && self.escaped_ref_cells.contains(&target) {
+                // A tracked `ST.Ref` (or ref-reaching `Thunk`) now holds an incomplete task, promise,
+                // or mutable extension version; clear only `escaped_with_refs`, leaving thunk-only
+                // `escaped` roots (`simpExtension`, `instanceExtension`, `NameMapExtension`, etc.) intact.
+                self.escaped_with_refs.clear();
+                self.escaped_ref_cells.clear();
+                self.escaped_with_refs_live_after_sweep = 0;
+                self.has_escaped_pending_task = false;
+            }
+        }
+        Ok(value)
     }
 
-    fn copy_graph<C: Core, const PUBLISH: bool>(&mut self, rt: &mut Rt<MetaHost<C>>, root: Ref, previous: Ref) -> R<(Obj, bool)> {
+    /// Note the `parts` indexed for the next value of the cell `target`, and release those of its values that are gone.
+    fn keep_parts(&mut self, target: usize, parts: Vec<ObjId>) {
+        if parts.is_empty() && !self.cell_parts.contains_key(&target) { return; }
+        let kept = self.cell_parts.entry(target).or_default();
+        let mut dead = Vec::new();
+        kept.retain(|id| match self.published.nodes.get(id) {
+            Some(part) if part.ref_handle().is_sole_reference() => { dead.push(*id); false }
+            Some(_) => true,
+            None => false,
+        });
+        kept.extend(parts);
+        if kept.is_empty() { self.cell_parts.remove(&target); }
+        self.published.release(dead);
+    }
+
+    /// Zero-allocation recursive diff over an already-certified `escaped` (`ALLOW_REFS = false`) or
+    /// `escaped_with_refs` (`ALLOW_REFS = true`) predecessor. Escapes brand-new pure/escaped `Thunk`s
+    /// in place and classifies strictly immutable subtrees directly into `published`.
+    fn escaped_delta<const ALLOW_REFS: bool>(
+        &mut self,
+        root: Ref<'_>,
+        previous: Ref<'_>,
+        owner_id: usize,
+        images: &mut super::ImageRanges,
+    ) -> Option<DeltaClass> {
+        let prior_class = if ALLOW_REFS { DeltaClass::EscapedRef } else { DeltaClass::EscapedThunk };
+        if root.same(previous) {
+            return Some(prior_class);
+        }
+        if root.is_scalar() || images.contains(root.addr()) {
+            return Some(DeltaClass::Pure);
+        }
+        self.published.path.clear();
+        self.escaped_delta_rec::<ALLOW_REFS>(root, previous, true, 0, owner_id, images)
+    }
+
+    fn escaped_delta_rec<const ALLOW_REFS: bool>(
+        &mut self,
+        o: Ref<'_>,
+        prior: Ref<'_>,
+        is_root: bool,
+        depth: u32,
+        owner_id: usize,
+        images: &mut super::ImageRanges,
+    ) -> Option<DeltaClass> {
+        if o.is_scalar() { return Some(DeltaClass::Pure); }
+        let prior_class = if ALLOW_REFS { DeltaClass::EscapedRef } else { DeltaClass::EscapedThunk };
+        if o.same(prior) { return Some(prior_class); }
+        let fields = match o.graph_node() {
+            lean_rt::obj::GraphNode::Compound(fields) => {
+                if fields.is_empty() { return Some(DeltaClass::Pure); }
+                fields
+            }
+            lean_rt::obj::GraphNode::Leaf => return Some(DeltaClass::Pure),
+            lean_rt::obj::GraphNode::Ref => {
+                if o.ref_count() <= 0 {
+                    return Some(DeltaClass::Pure);
+                }
+                if ALLOW_REFS
+                    && o.cell_context() == lean_rt::obj::ESCAPED_CONTEXT
+                    && self.escaped_ref_cells.contains(&o.addr())
+                {
+                    return Some(DeltaClass::EscapedRef);
+                }
+                return None;
+            }
+            lean_rt::obj::GraphNode::Thunk => {
+                let rc = o.ref_count();
+                if rc <= 0 {
+                    return Some(DeltaClass::Pure);
+                }
+                let addr = o.addr();
+                let already_escaped = o.cell_context() == lean_rt::obj::ESCAPED_CONTEXT;
+                if already_escaped {
+                    if self.escaped_cells.contains(&addr) {
+                        return Some(DeltaClass::EscapedThunk);
+                    }
+                    if ALLOW_REFS && self.escaped_ref_cells.contains(&addr) {
+                        return Some(DeltaClass::EscapedRef);
+                    }
+                }
+                if depth >= 512 || !self.published.path.push(addr) {
+                    return None;
+                }
+                let Some((v, f)) = o.cell_contents() else {
+                    self.published.path.pop(addr);
+                    return None;
+                };
+                let mut inner = DeltaClass::EscapedThunk;
+                let v_ok = match v.as_ref() {
+                    Some(v_obj) => match self.escaped_delta_rec::<ALLOW_REFS>(v_obj.borrow(), Ref::scalar(0), false, depth + 1, owner_id, images) {
+                        Some(c) => { inner = inner.merge(c); true }
+                        None => false,
+                    },
+                    None => true,
+                };
+                let f_ok = v_ok && match f.as_ref() {
+                    Some(f_obj) => match self.escaped_delta_rec::<ALLOW_REFS>(f_obj.borrow(), Ref::scalar(0), false, depth + 1, owner_id, images) {
+                        Some(c) => { inner = inner.merge(c); true }
+                        None => false,
+                    },
+                    None => true,
+                };
+                self.published.path.pop(addr);
+                if !f_ok {
+                    return None;
+                }
+                if !already_escaped {
+                    o.escape_cell(v, f);
+                }
+                if inner == DeltaClass::EscapedRef {
+                    self.escaped_ref_cells.insert(addr);
+                    if is_root || rc != 1 {
+                        self.escaped_with_refs.insert(Root::of(o));
+                    }
+                    return Some(DeltaClass::EscapedRef);
+                }
+                self.escaped_cells.insert(addr);
+                if is_root || rc != 1 {
+                    self.escaped.insert(Root::of(o));
+                }
+                return Some(DeltaClass::EscapedThunk);
+            }
+            lean_rt::obj::GraphNode::Promise => return None,
+            lean_rt::obj::GraphNode::Task => {
+                let state = o.task_state();
+                if !state.completed {
+                    if ALLOW_REFS && state.owner == owner_id && o.task_observe_escaped() {
+                        self.note_escaped_pending_task(o.addr());
+                        if is_root || o.ref_count() != 1 {
+                            self.escaped_with_refs.insert(Root::of(o));
+                        }
+                        return Some(DeltaClass::EscapedRef);
+                    }
+                    return None;
+                }
+                if !state.converted {
+                    return None;
+                }
+                if state.stable {
+                    return Some(DeltaClass::Pure);
+                }
+                if self.escaped.contains(&o.id()) {
+                    return Some(DeltaClass::EscapedThunk);
+                }
+                if ALLOW_REFS && self.escaped_with_refs.contains(&o.id()) {
+                    return Some(DeltaClass::EscapedRef);
+                }
+                return None;
+            }
+            lean_rt::obj::GraphNode::External => {
+                if local_handle(o) {
+                    return None;
+                }
+                if extensions(o) {
+                    let v = super::super::env::exts_version(o).ok()?;
+                    return (v == 0 || (v & (1 << 63)) != 0).then_some(DeltaClass::EscapedThunk);
+                }
+                return Some(DeltaClass::Pure);
+            }
+        };
+        let addr = o.addr();
+        let rc = o.ref_count();
+        if rc != 1 {
+            if rc == 0 && (images.contains(addr) || self.persistent.contains(addr)) {
+                return Some(DeltaClass::Pure);
+            }
+            if self.published.contains_id(o.id()) {
+                return Some(DeltaClass::Pure);
+            }
+            if self.escaped.contains(&o.id()) {
+                return Some(DeltaClass::EscapedThunk);
+            }
+            if ALLOW_REFS && self.escaped_with_refs.contains(&o.id()) {
+                return Some(DeltaClass::EscapedRef);
+            }
+        }
+        let prior_fields = if prior.is_scalar() { &[] } else { prior.children_slice() };
+        if !is_root && !prior.is_scalar() && prior_fields.len() <= 5 && prior_fields.iter().any(|&pf| o.same(pf)) {
+            return Some(prior_class);
+        }
+        if depth >= 512 {
+            return None;
+        }
+        let track = is_root || rc != 1;
+        let mut pushed = false;
+        let same_tag = !prior.is_scalar() && o.tag() == prior.tag();
+        let mut class = DeltaClass::Pure;
+        for (index, &field) in fields.iter().enumerate() {
+            if field.is_scalar() { continue; }
+            if !prior.is_scalar() {
+                if field.same(prior) {
+                    class = class.merge(prior_class);
+                    continue;
+                }
+                let old = prior_fields.get(index).copied().unwrap_or(Ref::scalar(0));
+                if field.same(old) {
+                    class = class.merge(prior_class);
+                    continue;
+                }
+                if prior_fields.len() <= 5 && prior_fields.iter().any(|&pf| field.same(pf)) {
+                    class = class.merge(prior_class);
+                    continue;
+                }
+                if track && !pushed {
+                    if !self.published.path.push(addr) { return None; }
+                    pushed = true;
+                }
+                let next_prior = Published::delta_next_prior(fields, prior, prior_fields, same_tag, old);
+                let Some(child_class) = self.escaped_delta_rec::<ALLOW_REFS>(field, next_prior, false, depth + 1, owner_id, images) else {
+                    if pushed { self.published.path.pop(addr); }
+                    return None;
+                };
+                class = class.merge(child_class);
+            } else {
+                if track && !pushed {
+                    if !self.published.path.push(addr) { return None; }
+                    pushed = true;
+                }
+                let Some(child_class) = self.escaped_delta_rec::<ALLOW_REFS>(field, Ref::scalar(0), false, depth + 1, owner_id, images) else {
+                    if pushed { self.published.path.pop(addr); }
+                    return None;
+                };
+                class = class.merge(child_class);
+            }
+        }
+        if pushed { self.published.path.pop(addr); }
+        if track {
+            match class {
+                DeltaClass::Pure => {
+                    if rc == 0 {
+                        self.persistent.insert(addr);
+                    } else {
+                        self.published.retain(o);
+                    }
+                }
+                DeltaClass::EscapedThunk => {
+                    if rc != 0 {
+                        self.escaped.insert(Root::of(o));
+                    }
+                }
+                DeltaClass::EscapedRef => {
+                    if rc != 0 {
+                        self.escaped_with_refs.insert(Root::of(o));
+                    }
+                }
+            }
+        }
+        Some(class)
+    }
+
+    /// The certificates for values that outlive a declaration allow
+    /// persistent handles. Sharing a cell with another runtime requires
+    /// ordinary Lean terms even for those handles, and a fresh memo.
+    pub(crate) fn share_cell<C: Core>(rt: &mut Rt<MetaHost<C>>, root: Ref) -> R<Obj> {
+        Self::default().copy_graph::<_, false, true>(rt, root, Ref::scalar(0)).map(|(value, _, _)| value)
+    }
+
+    fn copy_graph<C: Core, const PUBLISH: bool, const PORTABLE: bool>(&mut self, rt: &mut Rt<MetaHost<C>>, root: Ref, previous: Ref) -> R<(Obj, bool, EscapedKind)> {
+        self.invalidate_if_shared_resolver();
         let _meter = super::super::meters::enter(super::super::meters::Kind::Terms);
-        if root.is_scalar() { return Ok((root.to_owned(), true)); }
+        if root.is_scalar() { return Ok((root.to_owned(), true, EscapedKind::ThunksOnly)); }
         // This memo owns both graphs. Its entries are only a conversion shortcut; live realization values
         // and extension states keep their own references independently of the memo.
         if self.stable.len() >= 65536 { self.clear_memo(); }
         rt.host.hs.images.update(&rt.host.im);
         let key = root.addr();
         let root_rc = root.ref_count();
-        if root_rc != 1 {
+        if root_rc.unsigned_abs() != 1 {
             if (root_rc == 0 && (rt.host.hs.images.contains(key) || self.persistent.contains(key))) || self.published.contains(root) {
-                return Ok((root.to_owned(), true));
+                return Ok((root.to_owned(), true, EscapedKind::ThunksOnly));
+            }
+            if self.escaped.contains(&root.id()) {
+                return Ok((root.to_owned(), false, EscapedKind::ThunksOnly));
+            }
+            if self.escaped_with_refs.contains(&root.id()) {
+                return Ok((root.to_owned(), false, EscapedKind::WithRefs));
             }
         }
         if let Some((_, output)) = self.stable.get(&key) {
-            return Ok((output.clone(), true));
+            return Ok((output.clone(), true, EscapedKind::ThunksOnly));
         }
+        let prior_published = !previous.is_scalar()
+            && (rt.host.hs.images.contains(previous.addr())
+                || self.persistent.contains(previous.addr())
+                || self.published.contains(previous));
+        let prior_escaped = !prior_published && !previous.is_scalar() && self.escaped.contains(&previous.id());
+        let prior_escaped_refs = !prior_published && !prior_escaped && !previous.is_scalar() && self.escaped_with_refs.contains(&previous.id());
         if PUBLISH {
+            let owner_id = rt.tasks.owner_id();
             let images = &mut rt.host.hs.images;
-            let known_prior = !previous.is_scalar()
-                && (images.contains(previous.addr())
-                    || self.persistent.contains(previous.addr())
-                    || self.published.contains(previous));
-            let stable = if known_prior {
-                self.published.immutable::<true>(root, previous, images, &mut self.persistent)
-            } else {
-                self.published.immutable::<false>(root, Ref::scalar(0), images, &mut self.persistent)
-            };
-            if stable {
-                return Ok((root.to_owned(), true));
+            if prior_published {
+                if self.published.immutable::<true>(root, previous, images, &mut self.persistent) {
+                    return Ok((root.to_owned(), true, EscapedKind::ThunksOnly));
+                }
+            } else if previous.is_scalar() {
+                if self.published.immutable::<false>(root, Ref::scalar(0), images, &mut self.persistent) {
+                    return Ok((root.to_owned(), true, EscapedKind::ThunksOnly));
+                }
+            } else if prior_escaped {
+                if let Some(class) = self.escaped_delta::<false>(root, previous, owner_id, images) {
+                    debug_assert!(class != DeltaClass::EscapedRef);
+                    if verify_pure_publish() {
+                        assert_ne!(class, DeltaClass::EscapedRef, "escaped_delta::<false> returned EscapedRef");
+                        self.verify_escaped_graph(root, false, class == DeltaClass::Pure, Some(owner_id), images);
+                    }
+                    return Ok((root.to_owned(), class == DeltaClass::Pure, EscapedKind::ThunksOnly));
+                }
+            } else if prior_escaped_refs {
+                if let Some(class) = self.escaped_delta::<true>(root, previous, owner_id, images) {
+                    let kind = if class == DeltaClass::EscapedRef { EscapedKind::WithRefs } else { EscapedKind::ThunksOnly };
+                    if verify_pure_publish() {
+                        self.verify_escaped_graph(root, kind == EscapedKind::WithRefs, class == DeltaClass::Pure, Some(owner_id), images);
+                    }
+                    return Ok((root.to_owned(), class == DeltaClass::Pure, kind));
+                }
             }
         }
         // Replacing a cell or an extension state can drop its old graph during this walk. The holder keeps
         // values extracted from mutable cells/tasks/promises alive while their addresses identify the conversion.
+        enum Deferred {
+            Cell { cell: Obj, value: Option<Obj>, fun: Option<Obj> },
+            TaskConvert { task: Obj, result: Obj, stable: bool },
+            TaskStable { task: Obj },
+            Persistent(usize),
+            Published(Obj),
+            Stable { key: usize, orig: Obj, out: Obj },
+            Escaped(Obj),
+            EscapedCell(usize),
+            EscapedWithRefs(Obj),
+            EscapedRefCell(usize),
+        }
+        let frontier = self.published.declarations.clone();
         let holder = lean_rt::obj::Holder::default();
-        let mut values: FxHashMap<usize, Out> = FxHashMap::default();
-        let mut pending: Vec<(usize, Node)> = Vec::new();
+        let mut values = std::mem::take(&mut self.scratch_values);
+        let mut pending: smallvec::SmallVec<[(usize, Node); 64]> = smallvec::SmallVec::new();
         let mut stack: smallvec::SmallVec<[(Ref<'_>, Ref<'_>); 64]> = smallvec::SmallVec::new();
-        stack.push((root, previous));
-        let result = (|| {
+        let mut force_shell: FxHashSet<usize> = FxHashSet::default();
+        let mut needs_shell: Vec<usize> = Vec::new();
+        let mut deferred: Vec<Deferred> = Vec::new();
+        let mut deferred_extensions: Vec<Obj> = Vec::new();
+        let result = (|| loop {
+            values.clear();
+            pending.clear();
+            stack.clear();
+            needs_shell.clear();
+            deferred.clear();
+            deferred_extensions.clear();
+            // Defer in-place cell/task mutations, extension ownership, and cache table updates once a cycle is hit
+            // (or on a retry pass) so an aborted pass leaves cells, tasks, extensions, and publication tables intact.
+            let mut defer_mutations = !force_shell.is_empty();
+            let mut opened = 0;
+            // Of each open object, the immutable children with one owner that took `LARGE` objects or more to visit.
+            let mut large: Vec<Ref<'_>> = Vec::new();
+            stack.push((root, previous));
             while let Some((first, second)) = stack.pop() {
                 if !first.is_scalar() {
                     let (o, prior) = (first, second);
@@ -888,17 +1907,46 @@ impl Objects {
                     if rc == 0 && self.persistent.contains(key) {
                         continue;
                     }
-                    if rc != 1 {
+                    if rc.unsigned_abs() != 1 {
                         if let Some(out) = values.get_mut(&key) {
-                            // A pending conversion is an ancestor whose immutable shell a cycle needs.
-                            if matches!(out, Out::Pending) { *out = Out::Shell(lean_rt::obj::Shell::of(o)); }
+                            if matches!(out, Out::Pending) {
+                                if force_shell.contains(&key) {
+                                    *out = Out::Shell(lean_rt::obj::Shell::of(o));
+                                } else {
+                                    *out = Out::PendingCycle;
+                                    defer_mutations = true;
+                                }
+                            }
                             continue;
                         }
                         if self.published.contains_id(o.id()) {
                             continue;
                         }
+                        if self.escaped.contains(&o.id()) {
+                            values.insert(key, Out::UnchangedEscaped);
+                            continue;
+                        }
+                        if self.escaped_with_refs.contains(&o.id()) {
+                            values.insert(key, Out::UnchangedEscapedRef);
+                            continue;
+                        }
                     }
-                    if o.same(prior) {
+                    // A pop moves the tail of the old stack into the stack slot, and balanced trees
+                    // rotate up to 5-field inner nodes. Like an unchanged field, that value already
+                    // outlives the declaration.
+                    let prior_fields = if prior.is_scalar() { &[] } else { prior.children_slice() };
+                    if o.same(prior) || (prior_fields.len() <= 5 && prior_fields.iter().any(|&field| o.same(field))) {
+                        if prior_published {
+                            continue;
+                        }
+                        if prior_escaped {
+                            values.insert(key, Out::UnchangedEscaped);
+                            continue;
+                        }
+                        if prior_escaped_refs {
+                            values.insert(key, Out::UnchangedEscapedRef);
+                            continue;
+                        }
                         let node_kind = o.graph_node();
                         if !matches!(node_kind, lean_rt::obj::GraphNode::Task | lean_rt::obj::GraphNode::Promise) {
                             // A shared published subtree may still contain mutable cells.
@@ -906,7 +1954,14 @@ impl Objects {
                             continue;
                         }
                     }
-                    if rc != 1 && let Some((_, output)) = self.stable.get(&key) {
+                    if let Some(f) = &frontier && key == f.root.addr()
+                        && let Some(edges) = f.edges(self, &mut rt.host.hs.images)
+                    {
+                        values.insert(key, Out::UnchangedUnstable);
+                        stack.extend(edges.iter().rev().map(|leaf| (leaf.ref_handle(), Ref::scalar(0))));
+                        continue;
+                    }
+                    if rc.unsigned_abs() != 1 && let Some((_, output)) = self.stable.get(&key) {
                         values.insert(key, Out::DoneStable(output.clone()));
                         continue;
                     }
@@ -915,29 +1970,38 @@ impl Objects {
                         lean_rt::obj::GraphNode::Compound(fields) if !fields.is_empty() => {
                             (Shape::Compound, Children::Slice(fields))
                         }
-                        lean_rt::obj::GraphNode::External if local_handle(o) => {
+                        lean_rt::obj::GraphNode::External if local_handle(o)
+                            || PORTABLE && matches!(kind_of(o), Some((K_EXPR | K_LEVEL, _))) => {
                             let (kind, id) = handle_id(o)?;
+                            let (word, slot) = o.external_word().expect("a term handle");
                             let st = rt.elab().m.st();
                             let closed = if kind == K_EXPR {
                                 !st.ex.has_fvar(Expr(id)) && !st.ex.has_any_mvar(Expr(id))
                             } else { !st.lv.has_mvar(Level(id)) };
-                            if closed {
-                                // Publication owns a persistent handle. The live handle keeps its slot and projected fields.
-                                let output = if kind == K_EXPR {
+                            if closed && !PORTABLE {
+                                // A reader's own persistent segment also expires at job end.
+                                // Preserve handles only for the published prefix. Represent a
+                                // private term by Lean constructors, just like an open term.
+                                let stable = if kind == K_EXPR {
                                     let e = st.persist(Expr(id)).expect("a closed expression");
-                                    expr(&mut rt.host, e)
+                                    st.ex.is_stable(e).then_some(e.0)
                                 } else {
                                     let l = st.lv.persist(Level(id)).expect("a closed level");
-                                    level(&mut rt.host, l).erase()
+                                    st.lv.is_stable(l).then_some(l.0)
                                 };
-                                values.insert(key, Out::DoneStable(output));
-                                continue;
+                                if let Some(id) = stable {
+                                    let output = if kind == K_EXPR { expr(&mut rt.host, Expr(id)) }
+                                        else { level(&mut rt.host, Level(id)).erase() };
+                                    values.insert(key, Out::DoneStable(output));
+                                    continue;
+                                }
                             }
                             let t = case_tag(rt, o)?;
                             let n = if kind == K_EXPR { [1, 1, 1, 1, 2, 2, 3, 3, 4, 1, 2, 3][t] }
                                 else { [0, 1, 2, 2, 1, 1][t] };
                             let mut owned = smallvec::SmallVec::with_capacity(n);
-                            for i in 0..n { owned.push(proj(rt, o, i)?); }
+                            // Snapshotting a private universe must not request its declaration in the caller.
+                            for i in 0..n { owned.push(read_field(rt, o, i, word, slot)?); }
                             let scalar = (kind == K_EXPR && matches!(t, tags::LAM | tags::FORALL | tags::LET))
                                 .then(|| sproj(rt, o, n, 8)).transpose()?;
                             let data = if kind == K_EXPR {
@@ -949,6 +2013,7 @@ impl Objects {
                             };
                             (Shape::Native { kind, tag: t, data, scalar }, Children::Owned(owned))
                         }
+                        _ if PORTABLE => return trap("an initialized value needs a runtime binding"),
                         lean_rt::obj::GraphNode::Promise => {
                             let mut owned = smallvec::SmallVec::new();
                             owned.extend(o.promise_task().map(|task| holder.keep(task)));
@@ -956,10 +2021,21 @@ impl Objects {
                             (Shape::Promise, Children::Owned(owned))
                         }
                         lean_rt::obj::GraphNode::Task => {
-                            let state = o.task_state();
+                            let mut state = o.task_state();
                             if !state.completed {
-                                values.insert(key, Out::UnchangedUnstable);
-                                continue;
+                                if PUBLISH && !defer_mutations && state.owner == rt.tasks.owner_id() && o.task_observe_escaped() {
+                                    self.note_escaped_pending_task(key);
+                                    if o.same(root) || rc != 1 {
+                                        self.escaped_with_refs.insert(Root::of(o));
+                                    }
+                                    values.insert(key, Out::UnchangedEscapedRef);
+                                    continue;
+                                }
+                                state = o.task_state();
+                                if !state.completed {
+                                    values.insert(key, Out::UnchangedUnstable);
+                                    continue;
+                                }
                             }
                             let convert = !state.converted;
                             if !convert && state.stable {
@@ -978,49 +2054,88 @@ impl Objects {
                             (Shape::Plain, Children::Slice(&[]))
                         }
                         lean_rt::obj::GraphNode::Ref | lean_rt::obj::GraphNode::Thunk => {
+                            let is_thunk = matches!(node_kind, lean_rt::obj::GraphNode::Thunk);
                             let (value, fun) = o.cell_contents().expect("an unshared cell");
-                            let shape = Shape::Cell { value: value.is_some(), fun: fun.is_some() };
+                            let shape = Shape::Cell { is_thunk, value: value.is_some(), fun: fun.is_some() };
                             let mut owned = smallvec::SmallVec::new();
                             owned.extend([value, fun].into_iter().flatten().map(|part| holder.keep(part)));
                             // Mutable cells keep their identity, including cycles through environments and
-                            // promise maps. They and their ancestors are visited on every copy.
+                            // promise maps. They and their ancestors are visited on every copy unless escaped-safe.
                             values.insert(key, Out::UnchangedUnstable);
                             (shape, Children::Owned(owned))
                         }
-                        lean_rt::obj::GraphNode::External if extensions(o) => (Shape::Extensions, Children::Slice(&[])),
+                        lean_rt::obj::GraphNode::External if extensions(o) => {
+                            let v = super::super::env::exts_version(o)?;
+                            let immutable_version = v == 0 || (v & (1 << 63)) != 0;
+                            (Shape::Extensions { immutable_version }, Children::Slice(&[]))
+                        }
                         _ => (Shape::Plain, Children::Slice(&[])),
                     };
                     if matches!(shape, Shape::Plain) {
                         continue;
                     }
-                    let tracked = !(rc == 1 && matches!(shape, Shape::Compound));
+                    let tracked = !(rc.unsigned_abs() == 1 && matches!(shape, Shape::Compound));
                     if tracked {
                         values.entry(key).or_insert(Out::Pending);
                     }
                     stack.push((Ref::scalar(0), o));
-                    let prior_fields = if prior.is_scalar() { &[] } else { prior.children_slice() };
                     let images = &mut rt.host.hs.images;
-                    for (i, &child) in children.as_slice().iter().enumerate().rev() {
+                    let mut had_escaped_child = false;
+                    let mut had_escaped_ref_child = false;
+                    let child_slice = children.as_slice();
+                    let same_tag = !prior.is_scalar() && o.tag() == prior.tag();
+                    for (i, &child) in child_slice.iter().enumerate().rev() {
                         if child.is_scalar() { continue; }
                         match child.graph_node() {
                             lean_rt::obj::GraphNode::Leaf => continue,
                             lean_rt::obj::GraphNode::Compound(fs) if fs.is_empty() => continue,
                             lean_rt::obj::GraphNode::Ref | lean_rt::obj::GraphNode::Thunk if child.ref_count() <= 0 => continue,
-                            lean_rt::obj::GraphNode::External if !extensions(child) && !local_handle(child) => continue,
+                            lean_rt::obj::GraphNode::Task => {
+                                let ts = child.task_state();
+                                if ts.completed && ts.converted && ts.stable { continue; }
+                            }
+                            lean_rt::obj::GraphNode::External if !PORTABLE && !extensions(child) && !local_handle(child) => continue,
                             _ => {}
                         }
                         let crc = child.ref_count();
-                        if crc != 1 {
+                        if crc.unsigned_abs() != 1 {
                             if crc == 0 {
                                 let ca = child.addr();
                                 if images.contains(ca) || self.persistent.contains(ca) { continue; }
                             }
                             if self.published.contains_id(child.id()) { continue; }
+                            if self.escaped.contains(&child.id()) {
+                                had_escaped_child = true;
+                                continue;
+                            }
+                            if self.escaped_with_refs.contains(&child.id()) {
+                                had_escaped_ref_child = true;
+                                continue;
+                            }
                         }
-                        let old = if child.same(prior) { prior } else { prior_fields.get(i).copied().unwrap_or(Ref::scalar(0)) };
+                        let old = if child.same(prior) {
+                            prior
+                        } else if !prior.is_scalar() {
+                            let raw = prior_fields.get(i).copied().unwrap_or(Ref::scalar(0));
+                            if prior_published || prior_escaped || prior_escaped_refs {
+                                Published::delta_next_prior(child_slice, prior, prior_fields, same_tag, raw)
+                            } else {
+                                raw
+                            }
+                        } else {
+                            Ref::scalar(0)
+                        };
+                        if (prior_escaped || prior_escaped_refs)
+                            && (child.same(old)
+                                || (prior_fields.len() <= 5 && prior_fields.iter().any(|&pf| child.same(pf))))
+                        {
+                            if prior_escaped { had_escaped_child = true; } else { had_escaped_ref_child = true; }
+                            continue;
+                        }
                         stack.push((child, old));
                     }
-                    pending.push((key, Node { shape, children, tracked }));
+                    pending.push((key, Node { shape, children, tracked, had_escaped_child, had_escaped_ref_child, opened, large: large.len() }));
+                    opened += 1;
                     continue;
                 }
                 let o = second;
@@ -1028,18 +2143,34 @@ impl Objects {
                 let (pending_key, node) = pending.pop().expect("an object's children were visited");
                 debug_assert_eq!(key, pending_key);
                 // Mutable cells already have their identity in the value table.
+                let mut was_pending_cycle = false;
                 let shell = if node.tracked {
                     match values.get_mut(&key).expect("a visited object") {
                         out @ Out::Shell(_) if !matches!(node.shape, Shape::Cell { .. }) => match std::mem::replace(out, Out::Pending) {
                             Out::Shell(shell) => Some(shell),
                             _ => unreachable!(),
                         },
+                        Out::PendingCycle => {
+                            was_pending_cycle = true;
+                            None
+                        }
                         _ => None,
                     }
                 } else {
                     None
                 };
-                let mut stable = !matches!(node.shape, Shape::Cell { .. } | Shape::Promise | Shape::Extensions);
+                let mut stable = !node.had_escaped_child && !node.had_escaped_ref_child
+                    && !matches!(node.shape, Shape::Cell { .. } | Shape::Promise | Shape::Extensions { .. });
+                let mut escaped_thunk_safe = !node.had_escaped_ref_child && match node.shape {
+                    Shape::Compound | Shape::Native { .. } | Shape::Cell { is_thunk: true, .. } | Shape::Task { .. } | Shape::Plain => true,
+                    Shape::Extensions { immutable_version } => immutable_version,
+                    Shape::Cell { is_thunk: false, .. } | Shape::Promise => false,
+                };
+                let mut escaped_ref_safe = match node.shape {
+                    Shape::Compound | Shape::Native { .. } | Shape::Cell { .. } | Shape::Task { .. } | Shape::Plain => true,
+                    Shape::Extensions { immutable_version } => immutable_version,
+                    Shape::Promise => false,
+                };
                 let mut unchanged = true;
                 let child_slice = node.children.as_slice();
                 if !values.is_empty() {
@@ -1048,40 +2179,121 @@ impl Objects {
                         if let Some(out) = values.get(&child.addr()) {
                             match out {
                                 Out::DoneStable(v) => unchanged &= child.same(v.borrow()),
+                                Out::DoneEscaped(v) => {
+                                    stable = false;
+                                    unchanged &= child.same(v.borrow());
+                                }
+                                Out::UnchangedEscaped => {
+                                    stable = false;
+                                }
+                                Out::DoneEscapedRef(v) => {
+                                    stable = false;
+                                    escaped_thunk_safe = false;
+                                    unchanged &= child.same(v.borrow());
+                                }
+                                Out::UnchangedEscapedRef => {
+                                    stable = false;
+                                    escaped_thunk_safe = false;
+                                }
                                 Out::DoneUnstable(v) => {
                                     stable = false;
+                                    escaped_thunk_safe = false;
+                                    escaped_ref_safe = false;
                                     unchanged &= child.same(v.borrow());
                                 }
                                 Out::UnchangedUnstable => {
                                     stable = false;
+                                    escaped_thunk_safe = false;
+                                    escaped_ref_safe = false;
                                 }
-                                Out::Shell(_) | Out::Pending => {
+                                Out::Shell(_) => {
                                     stable = false;
+                                    escaped_thunk_safe = false;
+                                    escaped_ref_safe = false;
                                     unchanged = false;
+                                }
+                                Out::Pending | Out::PendingCycle => {
+                                    stable = false;
+                                    escaped_thunk_safe = false;
+                                    escaped_ref_safe = false;
                                 }
                             }
                         }
                     }
                 }
+                if !stable && let Some(parts) = &mut self.parts {
+                    for &part in &large[node.large..] {
+                        parts.push(part.id());
+                        if defer_mutations { deferred.push(Deferred::Published(part.to_owned())); } else { self.published.retain(part); }
+                    }
+                }
+                large.truncate(node.large);
                 // Immutable nodes need a shell only when a child changes or a cycle needs its address.
                 let compound = matches!(node.shape, Shape::Compound);
+                if was_pending_cycle && !unchanged {
+                    debug_assert!(compound, "only compound nodes can be pending cycle targets");
+                    needs_shell.push(key);
+                    values.insert(key, Out::UnchangedUnstable);
+                    continue;
+                }
                 if compound && unchanged && shell.is_none() {
                     if stable {
                         let rc = o.ref_count();
                         if rc == 0 {
-                            self.persistent.insert(key);
-                            if node.tracked { values.remove(&key); }
-                        } else if PUBLISH {
-                            let shared = rc > 1 || rc < 0;
-                            if o.same(root) || shared {
-                                self.published.retain(o);
+                            if defer_mutations {
+                                deferred.push(Deferred::Persistent(key));
+                                if node.tracked { values.insert(key, Out::DoneStable(o.to_owned())); }
+                            } else {
+                                self.persistent.insert(key);
                                 if node.tracked { values.remove(&key); }
                             }
+                        } else if PUBLISH {
+                            let shared = rc.unsigned_abs() > 1;
+                            if o.same(root) || shared {
+                                if defer_mutations {
+                                    deferred.push(Deferred::Published(o.to_owned()));
+                                    if node.tracked { values.insert(key, Out::DoneStable(o.to_owned())); }
+                                } else {
+                                    self.published.retain(o);
+                                    if node.tracked { values.remove(&key); }
+                                }
+                            } else {
+                                if self.parts.is_some() && opened - node.opened >= LARGE { large.push(o); }
+                                if defer_mutations && node.tracked { values.insert(key, Out::DoneStable(o.to_owned())); }
+                            }
+                        } else if defer_mutations {
+                            let owned = o.to_owned();
+                            deferred.push(Deferred::Stable { key, orig: owned.clone(), out: owned.clone() });
+                            if node.tracked { values.insert(key, Out::DoneStable(owned)); }
                         } else {
                             let owned = o.to_owned();
                             self.stable.insert(key, (owned.clone(), owned));
                             if node.tracked { values.remove(&key); }
                         }
+                    } else if escaped_thunk_safe {
+                        if PUBLISH {
+                            let rc = o.ref_count();
+                            if rc != 0 && (o.same(root) || rc > 1 || rc < 0) {
+                                if defer_mutations {
+                                    deferred.push(Deferred::Escaped(o.to_owned()));
+                                } else {
+                                    self.escaped.insert(Root::of(o));
+                                }
+                            }
+                        }
+                        values.insert(key, Out::UnchangedEscaped);
+                    } else if escaped_ref_safe {
+                        if PUBLISH {
+                            let rc = o.ref_count();
+                            if rc != 0 && (o.same(root) || rc > 1 || rc < 0) {
+                                if defer_mutations {
+                                    deferred.push(Deferred::EscapedWithRefs(o.to_owned()));
+                                } else {
+                                    self.escaped_with_refs.insert(Root::of(o));
+                                }
+                            }
+                        }
+                        values.insert(key, Out::UnchangedEscapedRef);
                     } else {
                         values.insert(key, Out::UnchangedUnstable);
                     }
@@ -1132,32 +2344,113 @@ impl Objects {
                             }
                         }
                     }
-                    Shape::Cell { value, fun } => {
+                    Shape::Cell { is_thunk: _, value, fun } => {
                         let mut idx = 0;
                         let v = value.then(|| { let r = out_obj(child_slice[idx], &values); idx += 1; r });
                         let f = fun.then(|| out_obj(child_slice[idx], &values));
-                        o.escape_cell(v, f);
+                        if defer_mutations {
+                            deferred.push(Deferred::Cell { cell: o.to_owned(), value: v, fun: f });
+                        } else {
+                            o.escape_cell(v, f);
+                        }
+                        if escaped_thunk_safe {
+                            if PUBLISH {
+                                let rc = o.ref_count();
+                                if defer_mutations {
+                                    deferred.push(Deferred::EscapedCell(key));
+                                    if rc != 0 && (o.same(root) || rc > 1 || rc < 0) {
+                                        deferred.push(Deferred::Escaped(o.to_owned()));
+                                    }
+                                } else {
+                                    self.escaped_cells.insert(key);
+                                    if rc != 0 && (o.same(root) || rc > 1 || rc < 0) {
+                                        self.escaped.insert(Root::of(o));
+                                    }
+                                }
+                            }
+                            values.insert(key, Out::UnchangedEscaped);
+                        } else if escaped_ref_safe {
+                            if PUBLISH {
+                                let rc = o.ref_count();
+                                if defer_mutations {
+                                    deferred.push(Deferred::EscapedRefCell(key));
+                                    if rc != 0 && (o.same(root) || rc > 1 || rc < 0) {
+                                        deferred.push(Deferred::EscapedWithRefs(o.to_owned()));
+                                    }
+                                } else {
+                                    self.escaped_ref_cells.insert(key);
+                                    if rc != 0 && (o.same(root) || rc > 1 || rc < 0) {
+                                        self.escaped_with_refs.insert(Root::of(o));
+                                    }
+                                }
+                            }
+                            values.insert(key, Out::UnchangedEscapedRef);
+                        }
                         continue;
                     }
                     Shape::Task { convert } => {
                         let result = out_obj(child_slice[0], &values);
                         if convert {
-                            o.convert_task_result(rt.tasks.owner_id(), result, stable);
+                            if defer_mutations {
+                                deferred.push(Deferred::TaskConvert { task: o.to_owned(), result, stable });
+                            } else {
+                                o.convert_task_result(rt.tasks.owner_id(), result, stable);
+                            }
                         } else {
                             assert!(o.task_result_owned().is_some_and(|r| r.borrow().same(result.borrow())), "a shared task's result has lasting children");
                             if stable {
-                                o.task_mark_result_stable();
+                                if defer_mutations {
+                                    deferred.push(Deferred::TaskStable { task: o.to_owned() });
+                                } else {
+                                    o.task_mark_result_stable();
+                                }
                             }
                         }
                         if stable {
-                            values.remove(&key);
+                            if defer_mutations {
+                                values.insert(key, Out::DoneStable(o.to_owned()));
+                            } else {
+                                values.remove(&key);
+                            }
+                        } else if escaped_thunk_safe {
+                            if PUBLISH {
+                                let rc = o.ref_count();
+                                if rc != 0 && (o.same(root) || rc > 1 || rc < 0) {
+                                    if defer_mutations {
+                                        deferred.push(Deferred::Escaped(o.to_owned()));
+                                    } else {
+                                        self.escaped.insert(Root::of(o));
+                                    }
+                                }
+                            }
+                            values.insert(key, Out::UnchangedEscaped);
+                        } else if escaped_ref_safe {
+                            if PUBLISH {
+                                let rc = o.ref_count();
+                                if rc != 0 && (o.same(root) || rc > 1 || rc < 0) {
+                                    if defer_mutations {
+                                        deferred.push(Deferred::EscapedWithRefs(o.to_owned()));
+                                    } else {
+                                        self.escaped_with_refs.insert(Root::of(o));
+                                    }
+                                }
+                            }
+                            values.insert(key, Out::UnchangedEscapedRef);
                         }
                         continue;
                     }
                     Shape::Promise => continue,
-                    Shape::Extensions => {
-                        super::super::env::own_extension_version(rt, self, o)?;
-                        values.insert(key, Out::UnchangedUnstable);
+                    Shape::Extensions { immutable_version } => {
+                        if immutable_version {
+                            values.insert(key, Out::UnchangedEscaped);
+                        } else {
+                            if defer_mutations {
+                                deferred_extensions.push(o.to_owned());
+                            } else {
+                                super::super::env::own_extension_version(rt, self, o)?;
+                            }
+                            values.insert(key, Out::UnchangedUnstable);
+                        }
                         continue;
                     }
                     Shape::Plain => unreachable!("an atomic object has no changed children"),
@@ -1165,27 +2458,103 @@ impl Objects {
                 let rc = o.ref_count();
                 let out = output.borrow();
                 if stable && o.same(out) && rc == 0 {
-                    self.persistent.insert(key);
+                    if defer_mutations {
+                        deferred.push(Deferred::Persistent(key));
+                    } else {
+                        self.persistent.insert(key);
+                    }
                 } else if stable && PUBLISH && compound {
-                    let shared = if o.same(out) { rc > 2 || rc < 0 } else { rc > 1 || rc < 0 };
+                    let shared = rc.unsigned_abs() > if o.same(out) { 2 } else { 1 };
                     if o.same(root) || shared {
-                        self.published.retain(out);
+                        if defer_mutations {
+                            deferred.push(Deferred::Published(output.clone()));
+                        } else {
+                            self.published.retain(out);
+                        }
                     }
                 } else if stable {
-                    self.stable.insert(key, (o.to_owned(), output.clone()));
+                    if defer_mutations {
+                        deferred.push(Deferred::Stable { key, orig: o.to_owned(), out: output.clone() });
+                    } else {
+                        self.stable.insert(key, (o.to_owned(), output.clone()));
+                    }
+                } else if escaped_thunk_safe && PUBLISH && compound && out.ref_count() != 0 {
+                    let shared = if o.same(out) { rc > 2 || rc < 0 } else { rc > 1 || rc < 0 };
+                    if o.same(root) || shared {
+                        if defer_mutations {
+                            deferred.push(Deferred::Escaped(output.clone()));
+                        } else {
+                            self.escaped.insert(Root::of(out));
+                        }
+                    }
+                } else if escaped_ref_safe && PUBLISH && compound && out.ref_count() != 0 {
+                    let shared = if o.same(out) { rc > 2 || rc < 0 } else { rc > 1 || rc < 0 };
+                    if o.same(root) || shared {
+                        if defer_mutations {
+                            deferred.push(Deferred::EscapedWithRefs(output.clone()));
+                        } else {
+                            self.escaped_with_refs.insert(Root::of(out));
+                        }
+                    }
                 }
-                values.insert(key, if stable { Out::DoneStable(output) } else { Out::DoneUnstable(output) });
+                values.insert(key, if stable {
+                    Out::DoneStable(output)
+                } else if escaped_thunk_safe {
+                    Out::DoneEscaped(output)
+                } else if escaped_ref_safe {
+                    Out::DoneEscapedRef(output)
+                } else {
+                    Out::DoneUnstable(output)
+                });
+            }
+            if !needs_shell.is_empty() {
+                for key in needs_shell.drain(..) {
+                    let inserted = force_shell.insert(key);
+                    debug_assert!(inserted, "pending cycle target must not already be forced");
+                }
+                continue;
+            }
+            for action in deferred.drain(..) {
+                match action {
+                    Deferred::Cell { cell, value, fun } => cell.borrow().escape_cell(value, fun),
+                    Deferred::TaskConvert { task, result, stable } => {
+                        task.borrow().convert_task_result(rt.tasks.owner_id(), result, stable);
+                    }
+                    Deferred::TaskStable { task } => task.borrow().task_mark_result_stable(),
+                    Deferred::Persistent(key) => { self.persistent.insert(key); }
+                    Deferred::Published(obj) => self.published.retain(obj.borrow()),
+                    Deferred::Stable { key, orig, out } => { self.stable.insert(key, (orig, out)); }
+                    Deferred::Escaped(obj) => { self.escaped.insert(Root::of(obj.borrow())); }
+                    Deferred::EscapedCell(key) => { self.escaped_cells.insert(key); }
+                    Deferred::EscapedWithRefs(obj) => { self.escaped_with_refs.insert(Root::of(obj.borrow())); }
+                    Deferred::EscapedRefCell(key) => { self.escaped_ref_cells.insert(key); }
+                }
+            }
+            for ext in deferred_extensions.drain(..) {
+                super::super::env::own_extension_version(rt, self, ext.borrow())?;
             }
             let out = match values.get(&root.addr()) {
-                Some(Out::DoneStable(v)) => (v.clone(), true),
-                Some(Out::DoneUnstable(v)) => (v.clone(), false),
-                Some(Out::UnchangedUnstable) => (root.to_owned(), false),
-                Some(Out::Shell(shell)) => (shell.object(), false),
-                _ => (root.to_owned(), true),
+                Some(Out::DoneStable(v)) => (v.clone(), true, EscapedKind::ThunksOnly),
+                Some(Out::DoneEscaped(v)) => (v.clone(), false, EscapedKind::ThunksOnly),
+                Some(Out::DoneEscapedRef(v)) => (v.clone(), false, EscapedKind::WithRefs),
+                Some(Out::DoneUnstable(v)) => (v.clone(), false, EscapedKind::None),
+                Some(Out::UnchangedEscaped) => (root.to_owned(), false, EscapedKind::ThunksOnly),
+                Some(Out::UnchangedEscapedRef) => (root.to_owned(), false, EscapedKind::WithRefs),
+                Some(Out::UnchangedUnstable) => (root.to_owned(), false, EscapedKind::None),
+                Some(Out::Shell(shell)) => (shell.object(), false, EscapedKind::None),
+                _ => (root.to_owned(), true, EscapedKind::ThunksOnly),
             };
-            Ok(out)
+            break Ok(out);
         })();
-        drop(values);
+        values.clear();
+        self.scratch_values = values;
+        if PUBLISH && verify_pure_publish() {
+            if let Ok((ref value, stable, kind)) = result {
+                if stable || kind != EscapedKind::None {
+                    self.verify_escaped_graph(value.borrow(), kind == EscapedKind::WithRefs, stable, Some(rt.tasks.owner_id()), &mut rt.host.hs.images);
+                }
+            }
+        }
         result
     }
 }
@@ -1196,13 +2565,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_declaration_map_revisits_each_mutable_edge_once() {
+        let cell = Obj::new_cell(Obj::scalar(0));
+        let owner = 1;
+        let pending = Obj::pending_task(Obj::scalar(0), owner);
+        let done = Obj::completed_task(cell.clone(), owner);
+        done.borrow().task_mark_result_converted();
+        let mut map = Obj::ctor(0, [done, pending.clone()], 0);
+        for _ in 0..64 {
+            map = Obj::ctor(0, [map.clone(), map, cell.clone()], 0);
+        }
+        let mut objects = Objects::default();
+        objects.track_declarations(map.borrow());
+        let frontier = objects.published.declarations.as_ref().unwrap();
+        assert!(frontier.mutable.get().is_none());
+        let edges = frontier.edges(&objects, &mut Default::default()).unwrap();
+        assert_eq!(edges.len(), 2);
+        assert!(edges.iter().any(|o| o.id() == cell.borrow().id()));
+        assert!(edges.iter().any(|o| o.id() == pending.borrow().id()));
+        assert!(!objects.published.contains(map.borrow()));
+        assert!(!map.is_exclusive());
+        objects.end_declaration();
+        assert!(map.is_exclusive());
+    }
+
+    #[test]
+    fn publication_visits_each_unstable_shared_subtree_once_per_walk() {
+        let mut published = Published::default();
+        let mut images = super::super::ImageRanges::default();
+        let mut persistent = super::super::persistent::Persistent::default();
+        let mut value = Obj::new_cell(Obj::scalar(0));
+        for _ in 0..48 { value = Obj::ctor(0, [value.clone(), value], 0); }
+        assert!(!published.immutable::<false>(value.borrow(), Ref::scalar(0), &mut images, &mut persistent));
+        assert_eq!(published.unstable.len(), 47);
+        assert!(published.nodes.is_empty());
+        let prior = Obj::ctor(0, [Obj::scalar(0), Obj::scalar(1)], 0);
+        assert!(!published.immutable::<true>(value.borrow(), prior.borrow(), &mut images, &mut persistent));
+        assert!(published.immutable::<false>(prior.borrow(), Ref::scalar(0), &mut images, &mut persistent));
+        assert!(published.unstable.is_empty());
+    }
+
+    #[test]
     fn publication_indexes_roots_and_shared_subtrees() {
         let mut published = Published::default();
         let mut images = super::super::ImageRanges::default();
         let mut persistent = super::super::persistent::Persistent::default();
         let unique = Obj::ctor(0, [Obj::scalar(0)], 0);
         let unique_id = unique.borrow().id();
-        let shared = Obj::ctor(0, [unique], 0);
+        let shared = Obj::ctor(0, [unique, Obj::scalar(1), Obj::scalar(2)], 0);
         let root = Obj::ctor(0, [shared.clone()], 0);
 
         assert!(published.immutable::<false>(root.borrow(), Ref::scalar(0), &mut images, &mut persistent));
@@ -1216,16 +2626,95 @@ mod tests {
         assert!(published.immutable::<false>(with_cell.borrow(), Ref::scalar(0), &mut images, &mut persistent));
         assert!(persistent.contains(with_cell.borrow().addr()));
 
-        let sibling = Obj::ctor(0, [Obj::scalar(0)], 0);
+        let sibling = Obj::ctor(0, [Obj::scalar(0), Obj::scalar(1), Obj::scalar(2)], 0);
         sibling.mark_mt();
         let sibling_id = sibling.borrow().id();
-        let mutable = Obj::ctor(0, [Obj::new_cell(Obj::scalar(0)), sibling], 0);
+        let single = Obj::ctor(0, [Obj::scalar(1)], 0);
+        single.mark_mt();
+        let single_id = single.borrow().id();
+        let mutable = Obj::ctor(0, [Obj::new_cell(Obj::scalar(0)), sibling.clone(), single], 0);
         assert!(!published.immutable::<false>(mutable.borrow(), Ref::scalar(0), &mut images, &mut persistent));
         assert!(!published.nodes.contains(&mutable.borrow().id()));
+        // Atomic counting alone does not give a subtree another owner.
         assert!(published.nodes.contains(&sibling_id));
-        drop((mutable, root, shared));
+        assert!(!published.nodes.contains(&single_id));
+        drop((mutable, sibling, root, shared));
         published.collect(&mut persistent);
         assert!(published.nodes.is_empty());
+    }
+
+    #[test]
+    fn publication_skips_shallow_pure_shared_chains_and_indexes_branching_or_deep() {
+        let mut published = Published::default();
+        let mut images = super::super::ImageRanges::default();
+        let mut persistent = super::super::persistent::Persistent::default();
+
+        // 1-hop (`IR.Arg.var`), 2-hop (`Name.num`), 3-hop (`LCNF.Arg.fvar`), and 4-hop linear chains.
+        let arg_var = Obj::ctor(0, [Obj::scalar(42)], 0);
+        let name_str = Obj::ctor(1, [Obj::scalar(0), Obj::string("_x")], 0);
+        let name_num = Obj::ctor(2, [name_str.clone(), Obj::scalar(7)], 0);
+        let arg_fvar = Obj::ctor(1, [name_num.clone()], 0);
+        let hop4 = Obj::ctor(0, [arg_fvar.clone()], 0);
+        // 5-hop linear chain exceeds the 4-hop shallow limit and is indexed when shared.
+        let hop5 = Obj::ctor(0, [hop4.clone()], 0);
+        // Branching 2-field constructor is NOT shallow and is indexed when shared.
+        let branch = Obj::ctor(0, [arg_var.clone(), name_str.clone()], 0);
+        let root = Obj::ctor(
+            0,
+            [arg_var.clone(), name_num.clone(), arg_fvar.clone(), hop4.clone(), hop5.clone(), branch.clone()],
+            0,
+        );
+
+        assert!(published.immutable::<false>(root.borrow(), Ref::scalar(0), &mut images, &mut persistent));
+        assert!(published.nodes.contains(&root.borrow().id()));
+        assert!(!published.nodes.contains(&arg_var.borrow().id()));
+        assert!(!published.nodes.contains(&name_str.borrow().id()));
+        assert!(!published.nodes.contains(&name_num.borrow().id()));
+        assert!(!published.nodes.contains(&arg_fvar.borrow().id()));
+        assert!(!published.nodes.contains(&hop4.borrow().id()));
+        assert!(published.nodes.contains(&hop5.borrow().id()));
+        assert!(published.nodes.contains(&branch.borrow().id()));
+
+        // A shallow pure object passed as root is STILL indexed so delta walks can reuse it as `previous`.
+        assert!(published.immutable::<false>(arg_fvar.borrow(), Ref::scalar(0), &mut images, &mut persistent));
+        assert!(published.nodes.contains(&arg_fvar.borrow().id()));
+
+        // A shallow chain containing a mutable cell must still be rejected.
+        let impure_chain = Obj::ctor(0, [Obj::ctor(0, [Obj::new_cell(Obj::scalar(0))], 0)], 0);
+        let impure_root = Obj::ctor(0, [impure_chain.clone(), impure_chain], 0);
+        assert!(!published.immutable::<false>(impure_root.borrow(), Ref::scalar(0), &mut images, &mut persistent));
+
+        // Delta walk (`immutable::<true>`): a shared shallow child is not indexed and succeeds, while
+        // a shallow chain holding a local cell still fails.
+        let delta_shallow = Obj::ctor(1, [Obj::ctor(2, [name_str.clone(), Obj::scalar(99)], 0)], 0);
+        let delta_next = Obj::ctor(0, [root.clone(), delta_shallow.clone()], 0);
+        assert!(published.immutable::<true>(delta_next.borrow(), root.borrow(), &mut images, &mut persistent));
+        assert!(published.nodes.contains(&delta_next.borrow().id()));
+        assert!(!published.nodes.contains(&delta_shallow.borrow().id()));
+        let delta_impure = Obj::ctor(0, [root.clone(), impure_root.borrow().field(0).to_owned()], 0);
+        assert!(!published.immutable::<true>(delta_impure.borrow(), root.borrow(), &mut images, &mut persistent));
+
+        // Iterative walkers (`depth >= 1024`): build chains recursing on field 0 so `depth` crosses 1024.
+        let iter_shallow = Obj::ctor(0, [Obj::ctor(1, [Obj::scalar(0), Obj::string("iter")], 0)], 0);
+        let mut deep_prev = Obj::ctor(0, [Obj::scalar(1), Obj::scalar(0)], 0);
+        let mut deep_fresh = Obj::ctor(0, [iter_shallow.clone(), Obj::scalar(0)], 0);
+        for i in 0..1040usize {
+            deep_prev = Obj::ctor(0, [deep_prev, Obj::scalar(i)], 0);
+            deep_fresh = Obj::ctor(0, [deep_fresh, Obj::scalar(i)], 0);
+        }
+        assert!(published.immutable::<false>(deep_prev.borrow(), Ref::scalar(0), &mut images, &mut persistent));
+        assert!(published.immutable::<false>(deep_fresh.borrow(), Ref::scalar(0), &mut images, &mut persistent));
+        assert!(published.nodes.contains(&deep_fresh.borrow().id()));
+        assert!(!published.nodes.contains(&iter_shallow.borrow().id()));
+
+        let delta_iter_shallow = Obj::ctor(0, [Obj::ctor(1, [Obj::scalar(0), Obj::string("diter")], 0)], 0);
+        let mut deep_delta = Obj::ctor(0, [delta_iter_shallow.clone(), Obj::scalar(0)], 0);
+        for i in 0..1040usize {
+            deep_delta = Obj::ctor(0, [deep_delta, Obj::scalar(i)], 0);
+        }
+        assert!(published.immutable::<true>(deep_delta.borrow(), deep_prev.borrow(), &mut images, &mut persistent));
+        assert!(published.nodes.contains(&deep_delta.borrow().id()));
+        assert!(!published.nodes.contains(&delta_iter_shallow.borrow().id()));
     }
 
     #[test]
@@ -1233,7 +2722,7 @@ mod tests {
         let mut published = Published::default();
         let mut images = super::super::ImageRanges::default();
         let mut persistent = super::super::persistent::Persistent::default();
-        let sub = Obj::ctor(0, [Obj::scalar(0)], 0);
+        let sub = Obj::ctor(0, [Obj::scalar(0), Obj::scalar(1), Obj::scalar(2)], 0);
         let first = Obj::ctor(0, [sub.clone()], 0);
         first.mark_mt();
         assert!(sub.borrow().ref_count() < 0);
@@ -1307,6 +2796,47 @@ mod tests {
 
     #[test]
     #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn large_immutable_parts_beside_an_unfinished_task_are_visited_once() {
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            type Native = crate::meta::Meta;
+            super::super::super::set_imports(&["Lean".into()]);
+            let mut layer = super::super::super::Meta::<Native>::load().expect("meta image");
+            let mut elab = crate::elab::Elab::new(Native::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default()));
+            layer.rt.with_test_elab(&mut elab, |rt| {
+                let mut objects = Objects::default();
+                let list = |n: usize| (0..n).fold(Obj::scalar(0), |tail, i| Obj::ctor(1, [Obj::scalar(i), tail], 0));
+                let task = Obj::pending_task(Obj::scalar(0), rt.tasks.owner_id());
+                let map = || Obj::ctor(0, [list(4 * LARGE), list(LARGE / 2), task.clone()], 0);
+                let indexed = |objects: &Objects, o: Ref<'_>| objects.published.nodes.contains(&o.id());
+                let cell = Obj::new_cell(Obj::ctor(0, [Obj::scalar(0)], 0));
+                let write = |objects: &mut Objects, rt: &mut _, value: Obj| {
+                    let c = cell.borrow();
+                    let kept = objects.copy_cell(rt, c.addr(), value.borrow(), c.cell_value_addr()).unwrap();
+                    assert!(kept.borrow().same(value.borrow()));
+                    c.set_cell(kept);
+                };
+                let value = map();
+                write(&mut objects, rt, value.clone());
+                assert!(!indexed(&objects, value.borrow()), "its task is not finished");
+                let (large, small) = (value.borrow().field(0), value.borrow().field(1));
+                assert!(indexed(&objects, large) && !indexed(&objects, large.field(1)), "the large part is indexed as a whole");
+                assert!(!indexed(&objects, small));
+                // The index keeps no values that the cell no longer has, but for the last one.
+                drop(value);
+                let before = objects.published.nodes.len();
+                for _ in 0..100 { write(&mut objects, rt, map()); }
+                assert!(objects.published.nodes.len() <= before + 1);
+                assert!(objects.cell_parts[&cell.borrow().addr()].len() <= 2);
+                // What is written once has no later write that could release its parts.
+                let once = map();
+                drop(objects.copy_cell(rt, 8, once.borrow(), Obj::scalar(0).borrow().addr()).unwrap());
+                assert!(!indexed(&objects, once.borrow().field(0)));
+            });
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
     fn unchanged_unstable_compound_reuses_its_pointer_and_revisits_its_cell() {
         std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
             type Native = crate::meta::Meta;
@@ -1328,7 +2858,61 @@ mod tests {
                 assert_eq!(cell.borrow().cell_context(), ESCAPED_CONTEXT);
                 let value = cell.borrow().cell_contents().unwrap().0.unwrap();
                 assert_eq!(kind_of(value.borrow()).map(|(k, _)| k), Some(K_EXPR));
-                drop((value, third, second, first, graph, cell));
+                drop((value, third, second, first, graph));
+
+                // An unfinished task can acquire a local term after the map
+                // was captured. A ref can also point back into the map.
+                let task = Obj::pending_task(Obj::scalar(0), rt.tasks.owner_id());
+                let map = Obj::ctor(0, [cell.clone(), task.clone()], 0);
+                objects.track_declarations(map.borrow());
+                let ty = rt.elab().m.st().prop();
+                let mvar = rt.elab().m.new_mvar(ty, crate::meta::MKind::Natural);
+                let local = expr(&mut rt.host, mvar);
+                assert!(matches!(task.borrow().task_try_publish_local(local.clone()), lean_rt::obj::TaskLocalPublish::Published));
+                cell.borrow().set_cell(Obj::ctor(0, [map.clone(), local], 0));
+                let wrapped = Obj::ctor(0, [map.clone(), map.clone()], 0);
+                let (kept, immutable) = objects.copy_immutable_indexed(rt, wrapped.borrow()).unwrap();
+                assert!(!immutable);
+                assert!(kept.borrow().same(wrapped.borrow()));
+                let contents = cell.borrow().cell_contents().unwrap().0.unwrap();
+                assert!(contents.borrow().field(0).same(map.borrow()));
+                assert_eq!(contents.borrow().field(1).tag(), tags::MVAR as u8);
+                assert!(task.borrow().task_state().converted);
+                assert_eq!(task.borrow().task_result_owned().unwrap().borrow().tag(), tags::MVAR as u8);
+                cell.borrow().set_cell(Obj::scalar(0));
+                objects.end_declaration();
+            });
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn mutable_stack_delta_visits_new_cells_without_rewalking_the_tail() {
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            type Native = crate::meta::Meta;
+            super::super::super::set_imports(&["Lean".into()]);
+            let mut layer = super::super::super::Meta::<Native>::load().expect("meta image");
+            let mut elab = crate::elab::Elab::new(Native::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default()));
+            layer.rt.with_test_elab(&mut elab, |rt| {
+                let mut objects = Objects::default();
+                let child = Obj::ctor(0, [Obj::string("payload")], 0);
+                let layer = Obj::ctor(0, [Obj::new_cell(Obj::scalar(0)), child], 0);
+                let tail = Obj::ctor(1, [layer, Obj::scalar(0)], 0);
+                let (old, stable) = objects.copy_delta(rt, tail.borrow(), Ref::scalar(0)).unwrap();
+                assert!(!stable);
+                // Only now give the payload a second owner. A fresh walk would index it.
+                let payload = old.borrow().field(0).field(1).to_owned();
+                assert!(!objects.published.contains(payload.borrow()));
+                let fresh = Obj::new_cell(Obj::scalar(1));
+                let pushed = Obj::ctor(1, [fresh.clone(), old.clone()], 0);
+                let (next, stable) = objects.copy_delta(rt, pushed.borrow(), old.borrow()).unwrap();
+                assert!(!stable && next.borrow().same(pushed.borrow()));
+                assert_eq!(fresh.borrow().cell_context(), ESCAPED_CONTEXT);
+                assert!(!objects.published.contains(payload.borrow()));
+                let (popped, stable) = objects.copy_delta(rt, old.borrow(), next.borrow()).unwrap();
+                assert!(!stable && popped.borrow().same(old.borrow()));
+                assert!(!objects.published.contains(payload.borrow()));
+                assert!(!objects.published.contains(old.borrow()));
             });
         }).unwrap().join().unwrap();
     }
@@ -1365,7 +2949,7 @@ mod tests {
                 rt.host.hs.end_declaration();
                 drop(local);
                 rt.host.hs.collect_lasting();
-                assert_eq!(to_expr(&mut rt.host, saved.borrow()).unwrap(), Expr(id));
+                assert_eq!(to_expr_closed(&mut rt.host, saved.borrow()).unwrap(), Expr(id));
                 drop(saved);
                 rt.host.hs.collect_lasting();
                 assert!(!rt.host.hs.lasting.contains_key(&id));
@@ -1408,7 +2992,7 @@ mod tests {
                 let saved = objects.copy(rt, roots.borrow()).unwrap();
                 let saved_app = saved.borrow().field(1);
                 assert_eq!(saved_app.field(0).tag(), tags::MVAR as u8);
-                assert_eq!(to_expr(&mut rt.host, saved_app).unwrap(), app);
+                assert_eq!(to_expr_closed(&mut rt.host, saved_app).unwrap(), app);
                 drop((saved, roots));
 
                 cell.borrow().set_cell(expr(&mut rt.host, term));
@@ -1433,5 +3017,584 @@ mod tests {
                 drop((value, second, graph, first, cell, immutable));
             });
         }).unwrap().join().unwrap();
+    }
+
+    /// Serializes unit tests that observe or bump the process-global `SHARED_RESOLVER_EPOCH`.
+    static SHARED_RESOLVER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn escaped_thunk_certified_without_weakening_immutability_and_skips_5_field_rotations() {
+        let _guard = SHARED_RESOLVER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            type Native = crate::meta::Meta;
+            super::super::super::set_imports(&["Lean".into()]);
+            let mut layer = super::super::super::Meta::<Native>::load().expect("meta image");
+            let mut elab = crate::elab::Elab::new(Native::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default()));
+            layer.rt.with_test_elab(&mut elab, |rt| {
+                let mut objects = Objects::default();
+                let thunk_fn = Obj::ctor(0, [Obj::string("closure-payload")], 0);
+                let thunk = Obj::new_thunk_in(thunk_fn, 7);
+                let sub = Obj::ctor(0, [thunk.clone()], 0);
+                // 5-field `TreeImpl.inner(size, k, v, l, r)` shape.
+                let tree0 = Obj::ctor(0, [Obj::scalar(1), Obj::string("k0"), sub.clone(), Obj::scalar(1), Obj::scalar(1)], 0);
+                let (pub0, stable0, escaped0) = objects.copy_import_checked_escaped(rt, tree0.borrow(), Ref::scalar(0)).unwrap();
+                assert!(!stable0 && escaped0 == EscapedKind::ThunksOnly && pub0.borrow().same(tree0.borrow()));
+                assert_eq!(thunk.borrow().cell_context(), ESCAPED_CONTEXT);
+                assert!(objects.escaped.contains(&pub0.borrow().id()));
+                assert!(!objects.escaped_with_refs.contains(&pub0.borrow().id()));
+                // Strict purity (`published` / `is_immutable_graph`) must still reject thunks.
+                assert!(!objects.published.contains(pub0.borrow()));
+                assert!(!objects.is_immutable_graph(pub0.borrow(), &mut rt.host.hs, &rt.host.im));
+
+                // Rotate `sub` into another slot of a 5-field node over `pub0` as predecessor.
+                let tree1 = Obj::ctor(0, [Obj::scalar(2), Obj::string("k1"), Obj::string("v1"), sub.clone(), pub0.clone()], 0);
+                let (pub1, stable1, escaped1) = objects.copy_import_checked_escaped(rt, tree1.borrow(), pub0.borrow()).unwrap();
+                assert!(!stable1 && escaped1 == EscapedKind::ThunksOnly && pub1.borrow().same(tree1.borrow()));
+                assert!(objects.escaped.contains(&pub1.borrow().id()));
+
+                // Mutable `ST.Ref` graphs enter `escaped_with_refs` (not `escaped`), so writing an
+                // incomplete task through a tracked `ST.Ref` clears only `escaped_with_refs` while
+                // preserving thunk-only `escaped` roots (`simpExtension`, `instanceExtension`, etc.).
+                let rf = Obj::new_cell(Obj::scalar(0));
+                let other_rf = Obj::new_cell(Obj::scalar(0));
+                let with_ref = Obj::ctor(0, [rf.clone()], 0);
+                let (_, stable_r, escaped_r) = objects.copy_import_checked_escaped(rt, with_ref.borrow(), Ref::scalar(0)).unwrap();
+                assert!(!stable_r && escaped_r == EscapedKind::WithRefs);
+                assert!(!objects.published.contains(with_ref.borrow()));
+                assert!(!objects.escaped.contains(&with_ref.borrow().id()));
+                assert!(objects.escaped_with_refs.contains(&with_ref.borrow().id()));
+                assert!(objects.escaped_ref_cells.contains(&rf.borrow().addr()));
+                // Writing a pending task marks it observed and tracks it in `escaped_ref_cells` so
+                // `escaped_with_refs` stays valid; writing a `Promise` (`EscapedKind::None`) through a
+                // tracked `ST.Ref` clears only `escaped_with_refs` while preserving thunk-only `escaped` roots.
+                let pending_task = Obj::pending_task(Obj::scalar(0), rt.tasks.owner_id());
+                let promise = lean_rt::tasks::new_promise(rt).erase();
+                let _ = objects.copy_cell(rt, other_rf.borrow().addr(), promise.borrow(), 0).unwrap();
+                assert!(objects.escaped_with_refs.contains(&with_ref.borrow().id()));
+                assert!(objects.escaped.contains(&pub1.borrow().id()));
+                let _ = objects.copy_cell(rt, rf.borrow().addr(), pending_task.borrow(), 0).unwrap();
+                assert!(pending_task.borrow().task_has_escaped_observer());
+                assert!(!pending_task.borrow().task_has_foreign_observer());
+                assert!(objects.escaped_ref_cells.contains(&pending_task.borrow().addr()));
+                assert!(objects.escaped_with_refs.contains(&with_ref.borrow().id()));
+                let _ = objects.copy_cell(rt, rf.borrow().addr(), promise.borrow(), 0).unwrap();
+                assert!(objects.escaped_with_refs.is_empty());
+                assert!(objects.escaped_ref_cells.is_empty());
+                assert!(objects.escaped.contains(&pub1.borrow().id()));
+                assert!(objects.escaped_cells.contains(&thunk.borrow().addr()));
+
+                // Writing a `WithRefs` value (holding a tracked `ST.Ref`) through a tracked `Thunk`
+                // in `escaped_cells` must clear BOTH escaped sets so no `escaped` root reaches a ref.
+                let rf2 = Obj::new_cell(Obj::scalar(0));
+                let with_ref2 = Obj::ctor(0, [rf2.clone()], 0);
+                let (_, _, escaped_r2) = objects.copy_import_checked_escaped(rt, with_ref2.borrow(), Ref::scalar(0)).unwrap();
+                assert_eq!(escaped_r2, EscapedKind::WithRefs);
+                assert!(objects.escaped_with_refs.contains(&with_ref2.borrow().id()));
+                assert!(objects.escaped.contains(&pub1.borrow().id()));
+                let _ = objects.copy_cell(rt, thunk.borrow().addr(), with_ref2.borrow(), 0).unwrap();
+                assert!(objects.escaped.is_empty());
+                assert!(objects.escaped_cells.is_empty());
+                assert!(objects.escaped_with_refs.is_empty());
+                assert!(objects.escaped_ref_cells.is_empty());
+
+                // Writing a non-escaped-safe (`None`, e.g. pending task) value through a tracked
+                // `Thunk` cell likewise clears both escaped sets.
+                let thunk_pending = Obj::new_thunk_in(Obj::ctor(0, [Obj::string("pending-closure")], 0), 7);
+                let tree_pending = Obj::ctor(0, [thunk_pending.clone()], 0);
+                let (_, _, escaped_p) = objects.copy_import_checked_escaped(rt, tree_pending.borrow(), Ref::scalar(0)).unwrap();
+                assert_eq!(escaped_p, EscapedKind::ThunksOnly);
+                let (_, _, escaped_r3) = objects.copy_import_checked_escaped(rt, with_ref2.borrow(), Ref::scalar(0)).unwrap();
+                assert_eq!(escaped_r3, EscapedKind::WithRefs);
+                assert!(objects.escaped.contains(&tree_pending.borrow().id()));
+                assert!(objects.escaped_with_refs.contains(&with_ref2.borrow().id()));
+                let _ = objects.copy_cell(rt, thunk_pending.borrow().addr(), pending_task.borrow(), 0).unwrap();
+                assert!(objects.escaped.is_empty());
+                assert!(objects.escaped_cells.is_empty());
+                assert!(objects.escaped_with_refs.is_empty());
+                assert!(objects.escaped_ref_cells.is_empty());
+
+                objects.end_module();
+                assert!(objects.escaped.is_empty());
+                assert!(objects.escaped_with_refs.is_empty());
+            });
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn escaped_delta_escapes_pure_thunks_in_place_and_separates_refs_from_thunks() {
+        let mut objects = Objects::default();
+        let mut images = super::super::ImageRanges::default();
+
+        // Seed an escaped prior holding an already-escaped thunk (like `NameMapExtension`).
+        let f1 = Obj::ctor(0, [Obj::string("base-closure")], 0);
+        let thunk1 = Obj::new_thunk_in(f1.clone(), 5);
+        thunk1.borrow().escape_cell(None, Some(f1));
+        objects.note_escaped_cell(thunk1.borrow().addr());
+        let prior = Obj::ctor(0, [Obj::string("entries0"), thunk1.clone()], 0);
+        objects.escaped.insert(Root::of(prior.borrow()));
+
+        // A chained unescaped thunk (`thunk2` capturing `thunk1` plus pure data) is escaped in place
+        // by `escaped_delta`, while strictly pure siblings are certified directly in `published`.
+        let pure_sibling = Obj::ctor(0, [Obj::string("strictly-pure")], 0);
+        let f2 = Obj::ctor(0, [thunk1.clone(), pure_sibling.clone()], 0);
+        let thunk2 = Obj::new_thunk_in(f2, 5);
+        let next = Obj::ctor(0, [Obj::string("entries1"), thunk2.clone()], 0);
+        assert_eq!(objects.escaped_delta::<false>(next.borrow(), prior.borrow(), 1, &mut images), Some(DeltaClass::EscapedThunk));
+        objects.verify_escaped_graph(next.borrow(), false, false, None, &mut images);
+        assert_eq!(thunk2.borrow().cell_context(), ESCAPED_CONTEXT);
+        assert!(objects.escaped_cells.contains(&thunk2.borrow().addr()));
+        assert!(objects.escaped.contains(&next.borrow().id()));
+        assert!(objects.published.contains(pure_sibling.borrow()));
+        assert!(!objects.escaped.contains(&pure_sibling.borrow().id()));
+
+        // Under `ALLOW_REFS = false`, an unescaped thunk capturing a mutable `ST.Ref` is rejected
+        // WITHOUT escaping the thunk.
+        let rf = Obj::new_cell(Obj::scalar(0));
+        let bad_thunk = Obj::new_thunk_in(Obj::ctor(0, [rf.clone()], 0), 9);
+        let with_bad_thunk = Obj::ctor(0, [Obj::string("entries2"), bad_thunk.clone()], 0);
+        assert_eq!(objects.escaped_delta::<false>(with_bad_thunk.borrow(), next.borrow(), 1, &mut images), None);
+        assert_eq!(bad_thunk.borrow().cell_context(), 9);
+        assert!(!objects.escaped_cells.contains(&bad_thunk.borrow().addr()));
+
+        // Under `ALLOW_REFS = true`, a tracked escaped `ST.Ref` captured by a new thunk escapes into
+        // `escaped_ref_cells` / `escaped_with_refs` (never `escaped` / `escaped_cells`).
+        rf.borrow().escape_cell(Some(Obj::scalar(0)), Some(Obj::scalar(0)));
+        objects.note_escaped_ref_cell(rf.borrow().addr());
+        let prior_ref = Obj::ctor(0, [rf.clone(), Obj::string("r0")], 0);
+        objects.escaped_with_refs.insert(Root::of(prior_ref.borrow()));
+        let ref_thunk = Obj::new_thunk_in(Obj::ctor(0, [rf.clone()], 0), 9);
+        let next_ref = Obj::ctor(0, [rf.clone(), ref_thunk.clone()], 0);
+        assert_eq!(objects.escaped_delta::<true>(next_ref.borrow(), prior_ref.borrow(), 1, &mut images), Some(DeltaClass::EscapedRef));
+        objects.verify_escaped_graph(next_ref.borrow(), true, false, None, &mut images);
+        assert_eq!(ref_thunk.borrow().cell_context(), ESCAPED_CONTEXT);
+        assert!(objects.escaped_ref_cells.contains(&ref_thunk.borrow().addr()));
+        assert!(!objects.escaped_cells.contains(&ref_thunk.borrow().addr()));
+        assert!(objects.escaped_with_refs.contains(&next_ref.borrow().id()));
+        assert!(!objects.escaped.contains(&next_ref.borrow().id()));
+
+        // A completed, converted-but-unstable task holding an unescaped `ST.Ref` must be rejected.
+        let owner = 19usize;
+        let bad_task = Obj::pending_task(Obj::scalar(0), owner);
+        let task_ref = Obj::new_cell(Obj::scalar(0));
+        bad_task.borrow().task_publish(task_ref.clone());
+        bad_task.borrow().convert_task_result(owner, task_ref, false);
+        let with_bad_task = Obj::ctor(0, [thunk2.clone(), bad_task], 0);
+        assert_eq!(objects.escaped_delta::<false>(with_bad_task.borrow(), next.borrow(), owner, &mut images), None);
+
+        // A pure replacement over an escaped prior certifies the root directly in `published`.
+        let pure_root = Obj::ctor(0, [Obj::string("pure-a"), Obj::string("pure-b")], 0);
+        assert_eq!(objects.escaped_delta::<false>(pure_root.borrow(), next.borrow(), 1, &mut images), Some(DeltaClass::Pure));
+        objects.verify_escaped_graph(pure_root.borrow(), false, true, None, &mut images);
+        assert!(objects.published.contains(pure_root.borrow()));
+        assert!(!objects.escaped.contains(&pure_root.borrow().id()));
+
+        // PHashMap split (`Entry.entry -> Entry.ref -> Node.entries -> Array`) keeps `prior` aligned.
+        let val0 = Obj::ctor(0, [thunk2.clone()], 0);
+        let entry0 = Obj::ctor(0, [Obj::string("k0"), val0], 0);
+        let map0 = Obj::ctor(0, [Obj::array([entry0.clone()].into_iter())], 0);
+        objects.escaped.insert(Root::of(map0.borrow()));
+        let entry1 = Obj::ctor(0, [Obj::string("k1"), Obj::string("v1")], 0);
+        let inner = Obj::ctor(0, [Obj::array([entry0, entry1].into_iter())], 0);
+        let ref_entry = Obj::ctor(1, [inner], 0);
+        let map1 = Obj::ctor(0, [Obj::array([ref_entry].into_iter())], 0);
+        assert_eq!(objects.escaped_delta::<false>(map1.borrow(), map0.borrow(), 1, &mut images), Some(DeltaClass::EscapedThunk));
+        assert!(objects.escaped.contains(&map1.borrow().id()));
+    }
+
+    #[test]
+    fn immutable_fresh_tail_loops_deep_exclusive_chains_and_preserves_siblings() {
+        let mut published = Published::default();
+        let mut images = super::super::ImageRanges::default();
+        let mut persistent = super::super::persistent::Persistent::default();
+
+        // Deep exclusive (`rc == 1`) chain of 3,000 nodes classifies without hitting depth limit.
+        let mut chain = Obj::string("tail");
+        for _ in 0..3000 {
+            chain = Obj::ctor(0, [Obj::scalar(1), chain], 0);
+        }
+        assert!(published.immutable::<false>(chain.borrow(), Ref::scalar(0), &mut images, &mut persistent));
+        assert!(published.nodes.contains(&chain.borrow().id()));
+
+        // A shared pure tail after an earlier mutable sibling inside an exclusive node is still indexed,
+        // while the overall walk returns false.
+        let tail = Obj::ctor(0, [Obj::string("pure-tail"), Obj::scalar(1), Obj::scalar(2)], 0);
+        let tail_id = tail.borrow().id();
+        let inner = Obj::ctor(0, [Obj::new_cell(Obj::scalar(0)), tail.clone()], 0);
+        let root = Obj::ctor(0, [Obj::scalar(0), inner], 0);
+        assert!(!published.immutable::<false>(root.borrow(), Ref::scalar(0), &mut images, &mut persistent));
+        assert!(!published.nodes.contains(&root.borrow().id()));
+        assert!(published.nodes.contains(&tail_id));
+
+        // A shared pure sibling before a mutable last field is also indexed, and a scalar last field
+        // returns the accumulated `tail_ok` from earlier siblings.
+        let head = Obj::ctor(0, [Obj::string("pure-head"), Obj::scalar(1), Obj::scalar(2)], 0);
+        let head_id = head.borrow().id();
+        let inner2 = Obj::ctor(0, [head.clone(), Obj::new_cell(Obj::scalar(0))], 0);
+        let root2 = Obj::ctor(0, [inner2, Obj::scalar(7)], 0);
+        assert!(!published.immutable::<false>(root2.borrow(), Ref::scalar(0), &mut images, &mut persistent));
+        assert!(!published.nodes.contains(&root2.borrow().id()));
+        assert!(published.nodes.contains(&head_id));
+    }
+
+    #[test]
+    fn published_collect_fixpoint_releases_indexed_descendants_behind_unindexed_wrappers_and_tasks() {
+        let mut published = Published::default();
+        let mut persistent = super::super::persistent::Persistent::default();
+
+        let leaf = Obj::ctor(0, [Obj::string("kernel-env-leaf")], 0);
+        let leaf_id = leaf.borrow().id();
+        let pair = Obj::ctor(0, [leaf.clone(), leaf.clone()], 0);
+        let task = Obj::completed_task(leaf.clone(), 1);
+        let saved = Obj::ctor(0, [pair.clone(), pair, task], 0);
+        let saved_id = saved.borrow().id();
+
+        published.nodes.insert(Root::of(saved.borrow()));
+        published.nodes.insert(Root::of(leaf.borrow()));
+        drop((saved, leaf));
+
+        // Both `saved` and `leaf` (held only through unindexed `pair` and `task`) must be collected in one fixpoint sweep.
+        published.collect_fixpoint(&mut persistent);
+        assert!(!published.nodes.contains(&saved_id));
+        assert!(!published.nodes.contains(&leaf_id));
+        assert!(published.nodes.is_empty());
+    }
+
+    #[test]
+    fn unchanged_cycle_through_converted_task_preserves_result_identity() {
+        type Native = crate::meta::Meta;
+        let (mut rt, _) = crate::elab::lean_meta::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
+        let mut elab = crate::elab::Elab::new(Native::new(
+            crate::env::Store::empty(),
+            crate::env::Env::new(Vec::new()),
+            crate::info::Info::default(),
+        ));
+        rt.with_test_elab(&mut elab, |rt| {
+            let mut objects = Objects::default();
+            // Build the cycle `exception -> msg -> realize_env -> ctx -> ref_cell -> task -> result -> except_err -> exception`,
+            // where `task` is already converted and unstable.
+            let ref_cell = Obj::new_cell(Obj::scalar(0));
+            let ctx = Obj::ctor(0, [ref_cell.clone()], 0);
+            let realize_env = Obj::ctor(0, [ctx.clone()], 0);
+            let msg = Obj::ctor(0, [realize_env.clone()], 0);
+            let exception = Obj::ctor(0, [msg.clone()], 0);
+            let except_err = Obj::ctor(0, [exception.clone()], 0);
+            let realize_result = Obj::ctor(0, [except_err], 0);
+            let task = Obj::completed_task(realize_result.clone(), rt.tasks.owner_id());
+            task.borrow().task_mark_result_converted();
+            ref_cell.borrow().set_cell(task.clone());
+
+            let kept = objects.copy(rt, exception.borrow()).unwrap();
+            assert!(kept.borrow().same(exception.borrow()));
+            assert!(task.borrow().task_result_owned().unwrap().borrow().same(realize_result.borrow()));
+            assert_eq!(ref_cell.borrow().cell_context(), ESCAPED_CONTEXT);
+
+            let (kept_pub, stable) = objects.copy_immutable_indexed(rt, exception.borrow()).unwrap();
+            assert!(!stable);
+            assert!(kept_pub.borrow().same(exception.borrow()));
+            assert!(task.borrow().task_result_owned().unwrap().borrow().same(realize_result.borrow()));
+
+            ref_cell.borrow().set_cell(Obj::scalar(0));
+        });
+    }
+
+    #[test]
+    fn changing_cycle_retries_with_shell_and_defers_task_and_cell_mutations() {
+        type Native = crate::meta::Meta;
+        let (mut rt, _) = crate::elab::lean_meta::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
+        let mut elab = crate::elab::Elab::new(Native::new(
+            crate::env::Store::empty(),
+            crate::env::Env::new(Vec::new()),
+            crate::info::Info::default(),
+        ));
+        rt.with_test_elab(&mut elab, |rt| {
+            let mut objects = Objects::default();
+            // `node` holds a local metavariable handle, a mutable ref, and an unconverted task; both the ref
+            // and the task point back to `node`. Pass 1 must detect that `node` changes without marking the
+            // task converted prematurely, then pass 2 allocates a shell for `node` and updates both edges.
+            let ty = rt.elab().m.st().prop();
+            let mvar = rt.elab().m.new_mvar(ty, crate::meta::MKind::Natural);
+            let local = expr(&mut rt.host, mvar);
+            let ref_cell = Obj::new_cell(Obj::scalar(0));
+            let task = Obj::pending_task(Obj::scalar(0), rt.tasks.owner_id());
+            let node = Obj::ctor(0, [local, ref_cell.clone(), task.clone()], 0);
+            ref_cell.borrow().set_cell(Obj::ctor(0, [node.clone()], 0));
+            assert!(matches!(
+                task.borrow().task_try_publish_local(Obj::ctor(0, [node.clone()], 0)),
+                lean_rt::obj::TaskLocalPublish::Published
+            ));
+
+            let converted = objects.copy(rt, node.borrow()).unwrap();
+            assert!(!converted.borrow().same(node.borrow()));
+            assert_eq!(converted.borrow().field(0).tag(), tags::MVAR as u8);
+            assert!(!local_handle(converted.borrow().field(0)));
+            let cell_val = ref_cell.borrow().cell_contents().unwrap().0.unwrap();
+            assert!(cell_val.borrow().field(0).same(converted.borrow()));
+            assert!(task.borrow().task_state().converted);
+            let task_val = task.borrow().task_result_owned().unwrap();
+            assert!(task_val.borrow().field(0).same(converted.borrow()));
+
+            // A second walk sees the already-converted task and keeps its result unchanged.
+            let again = objects.copy(rt, converted.borrow()).unwrap();
+            assert!(again.borrow().same(converted.borrow()));
+            assert!(task.borrow().task_result_owned().unwrap().borrow().same(task_val.borrow()));
+
+            ref_cell.borrow().set_cell(Obj::scalar(0));
+        });
+    }
+
+    #[test]
+    fn converted_task_reaching_mutated_ref_with_changing_cycle_keeps_task_result() {
+        type Native = crate::meta::Meta;
+        let (mut rt, _) = crate::elab::lean_meta::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
+        let mut elab = crate::elab::Elab::new(Native::new(
+            crate::env::Store::empty(),
+            crate::env::Env::new(Vec::new()),
+            crate::info::Info::default(),
+        ));
+        rt.with_test_elab(&mut elab, |rt| {
+            let mut objects = Objects::default();
+            // A converted unstable task holds `result -> ctx -> ref_cell`. Later, `ref_cell` is mutated to
+            // point to a fresh node carrying a local handle and referencing the task. Rebuilding that node
+            // via a shell updates `ref_cell` in place, so `ctx` and `result` keep their addresses.
+            let ref_cell = Obj::new_cell(Obj::scalar(0));
+            let ctx = Obj::ctor(0, [ref_cell.clone()], 0);
+            let result = Obj::ctor(0, [ctx.clone()], 0);
+            let task = Obj::completed_task(result.clone(), rt.tasks.owner_id());
+            task.borrow().task_mark_result_converted();
+
+            let ty = rt.elab().m.st().prop();
+            let mvar = rt.elab().m.new_mvar(ty, crate::meta::MKind::Natural);
+            let local = expr(&mut rt.host, mvar);
+            let node = Obj::ctor(0, [local, task.clone()], 0);
+            ref_cell.borrow().set_cell(node.clone());
+
+            let converted = objects.copy(rt, node.borrow()).unwrap();
+            assert!(!converted.borrow().same(node.borrow()));
+            assert_eq!(converted.borrow().field(0).tag(), tags::MVAR as u8);
+            assert!(!local_handle(converted.borrow().field(0)));
+            let cell_val = ref_cell.borrow().cell_contents().unwrap().0.unwrap();
+            assert!(cell_val.borrow().same(converted.borrow()));
+            assert!(task.borrow().task_result_owned().unwrap().borrow().same(result.borrow()));
+
+            ref_cell.borrow().set_cell(Obj::scalar(0));
+        });
+    }
+
+    #[test]
+    fn deferred_extension_version_and_cache_tables_commit_after_cycle_pass() {
+        type Native = crate::meta::Meta;
+        let (mut rt, _) = crate::elab::lean_meta::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
+        let mut elab = crate::elab::Elab::new(Native::new(
+            crate::env::Store::empty(),
+            crate::env::Env::new(Vec::new()),
+            crate::info::Info::default(),
+        ));
+        rt.with_test_elab(&mut elab, |rt| {
+            let mut objects = Objects::default();
+            // Visit order (children pushed in reverse, popped left-to-right):
+            // 1. `cycle_branch`: hits back-edge to `root` (`Out::PendingCycle`, sets `defer_mutations = true`).
+            // 2. `task`: unconverted task queued in `Deferred::TaskConvert`.
+            // 3. `pure_sibling`: shared pure subtree visited AFTER the back-edge; must still be recorded in `published`.
+            // 4. `ext`: unowned extension version whose state ALSO holds `task`; must run AFTER `Deferred::TaskConvert`
+            //    so `own_extension_version` sees `task` already converted instead of panicking on double conversion.
+            let ref_cell = Obj::new_cell(Obj::scalar(0));
+            let task = Obj::pending_task(Obj::scalar(0), rt.tasks.owner_id());
+            assert!(matches!(
+                task.borrow().task_try_publish_local(Obj::ctor(0, [Obj::string("task-payload")], 0)),
+                lean_rt::obj::TaskLocalPublish::Published
+            ));
+            let pure_leaf = Obj::ctor(0, [Obj::string("shared-pure")], 0);
+            let pure_sibling = Obj::ctor(0, [pure_leaf.clone(), pure_leaf.clone()], 0);
+            let ext = rt.host.exts.push_test_version(Obj::ctor(0, [task.clone()], 0));
+
+            let root = Obj::ctor(0, [ref_cell.clone(), task.clone(), pure_sibling.clone(), ext.clone()], 0);
+            ref_cell.borrow().set_cell(root.clone());
+
+            let (kept, stable) = objects.copy_immutable_indexed(rt, root.borrow()).unwrap();
+            assert!(!stable);
+            assert!(kept.borrow().same(root.borrow()));
+            assert!(task.borrow().task_state().converted);
+            assert!(task.borrow().task_state().stable);
+            assert!(objects.published.contains(pure_sibling.borrow()));
+            let v = super::super::super::env::exts_version(ext.borrow()).unwrap();
+            assert!(objects.owned_versions.contains_key(&v));
+
+            ref_cell.borrow().set_cell(Obj::scalar(0));
+        });
+    }
+
+    #[test]
+    fn copy_cell_observes_pending_tasks_uses_escaped_delta_and_evicts_replaced_prior() {
+        let _guard = SHARED_RESOLVER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        type Native = crate::meta::Meta;
+        let (mut rt, _) = crate::elab::lean_meta::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
+        let mut elab = crate::elab::Elab::new(Native::new(
+            crate::env::Store::empty(),
+            crate::env::Env::new(Vec::new()),
+            crate::info::Info::default(),
+        ));
+        rt.with_test_elab(&mut elab, |rt| {
+            let mut objects = Objects::default();
+            let cell = Obj::new_cell(Obj::scalar(0));
+            let cell_addr = cell.borrow().addr();
+            let shared_branch = Obj::ctor(0, [Obj::string("unchanged-subtree")], 0);
+
+            // First write: map holding a pending task (like `realizeMapRef`'s `prom.result!`).
+            let task1 = Obj::pending_task(Obj::scalar(0), rt.tasks.owner_id());
+            let map1 = Obj::ctor(0, [shared_branch.clone(), task1.clone()], 0);
+            let map1_addr = map1.borrow().addr();
+            let map1_id = map1.borrow().id();
+            let out1 = objects.copy_cell(rt, cell_addr, map1.borrow(), 0).unwrap();
+            assert!(out1.borrow().same(map1.borrow()));
+            assert!(task1.borrow().task_has_escaped_observer());
+            assert!(!task1.borrow().task_has_foreign_observer());
+            assert!(objects.escaped_ref_cells.contains(&task1.borrow().addr()));
+            assert!(objects.escaped_with_refs.contains(&map1_id));
+
+            // Second write: path-copied map reusing `shared_branch` and adding `task2`.
+            // Drop `map1`/`out1` before replacing so `map1` becomes sole-referenced and is evicted.
+            drop(out1);
+            drop(map1);
+            let task2 = Obj::pending_task(Obj::scalar(0), rt.tasks.owner_id());
+            let map2 = Obj::ctor(0, [shared_branch.clone(), task2.clone()], 0);
+            let map2_id = map2.borrow().id();
+            let out2 = objects.copy_cell(rt, cell_addr, map2.borrow(), map1_addr).unwrap();
+            assert!(out2.borrow().same(map2.borrow()));
+            assert!(task2.borrow().task_has_escaped_observer());
+            assert!(!task2.borrow().task_has_foreign_observer());
+            assert!(objects.escaped_ref_cells.contains(&task2.borrow().addr()));
+            assert!(objects.escaped_with_refs.contains(&map2_id));
+            assert!(!objects.escaped_with_refs.contains(&map1_id), "replaced sole-ref prior must be evicted");
+
+            // Resolving a tracked pending task with an `EscapedKind::None` value (`Promise`) invalidates `escaped_with_refs`.
+            let promise = lean_rt::tasks::new_promise(rt).erase();
+            let _ = objects.copy_cell(rt, task2.borrow().addr(), promise.borrow(), 0).unwrap();
+            assert!(objects.escaped_with_refs.is_empty());
+            assert!(objects.escaped_ref_cells.is_empty());
+        });
+    }
+
+    #[test]
+    fn copy_cell_ignores_foreign_owned_pending_task() {
+        let _guard = SHARED_RESOLVER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        type Native = crate::meta::Meta;
+        let (mut rt, _) = crate::elab::lean_meta::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
+        let mut elab = crate::elab::Elab::new(Native::new(
+            crate::env::Store::empty(),
+            crate::env::Env::new(Vec::new()),
+            crate::info::Info::default(),
+        ));
+        rt.with_test_elab(&mut elab, |rt| {
+            let mut objects = Objects::default();
+            let cell = Obj::new_cell(Obj::scalar(0));
+            let cell_addr = cell.borrow().addr();
+            let shared_branch = Obj::ctor(0, [Obj::string("unchanged-subtree")], 0);
+            let foreign_owner = rt.tasks.owner_id() + 1;
+
+            // A pending task owned by a different runtime is not completed through this runtime's
+            // `copy_cell`, so it must not be tracked in `escaped_ref_cells` or kept in `escaped_with_refs`.
+            let foreign_task1 = Obj::pending_task(Obj::scalar(0), foreign_owner);
+            let map1 = Obj::ctor(0, [shared_branch.clone(), foreign_task1.clone()], 0);
+            let out1 = objects.copy_cell(rt, cell_addr, map1.borrow(), 0).unwrap();
+            assert!(out1.borrow().same(map1.borrow()));
+            assert!(!foreign_task1.borrow().task_has_escaped_observer());
+            assert!(!objects.escaped_ref_cells.contains(&foreign_task1.borrow().addr()));
+            assert!(!objects.escaped_with_refs.contains(&map1.borrow().id()));
+
+            // Also verify the `escaped_delta` path refuses a foreign-owned pending task and falls back
+            // to `EscapedKind::None` (invalidating `escaped_with_refs` when written to a tracked cell).
+            let local_task = Obj::pending_task(Obj::scalar(0), rt.tasks.owner_id());
+            let good_map = Obj::ctor(0, [shared_branch.clone(), local_task.clone()], 0);
+            let good_addr = good_map.borrow().addr();
+            let _ = objects.copy_cell(rt, cell_addr, good_map.borrow(), 0).unwrap();
+            assert!(objects.escaped_with_refs.contains(&good_map.borrow().id()));
+            assert!(objects.escaped_ref_cells.contains(&local_task.borrow().addr()));
+
+            let foreign_task2 = Obj::pending_task(Obj::scalar(0), foreign_owner);
+            let bad_map = Obj::ctor(0, [shared_branch, foreign_task2.clone()], 0);
+            let _ = objects.copy_cell(rt, cell_addr, bad_map.borrow(), good_addr).unwrap();
+            assert!(!foreign_task2.borrow().task_has_escaped_observer());
+            assert!(!objects.escaped_ref_cells.contains(&foreign_task2.borrow().addr()));
+            assert!(!objects.escaped_with_refs.contains(&bad_map.borrow().id()));
+        });
+    }
+
+    #[test]
+    fn copy_cell_skips_and_invalidates_shared_resolver_promises() {
+        let _guard = SHARED_RESOLVER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        type Native = crate::meta::Meta;
+        let (mut rt, _) = crate::elab::lean_meta::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
+        let mut elab = crate::elab::Elab::new(Native::new(
+            crate::env::Store::empty(),
+            crate::env::Env::new(Vec::new()),
+            crate::info::Info::default(),
+        ));
+        rt.with_test_elab(&mut elab, |rt| {
+            let mut objects = Objects::default();
+            let cell = Obj::new_cell(Obj::scalar(0));
+            let cell_addr = cell.borrow().addr();
+            let shared_branch = Obj::ctor(0, [Obj::string("branch")], 0);
+
+            // Case 1: promise resolver already shared before its task enters an escaped cell.
+            let prom1 = lean_rt::tasks::new_promise(rt);
+            let task1 = prom1.borrow().task().to_owned();
+            prom1.mark_mt();
+            assert!(task1.borrow().task_has_shared_resolver());
+            let map1 = Obj::ctor(0, [shared_branch.clone(), task1.clone()], 0);
+            let _ = objects.copy_cell(rt, cell_addr, map1.borrow(), 0).unwrap();
+            assert!(!objects.escaped_ref_cells.contains(&task1.borrow().addr()));
+            assert!(!objects.escaped_with_refs.contains(&map1.borrow().id()));
+
+            // Case 2: local promise task tracked first, then its resolver is shared across threads later.
+            let prom2 = lean_rt::tasks::new_promise(rt);
+            let task2 = prom2.borrow().task().to_owned();
+            let map2 = Obj::ctor(0, [shared_branch, task2.clone()], 0);
+            let _ = objects.copy_cell(rt, cell_addr, map2.borrow(), 0).unwrap();
+            assert!(objects.is_escaped(map2.borrow()));
+            assert!(objects.escaped_ref_cells.contains(&task2.borrow().addr()));
+
+            prom2.mark_mt();
+            assert!(!objects.is_escaped(map2.borrow()), "sharing a promise resolver must invalidate escaped_with_refs");
+            let pure = Obj::ctor(0, [Obj::string("next")], 0);
+            let _ = objects.copy_cell(rt, cell_addr, pure.borrow(), 0).unwrap();
+            assert!(objects.escaped_with_refs.is_empty());
+            assert!(objects.escaped_ref_cells.is_empty());
+        });
+    }
+
+    #[test]
+    fn collect_fixpoint_releases_big_array_behind_unindexed_wrapper() {
+        type Native = crate::meta::Meta;
+        let (mut rt, _) = crate::elab::lean_meta::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
+        let mut elab = crate::elab::Elab::new(Native::new(
+            crate::env::Store::empty(),
+            crate::env::Env::new(Vec::new()),
+            crate::info::Info::default(),
+        ));
+        rt.with_test_elab(&mut elab, |rt| {
+            let mut objects = Objects::default();
+            // Simulate an extension state wrapper pinning a large (>512B) backing array behind an unindexed inner ctor.
+            let big = Obj::array((0..1024usize).map(Obj::scalar));
+            assert!(big.borrow().cell_size() > 512);
+            let inner = Obj::ctor(0, [big], 0);
+            let state = Obj::ctor(0, [inner], 0);
+
+            let (kept, stable) = objects.copy_delta(rt, state.borrow(), Ref::scalar(0)).unwrap();
+            assert!(stable);
+            assert!(objects.published.contains(kept.borrow()));
+            let id = kept.borrow().id();
+            let probe = kept.borrow().field(0).field(0).to_owned();
+
+            // Drop all external handles: only `published.nodes` still pins `kept` and `probe`.
+            drop(kept);
+            drop(state);
+            assert!(objects.published.nodes.contains(&id));
+            assert!(!probe.borrow().is_sole_reference(), "published wrapper should still pin the backing array");
+
+            objects.published.collect_fixpoint(&mut objects.persistent);
+            assert!(!objects.published.nodes.contains(&id), "fixpoint sweep should release dead wrapper");
+            assert!(probe.borrow().is_sole_reference(), "backing big array should be released with its dead wrapper");
+        });
     }
 }

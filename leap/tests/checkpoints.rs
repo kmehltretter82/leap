@@ -76,14 +76,18 @@ impl Drop for Project {
     }
 }
 
-fn extra_mod_use_modules(source: &str) -> Vec<String> {
+fn exported_mod_uses(source: &str) -> Vec<String> {
     let project = check_project(&[("CompPoly", source)]);
     let metadata = std::fs::read_to_string(project.0.join("out/CompPoly.jsonl")).unwrap();
-    let mut modules: Vec<String> = metadata.lines()
+    metadata.lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .filter_map(|record| record["extraModUse"].as_array().map(|name| {
             name.iter().map(|part| part.as_str().unwrap()).collect::<Vec<_>>().join(".")
-        })).collect();
+        })).collect()
+}
+
+fn extra_mod_use_modules(source: &str) -> Vec<String> {
+    let mut modules = exported_mod_uses(source);
     modules.sort_unstable();
     modules
 }
@@ -241,12 +245,14 @@ fn replace(path: &std::path::Path, bytes: &[u8]) {
 }
 
 /// The key of stock's export of the fixture modules `modules` (in import order, each with its source) on `project`'s
-/// pinned data: what the export depends on, the sources and the export formats of the pinned data.
+/// pinned data: what the export depends on, the Lean toolchain, the sources, and the export formats of the pinned data.
 fn stock_key(project: &Project, modules: &[(&str, &str)]) -> String {
     let env = scratch().join(format!("verif-elab/{}-env", project.1));
     let mut h = blake3::Hasher::new();
     h.update(b"fixture-stock\0");
     h.update(project.1.as_bytes());
+    h.update(b"\0");
+    h.update(include_str!("../lean-meta/lean-toolchain").trim().as_bytes());
     for stamp in [env.join("modules/export-format"), env.join("meta/export-format")] {
         h.update(b"\0");
         h.update(&std::fs::read(&stamp).unwrap_or_else(|e| panic!("{}: {e}", stamp.display())));
@@ -373,10 +379,9 @@ fn fixture_failing(files: &[(&str, &str)]) -> Project {
     project
 }
 
-/// A project of the fixture modules `files`, in import order, whose last module is expected to fail
-/// (e.g. an import conflict across siblings or behind a private import that `leapexport`'s `importAll`
-/// cannot export together), staging headers without requesting stock exports.
-fn fixture_failing_importer(files: &[(&str, &str)]) -> Project {
+/// Stage headers for modules that `leapexport` cannot load together. Its `import all`
+/// can expose conflicting bodies even when ordinary imports agree on the export.
+fn fixture_header_references(files: &[(&str, &str)]) -> Project {
     let project = Project::temporary(pinned_project(files[0].0));
     for &(name, source) in files {
         let path = project.0.join(name.replace('.', "/")).with_extension("lean");
@@ -437,12 +442,16 @@ fn build_with(project: &Project, out: &std::path::Path, extra_args: &[&str], var
         .env("LEAP_TOOLCHAIN", toolchain_set())
         .env("LEAP_BUILD_CACHE", run_cache())
         // One lane, unless the test asks for lanes.
-        .env("LEAP_BUILD_LANES", "1");
+        .env("LEAP_BUILD_LANES", "1")
+        .env("LEAP_TEST_COLLECT_VERSIONS", "1");
     for (key, value) in vars { command.env(key, value); }
     run_fixture_command(&mut command)
 }
 
 fn run_fixture_command(command: &mut Command) -> std::process::Output {
+    if !command.get_envs().any(|(k, _)| k == "LEAP_VERIFY_DEP_MEMO_KEY") {
+        command.env("LEAP_VERIFY_DEP_MEMO_KEY", "1");
+    }
     let mut running = RUNNING.lock().unwrap();
     while *running >= build_slots() { running = FINISHED.wait(running).unwrap(); }
     *running += 1;
@@ -487,3 +496,5 @@ include!("checkpoints/extra_mod_uses.rs");
 include!("checkpoints/tactics.rs");
 include!("checkpoints/elaboration.rs");
 include!("checkpoints/runtime.rs");
+include!("checkpoints/sibling_isolation.rs");
+include!("checkpoints/name_clashes.rs");

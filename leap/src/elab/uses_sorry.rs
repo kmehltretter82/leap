@@ -121,11 +121,7 @@ impl<C: Core> Elab<C> {
         let printed = self.finish_output(output);
         let r = r.and_then(|v| flushed.and(printed).map(|()| v));
         let mut task = std::mem::replace(&mut self.messages, outer);
-        self.messages.suppressed_kernel_refusals.append(std::mem::take(&mut task.suppressed_kernel_refusals));
-        self.messages.pending_kernel_markers.extend(std::mem::take(&mut task.pending_kernel_markers));
-        if task.iter().any(|m| !m.reported && (m.severity == super::log::Severity::Error || m.flags.has_sorry)) {
-            self.task_had_err_or_sorry = true;
-        }
+        self.record_task_status(&mut task);
         if use_snapshot_tasks {
             self.append_native_snapshot_task(task, marker_id)?;
         } else {
@@ -137,6 +133,14 @@ impl<C: Core> Elab<C> {
             self.note_decl_kernel(decl);
         }
         r
+    }
+
+    pub(super) fn record_task_status(&mut self, task: &mut super::log::MessageLog) {
+        self.messages.suppressed_kernel_refusals.append(std::mem::take(&mut task.suppressed_kernel_refusals));
+        self.messages.pending_kernel_markers.extend(std::mem::take(&mut task.pending_kernel_markers));
+        if task.iter().any(|m| !m.reported && (m.severity == super::log::Severity::Error || m.flags.has_sorry)) {
+            self.task_had_err_or_sorry = true;
+        }
     }
 
     /// Whether the file command's linters run in place (`runLintersAsync` without `Elab.async` in the command's scope,
@@ -236,6 +240,14 @@ impl<C: Core> Elab<C> {
     /// code started in it.
     pub(crate) fn report_task_logs(&mut self, start: usize) -> R<()> {
         self.report_task_logs_with(start, Vec::new(), &mut Vec::new())
+    }
+
+    /// [`Self::report_task_logs`] of a command that goes on, as a structure does with its deriving handlers. The markers of its kernel checks
+    /// are reported with the tasks they are among: a refusal that is still to come gets a task of its own.
+    pub(crate) fn report_task_logs_so_far(&mut self) -> R<()> {
+        self.report_task_logs(0)?;
+        for check in self.decl_kernel.values_mut() { check.marker_id = None; }
+        Ok(())
     }
 
     /// [`Self::report_task_logs`] with the kernel's refusals of the command's asynchronous declarations, each placed

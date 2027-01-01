@@ -50,6 +50,7 @@ pub(super) struct ReductionCheckpoint {
     complete_envs: Table<()>,
     sparse_bytes: usize,
     nats: usize,
+    nats_bytes: usize,
     nat_ids: FxHashMap<Arc<BigUint>, V>,
     substs: usize,
     locals: usize,
@@ -88,6 +89,7 @@ impl ReductionCheckpoint {
         // Levels, level lists and syntax-only facts keep their stable IDs on
         // either outcome. Classify every Store field here when the store changes.
         let Store {
+            seed: _,
             u: _,
             level_eqs: _,
             imported: _,
@@ -102,6 +104,10 @@ impl ReductionCheckpoint {
             sparse_envs,
             sparse_keys,
             complete_envs,
+            speculative: _,
+            discarded_peak: _,
+            wide: _,
+            support: _,
             sparse_bytes,
             lists: _,
             lists_bytes: _,
@@ -109,6 +115,7 @@ impl ReductionCheckpoint {
             list2: _,
             list_ids: _,
             nats,
+            nats_bytes,
             nat_ids,
             substs,
             locals,
@@ -163,6 +170,7 @@ impl ReductionCheckpoint {
             complete_envs: complete_envs.clone(),
             sparse_bytes: *sparse_bytes,
             nats: nats.len(),
+            nats_bytes: *nats_bytes,
             nat_ids: nat_ids.clone(),
             substs: substs.len(),
             locals: locals.len(),
@@ -230,6 +238,7 @@ impl ReductionCheckpoint {
         s.complete_envs = self.complete_envs;
         s.sparse_bytes = self.sparse_bytes;
         s.nats.truncate(self.nats);
+        s.nats_bytes = self.nats_bytes;
         s.nat_ids = self.nat_ids;
         s.substs.truncate(self.substs);
         s.locals.truncate(self.locals);
@@ -297,6 +306,7 @@ impl Engine<'_> {
                         && match head {
                             Head::Var(_, ty) => value(ty),
                             Head::Local(i) => (i as usize) < s.locals.len(),
+                            Head::Let(val, ty) => value(val) && value(ty),
                             Head::Proj(_, _, r) => value(r),
                             Head::Stuck(f) => value(f),
                             Head::Const(_, l, _) => list(l),
@@ -340,6 +350,7 @@ impl Engine<'_> {
                 .all(|x| value(x.ty) && value(x.head) && x.value.is_none_or(expr))
         );
         assert!(s.nat_ids.iter().all(|(n,&v)| value(v) && matches!(s.vals[v.0 as usize].val, Val::Nat(i) if Arc::ptr_eq(&s.nats[i as usize], n))));
+        assert_eq!(s.nats_bytes, s.expected_nats_bytes());
 
         // These tables keep additions made during WHNF. Their payloads belong to
         // the stable level/list and frozen syntax domains. Scopes, signatures

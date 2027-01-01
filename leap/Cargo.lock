@@ -277,8 +277,10 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "lean-rt",
+ "leap-sys",
  "num-bigint",
  "rustc-hash",
+ "serde",
 ]
 
 [[package]]
@@ -307,11 +309,13 @@ dependencies = [
  "bytemuck",
  "hashbrown 0.15.5",
  "im",
+ "itoa",
  "lean-native",
  "lean-rt",
  "leap-kernel",
  "leap-sys",
  "libc",
+ "memchr",
  "memmap2",
  "mimalloc",
  "num-bigint",

@@ -35,32 +35,33 @@ pub fn pure_thunk(value: Obj) -> Obj {
 
 /// Consume a value for storage in a cell that can outlive this native invocation.
 pub(crate) fn stored<H: Host>(rt: &mut Rt<H>, target: Ref<'_>, value: Obj) -> R<Obj> {
-    if target.object_kind() == ObjKind::Task { return retain_stored(rt, value, bx(0) as usize); }
+    if target.object_kind() == ObjKind::Task { return retain_stored(rt, target.addr(), value, bx(0) as usize); }
     // A cell reachable from a cached global constant outlives every native invocation.
     if !target.is_persistent() && target.cell_context() == *H::cell_context(rt) { return Ok(value); }
     let previous = target.cell_value_addr();
     // An emptied cell (`ST.Ref.take`) replaces what was taken from it.
     let previous = if previous == 0 { rt.taken.remove(&target.addr()).unwrap_or(bx(0) as usize) } else { previous };
-    let result = retain_stored(rt, value, previous);
+    let result = retain_stored(rt, target.addr(), value, previous);
     target.set_cell_context(ESCAPED_CONTEXT);
     result
 }
 
 /// Convert an owned value for storage outside its current native context.
-fn retain_stored<H: Host>(rt: &mut Rt<H>, value: Obj, previous: usize) -> R<Obj> {
-    H::retain_cell_value(rt, value.borrow(), previous)
+fn retain_stored<H: Host>(rt: &mut Rt<H>, target: usize, value: Obj, previous: usize) -> R<Obj> {
+    H::retain_cell_value(rt, target, value.borrow(), previous)
 }
 
 // `ST.Ref`: `(σ α : erased) (r : @& Ref) ... (world)`.
 crate::prim! {
     pub(crate) fn ref_mk(rt, _s: Erased, _t: Erased, v: Obj, _w: Erased) -> Obj {
-        let obj = cell(rt, REF, v, Obj::scalar(0));
-        rt.note_ref_created(obj.borrow().addr());
-        Ok(obj)
+        Ok(cell(rt, REF, v, Obj::scalar(0)))
     }
 }
 crate::prim! {
     pub(crate) fn ref_get(rt, _s: Erased, _t: Erased, r: Ref, _w: Erased) -> Obj {
+        if r.is_persistent() || r.is_shared_cell() {
+            mark_impure();
+        }
         Ok(r.read_ref_cell(false))
     }
 }
@@ -73,10 +74,11 @@ crate::prim! {
 
 /// Store an owned value with the same escaped-cell handling as `ST.Prim.Ref.put`.
 pub fn ref_set<H: Host>(rt: &mut Rt<H>, reference: Ref<'_>, value: Obj) -> R<()> {
-    rt.note_ref_before_write(reference);
+    rt.check_shared_ref_write(reference)?;
+    mark_impure();
     if reference.is_shared_cell() {
         let previous = rt.taken.remove(&reference.addr()).unwrap_or(bx(0) as usize);
-        let value = retain_stored(rt, value, previous)?;
+        let value = retain_stored(rt, reference.addr(), value, previous)?;
         reference.put_shared_ref(value);
         return Ok(());
     }
@@ -86,10 +88,11 @@ pub fn ref_set<H: Host>(rt: &mut Rt<H>, reference: Ref<'_>, value: Obj) -> R<()>
 }
 /// Replace a cell's value, transferring its previous reference to the caller.
 pub fn swap_ref<H: Host>(rt: &mut Rt<H>, reference: Ref<'_>, value: Obj) -> R<Obj> {
-    rt.note_ref_before_write(reference);
+    rt.check_shared_ref_write(reference)?;
+    mark_impure();
     if reference.is_shared_cell() {
         let previous = reference.read_ref_cell(false);
-        let value = retain_stored(rt, value, previous.borrow().addr())?;
+        let value = retain_stored(rt, reference.addr(), value, previous.borrow().addr())?;
         return Ok(reference.swap_shared_ref(value));
     }
     let value = stored(rt, reference, value)?;
@@ -103,10 +106,11 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn ref_take(rt, _s: Erased, _t: Erased, r: Ref, _w: Erased) -> Obj {
-        rt.note_ref_before_write(r);
+        rt.check_shared_ref_write(r)?;
+        mark_impure();
         let value = r.read_ref_cell(true);
-        // A converted cell's next write replaces what this takes (`Ref.modify` takes, then puts).
-        if r.is_shared_cell() || r.cell_context() == ESCAPED_CONTEXT {
+        // A converted or outer-context cell's next write replaces what this takes (`Ref.modify` takes, then puts).
+        if r.is_shared_cell() || r.cell_context() != *H::cell_context(rt) {
             rt.taken.insert(r.addr(), value.borrow().addr());
         }
         Ok(value)
@@ -121,7 +125,8 @@ crate::prim! {
 // Thunks: the value, or null while the closure (taking `Unit`) has not run.
 crate::prim! {
     pub(crate) fn thunk_mk(rt, _t: Erased, f: Obj) -> Obj {
-        Ok(Obj::new_thunk_in(f, *H::cell_context(rt)))
+        let context = *H::cell_context(rt);
+        Ok(if rt.import_thunks { Obj::new_imported_thunk(f, context) } else { Obj::new_thunk_in(f, context) })
     }
 }
 crate::prim! {
@@ -131,8 +136,10 @@ crate::prim! {
 }
 pub fn thunk_force<H: Host>(rt: &mut Rt<H>, t: Ref<'_>) -> R<Obj> {
     mark_impure();
-    if t.is_shared_cell() { return force_shared_thunk(rt, t); }
     if let Some(v) = t.thunk_value_owned() { return Ok(v); }
+    if t.is_shared_cell() {
+        return force_shared_thunk(rt, t);
+    }
     let f = t.thunk_take_local_closure();
     let v = rt.apply_obj::<Obj>(f, [Obj::scalar(0)])?;
     let v = stored(rt, t, v)?;
@@ -143,17 +150,26 @@ pub fn thunk_force<H: Host>(rt: &mut Rt<H>, t: Ref<'_>) -> R<Obj> {
 fn force_shared_thunk<H: Host>(rt: &mut Rt<H>, thunk: Ref<'_>) -> R<Obj> {
     loop {
         if let Some(v) = thunk.thunk_value_owned() { return Ok(v); }
+        let local = rt.reader_forces_locally(thunk)?;
         let Some(function) = thunk.thunk_take_shared_closure() else {
             std::thread::yield_now();
             continue;
         };
-        // The application consumes its reference to the closure. Keep one to restore on a runtime trap.
+        if local {
+            // Release the slot before calling Lean. A nested force or
+            // reference operation must never wait for this evaluation.
+            thunk.thunk_restore_closure(function.clone());
+            return rt.apply_obj::<Obj>(function, [Obj::scalar(0)]);
+        }
+        // In Lean 4.36, `lean_thunk_get_core` counts shared/persistent thunk evaluation toward the
+        // forcing thread's heartbeats (heartbeat isolation for shared thunks was added in 4.37).
+        // Keep the closure for a retry if the application traps.
         let result = rt.apply_obj::<Obj>(function.clone(), [Obj::scalar(0)])
-            .and_then(|value| retain_stored(rt, value, bx(0) as usize));
+            .and_then(|value| retain_stored(rt, thunk.addr(), value, bx(0) as usize));
         match result {
             Ok(value) => return Ok(thunk.thunk_publish_shared_value(value)),
             Err(error) => {
-                thunk.thunk_restore_shared_closure(function);
+                thunk.thunk_restore_closure(function);
                 return Err(error);
             }
         }
@@ -166,11 +182,34 @@ crate::prim! {
 }
 
 crate::prim! {
-    /// `IO.getRandomBytes (n)`: deterministic bytes (they seed `IO.stdGenRef`), so that runs repeat.
+    /// `IO.getRandomBytes (n)`: bytes from the system's random source.
     pub(crate) fn random_bytes(rt, n: usize, _w: Erased) -> Obj {
-        let bytes: Vec<u8> = (0..n).map(|i| (i as u8).wrapping_mul(151).wrapping_add(17)).collect();
-        Ok(io_ok(Obj::<ByteArray>::of_slice(&bytes).erase()))
+        rt.check_reader_side_effect()?;
+        differs_between_processes(rt)?;
+        super::io::observe(rt, |o| o.clock = true);
+        let mut bytes = vec![0u8; n];
+        match system_random(&mut bytes) {
+            Ok(()) => Ok(io_ok(Obj::<ByteArray>::of_slice(&bytes).erase())),
+            Err(e) => super::io::fail(super::io::io_error(e.raw_os_error().unwrap_or(libc::EIO), None)),
+        }
     }
+}
+/// The running function gives what is another in each process or at each call: random bytes, a time, an id. A constant made from it
+/// is not computed ahead for the processes forked later, which would all have the one value.
+pub(crate) fn differs_between_processes<H: Host>(rt: &mut Rt<H>) -> R<()> {
+    crate::obj::mark_impure();
+    if rt.absorbing { return crate::interp::trap("a constant computed ahead uses what differs between processes"); }
+    Ok(())
+}
+/// Fill `bytes` from the system's random source, `/dev/urandom` as in stock Lean.
+fn system_random(bytes: &mut [u8]) -> std::io::Result<()> {
+    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, bytes)
+}
+/// A new seed for `IO.rand`'s generator, from the system's random source.
+pub fn random_seed() -> std::io::Result<u64> {
+    let mut seed = [0u8; 8];
+    system_random(&mut seed)?;
+    Ok(u64::from_le_bytes(seed))
 }
 /// `f (u : Unit) : Nat`, a constant.
 macro_rules! konst {
@@ -184,15 +223,32 @@ macro_rules! konst {
     };
 }
 konst!(
-    /// The Lean version's numbers (`leap/lean-meta/lean-toolchain`).
+    /// The Lean version's major and minor numbers (`leap/lean-meta/lean-toolchain`).
     version_major, number(env!("LEAN_VERSION_MAJOR"))
 );
 konst!(version_minor, number(env!("LEAN_VERSION_MINOR")));
+crate::prim! {
+    /// The active Lean patch version (`leap/lean-meta/lean-patches.tsv`).
+    pub(crate) fn version_patch(rt, _u: Obj) -> Obj {
+        Ok(Obj::<Nat>::of_u64(crate::patches::active().patch).erase())
+    }
+}
+crate::prim! {
+    /// Whether the active Lean toolchain is a release build (`LEAN_VERSION_IS_RELEASE`).
+    pub(crate) fn version_is_release(rt, _u: Obj) -> bool {
+        Ok(crate::patches::active().is_release)
+    }
+}
+crate::prim! {
+    /// Additional version description of the active Lean toolchain (`LEAN_SPECIAL_VERSION_DESC`, e.g. `""` or `"rc2"`).
+    pub(crate) fn version_special_desc(rt, _u: Obj) -> Obj {
+        Ok(Obj::string(crate::patches::active().special_desc))
+    }
+}
 konst!(
-    /// The patch version of a Lean release (X.Y.0), and the defaults of a Lean built without memory or heartbeat limits.
+    /// Zero, the default of a Lean built without memory or heartbeat limits.
     zero_nat, 0
 );
-const _: () = assert!(number(env!("LEAN_VERSION_PATCH")) == 0, "Lean.version.patch is zero_nat");
 
 /// The decimal number `s`, at compile time.
 const fn number(s: &str) -> u64 {
@@ -230,25 +286,29 @@ crate::prim! {
         Ok(Obj::scalar(0))
     }
 }
-/// The clock shared with interpreted IO.monoNanosNow.
+/// The system's monotonic clock, which `IO.monoNanosNow` reads: the same one in every process.
 pub fn nanos() -> u64 {
-    use std::sync::OnceLock;
-    static START: OnceLock<std::time::Instant> = OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+    leap_sys::uv::hrtime()
 }
 crate::prim! {
     pub(crate) fn mono_nanos(rt, _w: Erased) -> Obj {
+        differs_between_processes(rt)?;
+        super::io::observe(rt, |o| o.clock = true);
         Ok(Obj::<Nat>::of_u64(nanos()).erase())
     }
 }
 crate::prim! {
     pub(crate) fn mono_ms(rt, _w: Erased) -> Obj {
+        differs_between_processes(rt)?;
+        super::io::observe(rt, |o| o.clock = true);
         Ok(Obj::<Nat>::of_u64(nanos() / 1_000_000).erase())
     }
 }
 crate::prim! {
+    /// `IO.getTID`: the system's id of the thread that runs the code.
     pub(crate) fn get_tid(rt, _w: Erased) -> u64 {
-        Ok(0)
+        differs_between_processes(rt)?;
+        Ok(leap_sys::uv::thread_id())
     }
 }
 crate::prim! {
@@ -267,6 +327,7 @@ crate::prim! {
 crate::prim! {
     /// `dbgTrace (msg) (f)`: `msg` on the standard error stream, then `f ()`.
     pub(crate) fn dbg_trace(rt, _t: Erased, msg: Obj, f: Obj) -> Obj {
+        rt.check_reader_side_effect()?;
         rt.observe_str(msg.borrow().addr());
         super::io::eprintln(rt, msg.borrow().str())?;
         rt.apply_obj(f, [Obj::scalar(0)])
@@ -275,6 +336,7 @@ crate::prim! {
 crate::prim! {
     /// `dbgTraceIfShared (s : @&) (a)`: `a`, after a message when it is shared.
     pub(crate) fn dbg_trace_if_shared(rt, _t: Erased, s: Ref, a: Obj) -> Obj {
+        rt.check_reader_side_effect()?;
         if !a.borrow().is_scalar() && a.borrow().is_shared() {
             rt.observe_str(s.addr());
             super::io::eprintln(rt, &format!("shared RC {}", s.str()))?;
@@ -284,6 +346,7 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn dbg_stack_trace(rt, _t: Erased, f: Obj) -> Obj {
+        rt.check_reader_side_effect()?;
         rt.apply_obj(f, [Obj::scalar(0)])
     }
 }
@@ -339,14 +402,14 @@ crate::prim! {
     }
 }
 crate::prim! {
-    /// `false` (`version.getIsRelease`, the platform tests).
+    /// `false` (the platform tests).
     pub(crate) fn konst_false(rt, _u: Obj) -> bool {
         Ok(false)
     }
 }
 crate::prim! {
     pub(crate) fn githash(rt, _u: Obj) -> Obj {
-        Ok(Obj::string(env!("LEAN_GITHASH")))
+        Ok(Obj::string(crate::patches::active().githash))
     }
 }
 crate::prim! {
@@ -435,12 +498,14 @@ crate::prim! {
 crate::prim! {
     /// `Lean.Internal.enableDebug (tag : @&)`: the C++ code's debug tags, which a release build ignores.
     pub(crate) fn enable_debug(rt, _tag: Ref, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         Ok(Obj::scalar(0))
     }
 }
 crate::prim! {
     /// `Lean.Internal.setExitOnPanic (exit)`.
     pub(crate) fn set_exit_on_panic(rt, exit: u8, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         rt.io.exit_on_panic = exit != 0;
         Ok(Obj::scalar(0))
     }
@@ -493,6 +558,7 @@ crate::prim! {
     /// `Lean.runModInitCore (sym : @&)`: whether the executable has module initializer `sym`, which runs; none here,
     /// so the initializers are interpreted.
     pub(crate) fn run_mod_init_core(rt, _sym: Ref, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         Ok(io_ok(Obj::scalar(0)))
     }
 }
@@ -509,38 +575,60 @@ macro_rules! konst_str {
 }
 konst_str!(
     /// `System.Platform.getTarget`.
-    platform_target, "x86_64-unknown-linux-gnu"
+    platform_target, crate::TARGET_TRIPLE
 );
 konst_str!(
     /// `Lean.Internal.getBuildType`.
     build_type, "Release"
 );
+#[cfg(not(target_os = "macos"))]
+pub const LEANC_EXTRA_FLAGS: &str =
+    " -fstack-clash-protection -ffp-contract=off -fdata-sections -ffunction-sections -fPIC -fvisibility=hidden";
+#[cfg(target_os = "macos")]
+pub const LEANC_EXTRA_FLAGS: &str =
+    " -fstack-clash-protection -ffp-contract=off -fdata-sections -ffunction-sections -fvisibility=hidden";
+pub const LEANC_INTERNAL_FLAGS: &str = "--sysroot ROOT -nostdinc -isystem ROOT/include/clang";
+#[cfg(not(target_os = "macos"))]
+pub const INTERNAL_LINKER_FLAGS: &str = "--sysroot ROOT -L ROOT/lib -L ROOT/lib/glibc -lc -lc_nonshared -Wl,--as-needed -l:ld.so -Wl,--no-as-needed -lpthread_nonshared -Wl,--as-needed -Wl,-Bstatic -lgmp -lunwind -luv -lssl -lcrypto -Wl,-Bdynamic -Wl,--no-as-needed -fuse-ld=lld";
+#[cfg(target_os = "macos")]
+pub const INTERNAL_LINKER_FLAGS: &str = "--sysroot ROOT -L ROOT/lib -L ROOT/lib/libc -fuse-ld=lld";
+#[cfg(not(target_os = "macos"))]
+pub const LINKER_FLAGS_STATIC: &str = "  -Wl,--start-group -lleancpp -lLean -Wl,--end-group -lStd -Wl,--start-group -lInit -lleanrt -Wl,--end-group -Wl,-Bstatic -lc++ -lc++abi -Wl,-Bdynamic -lLake -lLeanExport -Wl,--as-needed -lgmp -luv -lssl -lcrypto -lpthread -ldl -lrt -Wl,--no-as-needed -Wl,--gc-sections -lm -ldl -pthread";
+#[cfg(target_os = "macos")]
+pub const LINKER_FLAGS_STATIC: &str = "  -lleancpp -lInit -lStd -lLean -lleanrt -lc++ -lLake -lLeanExport -lgmp -luv -lssl -lcrypto -Wl,-dead_strip";
+#[cfg(not(target_os = "macos"))]
+pub const LINKER_FLAGS_SHARED: &str = "  -Wl,-Bstatic -lc++ -lc++abi -Wl,-Bdynamic -Wl,--as-needed -lLake_shared -Wl,--no-as-needed -Wl,-Bsymbolic -Wl,--as-needed -lgmp -luv -lssl -lcrypto -lpthread -ldl -lrt -Wl,--no-as-needed -Wl,--gc-sections -lm -ldl -pthread";
+#[cfg(target_os = "macos")]
+pub const LINKER_FLAGS_SHARED: &str = "  -lc++ -lLake_shared -Wl,-undefined,dynamic_lookup -Wl,-no_fixup_chains -lgmp -luv -lssl -lcrypto -Wl,-dead_strip";
+
 konst_str!(
     /// `Lean.Compiler.FFI.getLeancExtraFlags`.
-    leanc_extra_flags, " -fstack-clash-protection -ffp-contract=off -fdata-sections -ffunction-sections -fPIC -fvisibility=hidden"
+    leanc_extra_flags, LEANC_EXTRA_FLAGS
 );
 konst_str!(
     /// `Lean.Compiler.FFI.getLeancInternalFlags`.
-    leanc_internal_flags, "--sysroot ROOT -nostdinc -isystem ROOT/include/clang"
+    leanc_internal_flags, LEANC_INTERNAL_FLAGS
 );
 konst_str!(
     /// `Lean.Compiler.FFI.getBuiltinInternalLinkerFlags`.
-    internal_linker_flags, "--sysroot ROOT -L ROOT/lib -L ROOT/lib/glibc -lc -lc_nonshared -Wl,--as-needed -l:ld.so -Wl,--no-as-needed -lpthread_nonshared -Wl,--as-needed -Wl,-Bstatic -lgmp -lunwind -luv -lssl -lcrypto -Wl,-Bdynamic -Wl,--no-as-needed -fuse-ld=lld"
+    internal_linker_flags, INTERNAL_LINKER_FLAGS
 );
 crate::prim! {
     /// `Lean.Compiler.FFI.getBuiltinLinkerFlags (linkStatic)`.
     pub(crate) fn linker_flags(rt, link_static: u8) -> Obj {
         Ok(Obj::string(if link_static != 0 {
-            "  -Wl,--start-group -lleancpp -lLean -Wl,--end-group -lStd -Wl,--start-group -lInit -lleanrt -Wl,--end-group -Wl,-Bstatic -lc++ -lc++abi -Wl,-Bdynamic -lLake -lLeanExport -Wl,--as-needed -lgmp -luv -lssl -lcrypto -lpthread -ldl -lrt -Wl,--no-as-needed -Wl,--gc-sections -lm -ldl -pthread"
+            LINKER_FLAGS_STATIC
         } else {
-            "  -Wl,-Bstatic -lc++ -lc++abi -Wl,-Bdynamic -Wl,--as-needed -lLake_shared -Wl,--no-as-needed -Wl,-Bsymbolic -Wl,--as-needed -lgmp -luv -lssl -lcrypto -lpthread -ldl -lrt -Wl,--no-as-needed -Wl,--gc-sections -lm -ldl -pthread"
+            LINKER_FLAGS_SHARED
         }))
     }
 }
-konst!(
-    /// `Lean.openSSLVersionFn`: OpenSSL 3.6.0's `OPENSSL_VERSION_NUMBER`.
-    openssl_version, 0x3060_0000
-);
+crate::prim! {
+    /// `Lean.openSSLVersionFn`: the active patch's `OPENSSL_VERSION_NUMBER` (`leap/lean-meta/lean-patches.tsv`).
+    pub(crate) fn openssl_version(rt, _u: Obj) -> Obj {
+        Ok(Obj::<Nat>::of_u64(crate::patches::active().openssl_version).erase())
+    }
+}
 
 // `Lean.Dynlib`: shared libraries, loaded with `RTLD_GLOBAL` as stock loads them.
 pub const K_DYNLIB: usize = 206;
@@ -555,6 +643,7 @@ impl ExternalKind for DynlibSymbol {
 crate::prim! {
     /// `Dynlib.load (path : @&)`.
     pub(crate) fn dynlib_load(rt, path: Ref<Str>, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         match Dynlib::load(path.as_str()) {
             Ok(lib) => Ok(io_ok(Obj::<External<Dynlib>>::new(lib).erase())),
             Err(e) => Ok(io_error_msg(&format!("error loading library, {e}"))),

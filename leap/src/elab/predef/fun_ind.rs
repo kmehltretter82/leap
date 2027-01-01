@@ -17,10 +17,459 @@ use std::cell::RefCell;
 
 /// What a recursive definition records for its equations and induction principles (Lean's `Structural.EqnInfo`
 /// and `WF.EqnInfo`), under each function of its clique.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecEqnInfo {
     Structural { decl_names: Vec<Name>, rec_arg_pos: Vec<usize>, perms: FixedParamPerms },
     Wf { decl_names: Vec<Name>, non_rec: Name, ap: ArgsPacker, perms: FixedParamPerms },
+}
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+#[inline]
+fn fnv_write(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(FNV_PRIME);
+    }
+    h
+}
+
+pub(crate) fn encode_json_name(v: &serde_json::Value, out: &mut Vec<u8>) {
+    let parts = v.as_array().expect("name");
+    out.extend_from_slice(&(parts.len() as u32).to_le_bytes());
+    for c in parts {
+        match c {
+            serde_json::Value::String(s) => {
+                out.push(0);
+                out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+                out.extend_from_slice(s.as_bytes());
+            }
+            c => {
+                out.push(1);
+                out.extend_from_slice(&c.as_u64().expect("name component").to_le_bytes());
+            }
+        }
+    }
+}
+
+pub(crate) fn hash_json_name(v: &serde_json::Value) -> u64 {
+    let parts = v.as_array().expect("name");
+    let mut h = fnv_write(FNV_OFFSET, &(parts.len() as u32).to_le_bytes());
+    for c in parts {
+        match c {
+            serde_json::Value::String(s) => {
+                h = fnv_write(h, &[0]);
+                h = fnv_write(h, &(s.len() as u32).to_le_bytes());
+                h = fnv_write(h, s.as_bytes());
+            }
+            c => {
+                h = fnv_write(h, &[1]);
+                h = fnv_write(h, &c.as_u64().expect("name component").to_le_bytes());
+            }
+        }
+    }
+    h
+}
+
+fn hash_native_parts(names: &crate::name::Names, parts: &[crate::name::Part]) -> u64 {
+    let mut h = fnv_write(FNV_OFFSET, &(parts.len() as u32).to_le_bytes());
+    for &p in parts {
+        match p {
+            crate::name::Part::Str(id) => {
+                let s = names.sym_str(id).as_bytes();
+                h = fnv_write(h, &[0]);
+                h = fnv_write(h, &(s.len() as u32).to_le_bytes());
+                h = fnv_write(h, s);
+            }
+            crate::name::Part::Num(v) => {
+                h = fnv_write(h, &[1]);
+                h = fnv_write(h, &v.to_le_bytes());
+            }
+        }
+    }
+    h
+}
+
+#[inline]
+fn take_bytes<'a>(cur: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+    let (h, t) = cur.split_at_checked(n)?;
+    *cur = t;
+    Some(h)
+}
+
+#[inline]
+fn read_u8(cur: &mut &[u8]) -> Option<u8> {
+    Some(take_bytes(cur, 1)?[0])
+}
+
+#[inline]
+fn read_u32(cur: &mut &[u8]) -> Option<u32> {
+    Some(u32::from_le_bytes(take_bytes(cur, 4)?.try_into().ok()?))
+}
+
+#[inline]
+fn read_u64(cur: &mut &[u8]) -> Option<u64> {
+    Some(u64::from_le_bytes(take_bytes(cur, 8)?.try_into().ok()?))
+}
+
+pub(crate) fn validate_encoded_name(cur: &mut &[u8]) -> Option<()> {
+    let n = read_u32(cur)? as usize;
+    if n > cur.len() / 5 {
+        return None;
+    }
+    for _ in 0..n {
+        match read_u8(cur)? {
+            0 => {
+                let len = read_u32(cur)? as usize;
+                let s = take_bytes(cur, len)?;
+                std::str::from_utf8(s).ok()?;
+            }
+            1 => {
+                let _ = read_u64(cur)?;
+            }
+            _ => return None,
+        }
+    }
+    Some(())
+}
+
+pub(crate) fn decode_name_into(names: &mut crate::name::Names, cur: &mut &[u8]) -> Option<Name> {
+    let n = read_u32(cur)? as usize;
+    if n > cur.len() / 5 {
+        return None;
+    }
+    let mut acc = Name::ANON;
+    for _ in 0..n {
+        acc = match read_u8(cur)? {
+            0 => {
+                let len = read_u32(cur)? as usize;
+                let s = std::str::from_utf8(take_bytes(cur, len)?).ok()?;
+                names.str(acc, s)
+            }
+            1 => {
+                let v = read_u64(cur)?;
+                names.num(acc, v)
+            }
+            _ => return None,
+        };
+    }
+    Some(acc)
+}
+
+fn eq_encoded_name(names: &crate::name::Names, parts: &[crate::name::Part], cur: &mut &[u8]) -> Option<bool> {
+    let n = read_u32(cur)? as usize;
+    if n > cur.len() / 5 {
+        return None;
+    }
+    let mut matched = n == parts.len();
+    for i in 0..n {
+        match read_u8(cur)? {
+            0 => {
+                let len = read_u32(cur)? as usize;
+                let bytes = take_bytes(cur, len)?;
+                if matched {
+                    match parts[i] {
+                        crate::name::Part::Str(id) if names.sym_str(id).as_bytes() == bytes => {}
+                        _ => matched = false,
+                    }
+                }
+            }
+            1 => {
+                let v = read_u64(cur)?;
+                if matched && parts[i] != crate::name::Part::Num(v) {
+                    matched = false;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(matched)
+}
+
+fn encode_perms_json(p: &serde_json::Value, out: &mut Vec<u8>) {
+    let num_fixed = u32::try_from(p["numFixed"].as_u64().expect("numFixed")).expect("numFixed fits u32");
+    out.extend_from_slice(&num_fixed.to_le_bytes());
+    let perms = p["perms"].as_array().expect("perms");
+    out.extend_from_slice(&(perms.len() as u32).to_le_bytes());
+    for perm in perms {
+        let perm = perm.as_array().expect("perm");
+        out.extend_from_slice(&(perm.len() as u32).to_le_bytes());
+        for slot in perm {
+            let encoded = match slot {
+                serde_json::Value::Null => u32::MAX,
+                v => {
+                    let k = u32::try_from(v.as_u64().expect("perm idx")).expect("perm idx fits u32");
+                    assert!(k != u32::MAX, "perm idx collides with None sentinel");
+                    k
+                }
+            };
+            out.extend_from_slice(&encoded.to_le_bytes());
+        }
+    }
+    let rev_deps = p["revDeps"].as_array().expect("revDeps");
+    out.extend_from_slice(&(rev_deps.len() as u32).to_le_bytes());
+    for ds in rev_deps {
+        let ds = ds.as_array().expect("revDeps fn");
+        out.extend_from_slice(&(ds.len() as u32).to_le_bytes());
+        for d in ds {
+            let d = d.as_array().expect("revDeps param");
+            out.extend_from_slice(&(d.len() as u32).to_le_bytes());
+            for k in d {
+                let v = u32::try_from(k.as_u64().expect("revDep idx")).expect("revDep fits u32");
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+    }
+}
+
+fn decode_perms(cur: &mut &[u8]) -> Option<FixedParamPerms> {
+    let num_fixed = read_u32(cur)? as usize;
+    let n_perms = read_u32(cur)? as usize;
+    if n_perms > cur.len() / 4 {
+        return None;
+    }
+    let mut perms = Vec::with_capacity(n_perms);
+    for _ in 0..n_perms {
+        let len = read_u32(cur)? as usize;
+        if len > cur.len() / 4 {
+            return None;
+        }
+        let mut perm = Vec::with_capacity(len);
+        for _ in 0..len {
+            let raw = read_u32(cur)?;
+            perm.push((raw != u32::MAX).then_some(raw as usize));
+        }
+        perms.push(perm);
+    }
+    let n_rev = read_u32(cur)? as usize;
+    if n_rev > cur.len() / 4 {
+        return None;
+    }
+    let mut rev_deps = Vec::with_capacity(n_rev);
+    for _ in 0..n_rev {
+        let n_params = read_u32(cur)? as usize;
+        if n_params > cur.len() / 4 {
+            return None;
+        }
+        let mut ds = Vec::with_capacity(n_params);
+        for _ in 0..n_params {
+            let n_deps = read_u32(cur)? as usize;
+            if n_deps > cur.len() / 4 {
+                return None;
+            }
+            let mut d = Vec::with_capacity(n_deps);
+            for _ in 0..n_deps {
+                d.push(read_u32(cur)? as usize);
+            }
+            ds.push(d);
+        }
+        rev_deps.push(ds);
+    }
+    Some(FixedParamPerms { num_fixed, perms, rev_deps })
+}
+
+/// Encode a module's `recursion` JSON value (from `ModuleData`) into the compact binary clique
+/// stream `blob`, recording `(name_hash, clique_offset, module_idx)` entries into `index`.
+pub(crate) fn encode_cliques_json_into(
+    module: u32,
+    cliques: &serde_json::Value,
+    blob: &mut Vec<u8>,
+    index: &mut Vec<(u64, u32, u32)>,
+) {
+    if cliques.is_null() || cliques.as_object().is_some_and(|o| o.is_empty()) {
+        return;
+    }
+    for clique in cliques.as_array().expect("recursion cliques") {
+        let off = u32::try_from(blob.len()).expect("recursion clique blob fits u32");
+        if let Some(structural) = clique.get("structural") {
+            blob.push(0);
+            let decls = structural.as_array().expect("names");
+            blob.extend_from_slice(&(decls.len() as u32).to_le_bytes());
+            for dn in decls {
+                encode_json_name(dn, blob);
+                index.push((hash_json_name(dn), off, module));
+            }
+            let pos = clique["recArgPos"].as_array().expect("recArgPos");
+            blob.extend_from_slice(&(pos.len() as u32).to_le_bytes());
+            for p in pos {
+                let v = u32::try_from(p.as_u64().expect("recArgPos")).expect("recArgPos fits u32");
+                blob.extend_from_slice(&v.to_le_bytes());
+            }
+            encode_perms_json(&clique["perms"], blob);
+        } else {
+            blob.push(1);
+            let decls = clique["wf"].as_array().expect("names");
+            blob.extend_from_slice(&(decls.len() as u32).to_le_bytes());
+            for dn in decls {
+                encode_json_name(dn, blob);
+                index.push((hash_json_name(dn), off, module));
+            }
+            encode_json_name(&clique["nonRec"], blob);
+            let var_namess = clique["varNamess"].as_array().expect("variable names");
+            blob.extend_from_slice(&(var_namess.len() as u32).to_le_bytes());
+            for ns in var_namess {
+                let ns = ns.as_array().expect("names");
+                blob.extend_from_slice(&(ns.len() as u32).to_le_bytes());
+                for n in ns {
+                    encode_json_name(n, blob);
+                }
+            }
+            encode_perms_json(&clique["perms"], blob);
+        }
+    }
+}
+
+/// Lazily queried binary index over a dependency snapshot's `RecEqnInfo` cliques (`set-data.bin`).
+/// Avoids parsing thousands of unused Mathlib recursion cliques and interning their names at startup.
+#[derive(Debug)]
+pub struct BaseRecEqnIndex {
+    raw: std::sync::Arc<[u8]>,
+    blob_start: usize,
+    blob_end: usize,
+    index_start: usize,
+    index_count: usize,
+}
+
+impl BaseRecEqnIndex {
+    pub(crate) fn from_validated(
+        raw: std::sync::Arc<[u8]>,
+        blob_start: usize,
+        blob_end: usize,
+        index_start: usize,
+        index_count: usize,
+    ) -> Self {
+        Self { raw, blob_start, blob_end, index_start, index_count }
+    }
+
+    #[inline]
+    fn blob(&self) -> &[u8] {
+        &self.raw[self.blob_start..self.blob_end]
+    }
+
+    #[inline]
+    fn index_entry(&self, i: usize) -> (u64, u32, u32) {
+        let base = self.index_start + i * 16;
+        let h = u64::from_le_bytes(self.raw[base..base + 8].try_into().unwrap());
+        let off = u32::from_le_bytes(self.raw[base + 8..base + 12].try_into().unwrap());
+        let module = u32::from_le_bytes(self.raw[base + 12..base + 16].try_into().unwrap());
+        (h, off, module)
+    }
+
+    fn find_matching(&self, names: &crate::name::Names, mut n: Name, owner: Option<u32>) -> Option<(u32, usize, usize)> {
+        if self.index_count == 0 {
+            return None;
+        }
+        let mut parts: smallvec::SmallVec<[crate::name::Part; 8]> = smallvec::SmallVec::new();
+        while !n.is_anon() {
+            parts.push(names.part(n));
+            n = names.prefix(n);
+        }
+        parts.reverse();
+        let h = hash_native_parts(names, &parts);
+
+        // Lower bound for `h` in the sorted `(hash, offset, module)` index.
+        let mut lo = 0usize;
+        let mut hi = self.index_count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.index_entry(mid).0 < h {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if lo == self.index_count || self.index_entry(lo).0 != h {
+            return None;
+        }
+        let mut end = lo + 1;
+        while end < self.index_count && self.index_entry(end).0 == h {
+            end += 1;
+        }
+
+        // Scan matching hashes in reverse offset order to preserve last-wins semantics;
+        // when `owner` is known, restrict to cliques belonging to that dependency module.
+        let blob = self.blob();
+        for i in (lo..end).rev() {
+            let (_, off, module) = self.index_entry(i);
+            if let Some(want) = owner && module != want {
+                continue;
+            }
+            let mut cur = &blob[off as usize..];
+            let kind = read_u8(&mut cur).expect("corrupt set-data.bin recursion record");
+            assert!(kind <= 1, "corrupt set-data.bin recursion kind {kind}");
+            let n_decls = read_u32(&mut cur).expect("corrupt set-data.bin recursion record") as usize;
+            for pos in 0..n_decls {
+                if eq_encoded_name(names, &parts, &mut cur).expect("corrupt set-data.bin recursion name") {
+                    return Some((off, pos, n_decls));
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn contains(&self, names: &crate::name::Names, n: Name, owner: Option<u32>) -> bool {
+        self.find_matching(names, n, owner).is_some()
+    }
+
+    pub(crate) fn is_mutual_head(&self, names: &crate::name::Names, n: Name, owner: Option<u32>) -> bool {
+        matches!(self.find_matching(names, n, owner), Some((_, 0, n_decls)) if n_decls > 1)
+    }
+
+    pub(crate) fn get(&self, names: &mut crate::name::Names, n: Name, owner: Option<u32>) -> Option<std::sync::Arc<RecEqnInfo>> {
+        let (off, _, _) = self.find_matching(names, n, owner)?;
+        let mut cur = &self.blob()[off as usize..];
+        let info = decode_clique_into(names, &mut cur).expect("corrupt set-data.bin recursion clique");
+        Some(std::sync::Arc::new(info))
+    }
+}
+
+fn decode_clique_into(names: &mut crate::name::Names, cur: &mut &[u8]) -> Option<RecEqnInfo> {
+    let kind = read_u8(cur)?;
+    let n_decls = read_u32(cur)? as usize;
+    if n_decls > cur.len() / 4 {
+        return None;
+    }
+    let mut decl_names = Vec::with_capacity(n_decls);
+    for _ in 0..n_decls {
+        decl_names.push(decode_name_into(names, cur)?);
+    }
+    match kind {
+        0 => {
+            let n_pos = read_u32(cur)? as usize;
+            if n_pos > cur.len() / 4 {
+                return None;
+            }
+            let mut rec_arg_pos = Vec::with_capacity(n_pos);
+            for _ in 0..n_pos {
+                rec_arg_pos.push(read_u32(cur)? as usize);
+            }
+            let perms = decode_perms(cur)?;
+            Some(RecEqnInfo::Structural { decl_names, rec_arg_pos, perms })
+        }
+        1 => {
+            let non_rec = decode_name_into(names, cur)?;
+            let n_fns = read_u32(cur)? as usize;
+            if n_fns > cur.len() / 4 {
+                return None;
+            }
+            let mut var_namess = Vec::with_capacity(n_fns);
+            for _ in 0..n_fns {
+                let n_vars = read_u32(cur)? as usize;
+                if n_vars > cur.len() / 4 {
+                    return None;
+                }
+                let mut vars = Vec::with_capacity(n_vars);
+                for _ in 0..n_vars {
+                    vars.push(decode_name_into(names, cur)?);
+                }
+                var_namess.push(vars);
+            }
+            let perms = decode_perms(cur)?;
+            Some(RecEqnInfo::Wf { decl_names, non_rec, ap: ArgsPacker { var_namess }, perms })
+        }
+        _ => None,
+    }
 }
 
 /// The argument and universe correspondence Lean's functional induction tactics read.
@@ -32,17 +481,82 @@ pub struct FunIndInfo {
     pub params: Vec<&'static str>,
 }
 
+impl FunIndInfo {
+    pub(crate) fn from_record(induct_name: Name, fun_name: Name, level_mask: Vec<bool>, params: &[String]) -> Option<Self> {
+        let params: Option<Vec<&'static str>> = params.iter().map(|p| match p.as_str() {
+            "dropped" => Some("dropped"),
+            "param" => Some("param"),
+            "target" => Some("target"),
+            _ => None,
+        }).collect();
+        Some(Self { fun_name, induct_name, level_mask, params: params? })
+    }
+}
+
 impl<C: Core> Elab<C> {
+    /// Owning module key for [`DefinitionMetadata`] lookups: `Name::ANON` when running without module tracking,
+    /// otherwise the defining module visible for `name` (falling back to the current module for in-progress decls).
+    #[inline]
+    pub(in crate::elab) fn def_owner(&self, name: Name) -> Name {
+        if self.m.installed_modules().is_none() {
+            Name::ANON
+        } else {
+            self.m.defining_module_of(name).unwrap_or(self.module)
+        }
+    }
+
+    /// Owning module key for [`DefinitionMetadata`] insertions in the active module.
+    #[inline]
+    pub(in crate::elab) fn current_def_owner(&self) -> Name {
+        if self.m.installed_modules().is_none() { Name::ANON } else { self.module }
+    }
+
+    /// Look up `FunIndInfo` for realized principle `induct_name` in the current module, any visible
+    /// loaded holder module (covering both the original defining module and adopters when a
+    /// realization merged with an imported copy), or Lean's `funIndInfoExt` (for dependency images).
+    /// Taking the first visible holder that has an entry matches stock's first-holder lookup because
+    /// every holder that realized an outer principle records identical metadata, while a nested unary
+    /// principle is exported by none.
+    pub(in crate::elab) fn lookup_fun_ind_info(&mut self, induct_name: Name) -> R<Option<FunIndInfo>> {
+        let cur = self.current_def_owner();
+        if let Some(info) = self.command.definitions.fun_ind_infos.get(&(induct_name, cur)) {
+            return Ok(Some(info.clone()));
+        }
+        let holders = self.m.module_holders(induct_name);
+        for &holder in &holders {
+            if holder != cur
+                && let Some(info) = self.command.definitions.fun_ind_infos.get(&(induct_name, holder))
+            {
+                return Ok(Some(info.clone()));
+            }
+        }
+        let found = self.lean_meta_fun_ind_info(induct_name)?;
+        if let Some(ref info) = found
+            && let [holder] = holders.as_slice()
+        {
+            self.command.definitions.fun_ind_infos.insert((induct_name, *holder), info.clone());
+        }
+        Ok(found)
+    }
+
+    /// Record an imported or Lean-realized `FunIndInfo` in the current elaborator's definition metadata.
+    pub(crate) fn record_fun_ind_info(&mut self, name: Name, fun_name: Name, level_mask: Vec<bool>, params: &[String]) {
+        if let Some(info) = FunIndInfo::from_record(name, fun_name, level_mask, params) {
+            let owner = self.current_def_owner();
+            self.command.definitions.fun_ind_infos.insert((name, owner), info);
+        }
+    }
     /// The recursion metadata of the cliques whose functions are constants from `first` on, as JSON: what a module
     /// checkpoint carries for [`Self::restore_recursion`].
     pub fn recursion_json(&self, first: usize) -> serde_json::Value {
         use serde_json::json;
         let names = &self.m.st_ref().names;
         let env = self.m.env();
+        let owner = self.current_def_owner();
         let name = |n| crate::record::name_json(names, n);
         let mut seen = rustc_hash::FxHashSet::default();
-        let cliques = env.since(self.m.st_ref(), first).filter_map(|c| self.rec_eqn_infos.get(&c.name))
-            .filter(|info| seen.insert(std::rc::Rc::as_ptr(info)));
+        let cliques = env.since(self.m.st_ref(), first).filter_map(|c| self.command.definitions.rec_eqn_infos.get(&(c.name, owner)))
+            .filter(|info| seen.insert(std::sync::Arc::as_ptr(info)));
         let perms_json = |p: &FixedParamPerms| json!({"numFixed": p.num_fixed, "perms": p.perms, "revDeps": p.rev_deps});
         cliques.into_iter().map(|info| match &**info {
             RecEqnInfo::Structural { decl_names, rec_arg_pos, perms } => json!({
@@ -64,7 +578,8 @@ impl<C: Core> Elab<C> {
         wf: &[(Name, crate::env::WfEqnInfo)],
         wf_packers: &[(Name, Vec<Vec<Name>>)],
         structural: &[(Name, crate::env::StructuralEqnInfo)],
-    ) -> Vec<(Name, Option<std::rc::Rc<RecEqnInfo>>)> {
+    ) -> Vec<((Name, Name), Option<std::sync::Arc<RecEqnInfo>>)> {
+        let owner = self.current_def_owner();
         let to_perms = |num_fixed: u32, perms: &[Vec<Option<u32>>], rev_deps: &[Vec<Vec<u32>>]| FixedParamPerms {
             num_fixed: num_fixed as usize,
             perms: perms.iter().map(|p| p.iter().map(|x| x.map(|k| k as usize)).collect()).collect(),
@@ -80,7 +595,7 @@ impl<C: Core> Elab<C> {
             let Some(&var_namess) = packer_map.get(n) else {
                 continue;
             };
-            let info = std::rc::Rc::new(RecEqnInfo::Wf {
+            let info = std::sync::Arc::new(RecEqnInfo::Wf {
                 decl_names: w.decl_names.clone(),
                 non_rec: w.non_rec,
                 ap: ArgsPacker { var_namess: var_namess.clone() },
@@ -88,7 +603,7 @@ impl<C: Core> Elab<C> {
             });
             for &dn in &w.decl_names {
                 seen_wf.insert(dn);
-                prev.push((dn, self.rec_eqn_infos.insert(dn, info.clone())));
+                prev.push(((dn, owner), self.command.definitions.rec_eqn_infos.insert((dn, owner), info.clone())));
             }
         }
         let struct_pos: rustc_hash::FxHashMap<Name, usize> = structural.iter().map(|(n, s)| (*n, s.rec_arg_pos as usize)).collect();
@@ -98,31 +613,81 @@ impl<C: Core> Elab<C> {
                 continue;
             }
             let rec_arg_pos = s.decl_names.iter().map(|dn| struct_pos.get(dn).copied().unwrap_or(s.rec_arg_pos as usize)).collect();
-            let info = std::rc::Rc::new(RecEqnInfo::Structural {
+            let info = std::sync::Arc::new(RecEqnInfo::Structural {
                 decl_names: s.decl_names.clone(),
                 rec_arg_pos,
                 perms: to_perms(s.num_fixed, &s.perms, &s.rev_deps),
             });
             for &dn in &s.decl_names {
                 seen_struct.insert(dn);
-                prev.push((dn, self.rec_eqn_infos.insert(dn, info.clone())));
+                prev.push(((dn, owner), self.command.definitions.rec_eqn_infos.insert((dn, owner), info.clone())));
             }
         }
         prev
     }
 
     /// Roll back [`Self::install_stand_in_recursion`] on a retryable stand-in failure.
-    pub fn rollback_stand_in_recursion(&mut self, prev: Vec<(Name, Option<std::rc::Rc<RecEqnInfo>>)>) {
-        for (n, old) in prev.into_iter().rev() {
+    pub fn rollback_stand_in_recursion(&mut self, prev: Vec<((Name, Name), Option<std::sync::Arc<RecEqnInfo>>)>) {
+        for (k, old) in prev.into_iter().rev() {
             match old {
-                Some(info) => { self.rec_eqn_infos.insert(n, info); }
-                None => { self.rec_eqn_infos.remove(&n); }
+                Some(info) => { self.command.definitions.rec_eqn_infos.insert(k, info); }
+                None => { self.command.definitions.rec_eqn_infos.remove(&k); }
             }
         }
     }
 
+    /// Attach the dependency snapshot's lazily indexed recursion cliques (`set-data.bin`).
+    pub fn set_base_recursion(&mut self, base: Option<std::sync::Arc<BaseRecEqnIndex>>) {
+        self.command.definitions.rec_eqn_base = base;
+    }
+
+    /// Returns `Some(owner_mod_idx)` when `name` may be read from `rec_eqn_base`:
+    /// `Some(None)` without a module table, `Some(Some(idx))` when owned by an imported module `idx`,
+    /// and `None` when not visible or owned by the current module.
+    fn base_rec_owner(&self, name: Name) -> Option<Option<u32>> {
+        let Some(modules) = self.m.installed_modules() else { return Some(None) };
+        let owner_name = self.m.defining_module_of(name)?;
+        if owner_name == self.module {
+            return None;
+        }
+        Some(Some(modules.index(owner_name)?))
+    }
+
+    /// Whether `name` has structural or well-founded recursion metadata (local/restored or in the snapshot base).
+    pub(in crate::elab) fn has_rec_eqn_info(&self, name: Name) -> bool {
+        let owner = self.def_owner(name);
+        self.command.definitions.rec_eqn_infos.contains_key(&(name, owner))
+            || self.base_rec_owner(name).is_some_and(|owner_idx| {
+                self.command.definitions.rec_eqn_base.as_ref().is_some_and(|b| b.contains(&self.m.st_ref().names, name, owner_idx))
+            })
+    }
+
+    /// Whether `name` is the first function of a mutual recursion clique.
+    fn is_mutual_rec_head(&self, name: Name) -> bool {
+        let owner = self.def_owner(name);
+        if let Some(info) = self.command.definitions.rec_eqn_infos.get(&(name, owner)) {
+            let (RecEqnInfo::Structural { decl_names, .. } | RecEqnInfo::Wf { decl_names, .. }) = &**info;
+            return decl_names.len() > 1 && decl_names[0] == name;
+        }
+        self.base_rec_owner(name).is_some_and(|owner_idx| {
+            self.command.definitions.rec_eqn_base.as_ref().is_some_and(|b| b.is_mutual_head(&self.m.st_ref().names, name, owner_idx))
+        })
+    }
+
+    /// Look up `name`'s recursion metadata, decoding it on demand from the snapshot base on a miss.
+    pub(in crate::elab) fn rec_eqn_info(&mut self, name: Name) -> Option<std::sync::Arc<RecEqnInfo>> {
+        let owner = self.def_owner(name);
+        if let Some(info) = self.command.definitions.rec_eqn_infos.get(&(name, owner)) {
+            return Some(info.clone());
+        }
+        let owner_idx = self.base_rec_owner(name)?;
+        let base = self.command.definitions.rec_eqn_base.clone()?;
+        base.get(&mut self.m.st().names, name, owner_idx)
+    }
+
     /// Install the recursion metadata [`Self::recursion_json`] recorded under each function of its clique.
     pub fn restore_recursion(&mut self, cliques: &serde_json::Value) {
+        let owner = self.current_def_owner();
         fn parse<T: serde::de::DeserializeOwned>(v: &serde_json::Value) -> T { serde_json::from_value(v.clone()).expect("recursion metadata") }
         for clique in cliques.as_array().expect("recursion cliques") {
             let names = &mut self.m.st().names;
@@ -137,10 +702,10 @@ impl<C: Core> Elab<C> {
                 let non_rec = crate::info::name(names, &clique["nonRec"]);
                 RecEqnInfo::Wf { decl_names, non_rec, ap: ArgsPacker { var_namess }, perms }
             };
-            let info = std::rc::Rc::new(info);
+            let info = std::sync::Arc::new(info);
             let (RecEqnInfo::Structural { decl_names, .. } | RecEqnInfo::Wf { decl_names, .. }) = &*info;
             for &n in decl_names {
-                self.rec_eqn_infos.insert(n, info.clone());
+                self.command.definitions.rec_eqn_infos.insert((n, owner), info.clone());
             }
         }
     }
@@ -184,11 +749,9 @@ impl<C: Core> Elab<C> {
         let unfolding = suffix.ends_with("_unfolding");
         match suffix {
             "fun_cases" | "fun_cases_unfolding" => Some(Reserved::FunCases(parent, unfolding)),
-            "induct" | "induct_unfolding" => self.rec_eqn_infos.contains_key(&parent).then_some(Reserved::FunInd(parent, unfolding)),
+            "induct" | "induct_unfolding" => self.has_rec_eqn_info(parent).then_some(Reserved::FunInd(parent, unfolding)),
             "mutual_induct" | "mutual_induct_unfolding" => {
-                let info = self.rec_eqn_infos.get(&parent)?;
-                let (RecEqnInfo::Structural { decl_names, .. } | RecEqnInfo::Wf { decl_names, .. }) = &**info;
-                (decl_names.len() > 1 && decl_names[0] == parent).then_some(Reserved::FunInd(parent, unfolding))
+                self.is_mutual_rec_head(parent).then_some(Reserved::FunInd(parent, unfolding))
             }
             _ => None,
         }
@@ -1096,7 +1659,8 @@ impl<C: Core> Elab<C> {
     /// keeps none of it (`MapDeclarationExtension`'s `replay?` takes the outer realization's constants' entries).
     fn set_fun_ind_info(&mut self, info: FunIndInfo, exported: bool) {
         let record = crate::record::Record::FunIndInfo { name: info.induct_name, fun_name: info.fun_name, level_mask: info.level_mask.clone(), params: info.params.iter().map(|p| p.to_string()).collect() };
-        self.fun_ind_infos.insert(info.induct_name, info);
+        let owner = self.current_def_owner();
+        self.command.definitions.fun_ind_infos.insert((info.induct_name, owner), info);
         if self.in_file && exported {
             self.m.add_entry(&record);
             self.effects.entries.push(record);
@@ -1260,7 +1824,7 @@ impl<C: Core> Elab<C> {
     /// Lean's `deriveInduction`: `name.induct` (`_unfolding`), with `mutual_induct` for a mutual clique.
     pub(in crate::elab) fn derive_induction(&mut self, unfolding: bool, name: Name) -> R<Name> {
         self.prepend_error("Cannot derive functional induction principle (please report this issue)".into(), |me| {
-            let Some(info) = me.rec_eqn_infos.get(&name).cloned() else {
+            let Some(info) = me.rec_eqn_info(name) else {
                 return me.throw_msg(crate::md!["constant `", MsgData::Name(name), "` is not structurally or well-founded recursive"]);
             };
             let induct = me.fun_ind_name(name, "induct", unfolding);
@@ -1406,7 +1970,7 @@ impl<C: Core> Elab<C> {
         let t = self.m.let_to_have(t)?;
         self.add_realized_const(decl_names[0], Const { name: induct, lparams: ci.lparams.clone(), ty: t, kind: Kind::Thm { value: value.into(), all: Block::Alone }, unsafe_: false })?;
         if decl_names.len() == 1 {
-            let unary_info = self.fun_ind_infos.get(&unary).cloned().ok_or_else(|| crate::meta::Ex::error("unary induction principle has no argument metadata"))?;
+            let unary_info = self.lookup_fun_ind_info(unary)?.ok_or_else(|| crate::meta::Ex::error("unary induction principle has no argument metadata"))?;
             let mut j = 0;
             let params = perms.perms[0].iter().map(|p| {
                 if p.is_some() {
@@ -1996,18 +2560,20 @@ mod reserved_tests {
         let mut e = Elab::new(Meta::new(st, Env::new(consts), Default::default()));
         let first = e.m.n("first");
         let second = e.m.n("second");
-        let info = std::rc::Rc::new(RecEqnInfo::Structural {
+        let info = std::sync::Arc::new(RecEqnInfo::Structural {
             decl_names: vec![first, second], rec_arg_pos: vec![0, 0],
             perms: FixedParamPerms { num_fixed: 0, perms: vec![], rev_deps: vec![] },
         });
-        e.rec_eqn_infos.insert(first, info.clone());
-        e.rec_eqn_infos.insert(second, info);
+        e.command.definitions.rec_eqn_infos.insert((first, Name::ANON), info.clone());
+        e.command.definitions.rec_eqn_infos.insert((second, Name::ANON), info);
         e
     }
 
     #[test]
     fn reserved_induction_requires_recursion_and_first_mutual_member() {
         let mut e = elab();
+        let importer = e.m.n("Importer");
+        e.new_file(importer, true);
         for s in ["first.induct", "second.induct_unfolding", "first.mutual_induct", "first.mutual_induct_unfolding"] {
             let n = e.m.n(s);
             assert!(matches!(e.reserved_fun_ind_name(n), Some(Reserved::FunInd(..))), "{s}");
@@ -2053,5 +2619,191 @@ mod reserved_tests {
             let n = e.m.st.names.str(matcher, s);
             assert!(e.reserved_name(n).is_none());
         }
+    }
+
+    #[test]
+    fn unimported_sibling_is_invisible_to_module_of_and_rec_eqn_info() {
+        use crate::modules::{Exported, Modules};
+
+        let mut meta = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let ty = meta.st.prop();
+        let dep = meta.st.names.of("Pkg.Dep");
+        let sib_b = meta.st.names.of("Pkg.SibB");
+        let sib_a = meta.st.names.of("Pkg.SibA");
+        let only_in_b = meta.st.names.of("onlyInB");
+        let shared = meta.st.names.of("shared");
+
+        let mut modules = Modules::empty();
+        let dep_id = modules.add_module(dep, &[], false);
+        let sib_b_id = modules.add_module(sib_b, &[], false);
+        let _sib_a_id = modules.add_module(sib_a, &[(dep_id, false, false, false)], false);
+        meta.modules = Some(modules);
+
+        let mk_def = |name| Const {
+            name,
+            lparams: vec![],
+            ty,
+            kind: Kind::Def { value: ty, hints: Hints::Abbrev, all: Block::Alone, partial: false },
+            unsafe_: false,
+        };
+
+        meta.enter_module(dep);
+        meta.add_const(mk_def(shared), Exported::AsIs);
+        meta.enter_module(sib_b);
+        meta.add_const(mk_def(only_in_b), Exported::AsIs);
+        meta.add_const(mk_def(shared), Exported::AsIs);
+
+        let mut e = Elab::new(meta);
+        e.module = sib_b;
+        let b_info = std::sync::Arc::new(RecEqnInfo::Structural {
+            decl_names: vec![only_in_b],
+            rec_arg_pos: vec![0],
+            perms: FixedParamPerms { num_fixed: 0, perms: vec![], rev_deps: vec![] },
+        });
+        e.command.definitions.rec_eqn_infos.insert((only_in_b, sib_b), b_info);
+
+        // Also put `onlyInB` (owned by `sib_b_id`) and `shared` (owned by `dep_id` and `sib_b_id`)
+        // in a `BaseRecEqnIndex`.
+        let clique_b_json = serde_json::json!([
+            {
+                "structural": [["onlyInB"]],
+                "recArgPos": [0],
+                "perms": { "numFixed": 0, "perms": [[]], "revDeps": [[]] }
+            },
+            {
+                "structural": [["shared"]],
+                "recArgPos": [1],
+                "perms": { "numFixed": 0, "perms": [[]], "revDeps": [[]] }
+            }
+        ]);
+        let clique_dep_json = serde_json::json!([{
+            "structural": [["shared"]],
+            "recArgPos": [0],
+            "perms": { "numFixed": 0, "perms": [[]], "revDeps": [[]] }
+        }]);
+        let mut blob = Vec::new();
+        let mut index = Vec::new();
+        encode_cliques_json_into(sib_b_id, &clique_b_json, &mut blob, &mut index);
+        encode_cliques_json_into(dep_id, &clique_dep_json, &mut blob, &mut index);
+        index.sort_unstable();
+        let mut raw = Vec::new();
+        let blob_start = 0;
+        raw.extend_from_slice(&blob);
+        let blob_end = raw.len();
+        let index_start = raw.len();
+        for &(h, off, mod_idx) in &index {
+            raw.extend_from_slice(&h.to_le_bytes());
+            raw.extend_from_slice(&off.to_le_bytes());
+            raw.extend_from_slice(&mod_idx.to_le_bytes());
+        }
+        e.set_base_recursion(Some(std::sync::Arc::new(BaseRecEqnIndex::from_validated(
+            std::sync::Arc::from(raw),
+            blob_start,
+            blob_end,
+            index_start,
+            index.len(),
+        ))));
+
+        // Switch to `SibA` (imports `Dep`, does NOT import `SibB`, has NOT defined `onlyInB`).
+        e.module = sib_a;
+        e.m.enter_module(sib_a);
+
+        assert_eq!(e.m.defining_module_of(only_in_b), None);
+        assert_eq!(e.m.module_of(only_in_b), None);
+        assert!(!e.is_imported_const(only_in_b));
+        assert!(!e.has_rec_eqn_info(only_in_b));
+        assert!(e.rec_eqn_info(only_in_b).is_none());
+
+        assert_eq!(e.m.defining_module_of(shared), Some(dep));
+        assert_eq!(e.m.module_of(shared), Some(dep));
+        assert!(e.is_imported_const(shared));
+        assert!(e.has_rec_eqn_info(shared));
+        match e.rec_eqn_info(shared).as_deref() {
+            Some(RecEqnInfo::Structural { rec_arg_pos, .. }) => assert_eq!(rec_arg_pos, &[0]),
+            other => panic!("expected Dep's structural RecEqnInfo for shared, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fun_ind_info_lookup_handles_adopted_realization_and_preserves_sibling_isolation() {
+        use crate::modules::{Exported, Modules};
+
+        let mut meta = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let ty = meta.st.prop();
+        let def_mod = meta.st.names.of("Pkg.Def");
+        let real1 = meta.st.names.of("Pkg.Real1");
+        let real2 = meta.st.names.of("Pkg.Real2");
+        let down = meta.st.names.of("Pkg.Down");
+        let sib = meta.st.names.of("Pkg.Sib");
+        let f_name = meta.st.names.of("f");
+        let unary_ind = meta.st.names.of("f._unary.induct_unfolding");
+        let pub_ind = meta.st.names.of("f.induct_unfolding");
+
+        let mut modules = Modules::empty();
+        let def_id = modules.add_module(def_mod, &[], true);
+        let real1_id = modules.add_module(real1, &[(def_id, false, false, false)], true);
+        let real2_id = modules.add_module(real2, &[(real1_id, false, false, false), (def_id, false, false, false)], true);
+        let _down_id = modules.add_module(down, &[(real2_id, false, false, false), (real1_id, false, false, false), (def_id, false, false, false)], true);
+        let _sib_id = modules.add_module(sib, &[(def_id, false, false, false)], true);
+        meta.modules = Some(modules);
+
+        let mk_thm = |name| Const {
+            name,
+            lparams: vec![],
+            ty,
+            kind: Kind::Thm { value: ty.into(), all: Block::Alone },
+            unsafe_: false,
+        };
+        let mk_def = |name| Const {
+            name,
+            lparams: vec![],
+            ty,
+            kind: Kind::Def { value: ty, hints: Hints::Abbrev, all: Block::Alone, partial: false },
+            unsafe_: false,
+        };
+
+        // `Def` defines `f`; `Real1` realizes both principles privately without exporting `FunIndInfo`.
+        meta.enter_module(def_mod);
+        meta.add_const(mk_def(f_name), Exported::AsIs);
+        meta.enter_module(real1);
+        meta.add_const(mk_thm(unary_ind), Exported::Absent);
+        meta.add_const(mk_thm(pub_ind), Exported::Absent);
+
+        // `Real2` imports `Real1`, adopts `Real1`'s copies (`def_owner` stays `Real1`),
+        // keeps `unary_ind` private (`Exported::Absent`) and exports `pub_ind` (`Exported::Axiom`),
+        // recording both `FunIndInfo` entries under `current_def_owner()` (`Real2`).
+        meta.enter_module(real2);
+        assert!(meta.adopt_const(&mk_thm(unary_ind), Exported::Absent));
+        assert!(meta.adopt_const(&mk_thm(pub_ind), Exported::Axiom));
+        let mut e = Elab::new(meta);
+        e.module = real2;
+        assert_eq!(e.def_owner(unary_ind), real1);
+        assert_eq!(e.def_owner(pub_ind), real1);
+        assert_eq!(e.current_def_owner(), real2);
+        e.set_fun_ind_info(
+            FunIndInfo { fun_name: f_name, induct_name: unary_ind, level_mask: vec![], params: vec!["param", "target"] },
+            false,
+        );
+        e.set_fun_ind_info(
+            FunIndInfo { fun_name: f_name, induct_name: pub_ind, level_mask: vec![], params: vec!["target", "target"] },
+            true,
+        );
+        let found_in_real2 = e.lookup_fun_ind_info(unary_ind).unwrap().expect("must find current module's FunIndInfo on adopted unary");
+        assert_eq!(found_in_real2.params, vec!["param", "target"]);
+
+        // `Down` imports `Real2` plainly: `pub_ind` is exposed by adopter `Real2` (while `def_owner` is
+        // still `Real1`), whereas `Real2`'s private `unary_ind` is not exposed.
+        e.module = down;
+        e.m.enter_module(down);
+        assert_eq!(e.def_owner(pub_ind), real1);
+        let found_in_down = e.lookup_fun_ind_info(pub_ind).unwrap().expect("must find visible adopter's FunIndInfo");
+        assert_eq!(found_in_down.params, vec!["target", "target"]);
+        assert!(e.lookup_fun_ind_info(unary_ind).unwrap().is_none(), "private adopted realization must not leak to plain importer");
+
+        // Unrelated sibling `Sib` (imports only `Def`) must not see `Real2`'s `FunIndInfo`.
+        e.module = sib;
+        e.m.enter_module(sib);
+        assert!(e.lookup_fun_ind_info(pub_ind).unwrap().is_none());
+        assert!(e.lookup_fun_ind_info(unary_ind).unwrap().is_none());
     }
 }

@@ -14,7 +14,11 @@ pub(crate) type Result<T> = std::result::Result<T, crate::error::Error>;
 /// resolve in `context`, the one captured when it was declared: a panic for
 /// [`crate::synthetic::Context::LIVE`], which a check of a job never uses. A check that reaches a binary Nat
 /// operation without a native verdict in `store` stops; the operation's verdict is recorded and the declaration
-/// checked again from the start.
+/// checked again from the start. A final limit refusal or a failure after
+/// speculation gets one fresh ordinary pass unless interrupted. If that pass reaches
+/// a limit after exhausting an argument comparison, try once more with full
+/// comparisons for regular definitions. Each pass has the original limits.
+/// Only success or interruption supersedes the ordinary pass's refusal.
 pub(crate) fn check_declaration(
     mut t: Terms,
     env: &Environment,
@@ -26,6 +30,10 @@ pub(crate) fn check_declaration(
     limits: crate::limits::Limits,
 ) -> (Terms, Store, Result<()>) {
     assert!(!context.live(), "a declaration checks in the context captured when it was declared");
+    let base = t.checkpoint();
+    let mut discarded = None;
+    let mut exhausted = false;
+    let mut refusal = None;
     let r = loop {
         let frozen = t.frozen();
         let mut en = Engine::new(
@@ -40,19 +48,70 @@ pub(crate) fn check_declaration(
             d.partial,
         );
         en.native_on_demand();
+        if discarded.is_none() {
+            en.enable_wide_inference();
+            en.enable_probe_pool();
+        } else if refusal.is_some() {
+            en.compare_full_spines();
+        }
         en.limit_recursion(limits.max_rec_depth());
         en.start_attempt(crate::limits::Budget::from(limits));
         let r = check_typed(&mut en, d, value, theorem);
         let r = en.budget.finish(r);
-        let wanted = en.wanted();
-        (t, store) = en.into_parts();
-        match wanted {
+        // Native discovery restarts the current pass. Keep its exhaustion
+        // evidence across those restarts, independent of the worker store.
+        exhausted |= en.spine_probe_exhausted();
+        match en.wanted() {
             Some(op) => {
+                if let Err(interrupted) = en.budget.check_cancel() {
+                    (t, store) = en.into_parts();
+                    break Err(interrupted);
+                }
+                (t, store) = en.into_native_retry();
                 crate::native::authorized(&mut t, env, context, store.verdicts(), op);
             }
-            None => break r,
+            None => {
+                let frames = en.budget.frames_exhausted();
+                (t, store) = en.into_parts();
+                let Err(error) = r else { break Ok(()) };
+                let next_refusal = if discarded.is_none() {
+                    // A speculative check can reach a hard error on a discarded argument.
+                    if !retry_limit(&error, frames)
+                        && (!store.speculative || matches!(error.exception(), KernelException::Interrupted))
+                    {
+                        break Err(error);
+                    }
+                    drop(error);
+                    None
+                } else if refusal.is_none() && exhausted && retry_limit(&error, frames) {
+                    // Only resource diagnostics survive rewinding the term arena.
+                    Some(error)
+                } else {
+                    break Err(error);
+                };
+                let (clean, peak, poll) = rewind_pass(&mut t, base, store, context, limits, discarded);
+                store = clean;
+                discarded = Some(peak);
+                if let Err(interrupted) = poll {
+                    break Err(interrupted);
+                }
+                refusal = next_refusal;
+                exhausted = false;
+            }
         }
     };
+    let r = if let Some(ordinary) = refusal {
+        // A later job must not see the recovery pass's caches.
+        let (clean, peak, poll) = rewind_pass(&mut t, base, store, context, limits, discarded);
+        store = clean;
+        discarded = Some(peak);
+        recovery_result(ordinary, r, poll)
+    } else {
+        r
+    };
+    if let Some(capacity) = discarded {
+        store.record_discarded_peak(capacity);
+    }
     let r = match r {
         Ok(()) => Ok(()),
         Err(error) => {
@@ -62,6 +121,44 @@ pub(crate) fn check_declaration(
         }
     };
     (t, store, r)
+}
+
+/// Discard all pass-local data before reusing term identifiers. Keep the
+/// image seed and account for the largest store, including native retries.
+#[cold]
+fn rewind_pass(
+    t: &mut Terms,
+    base: TermsCheckpoint,
+    store: Store,
+    context: &crate::synthetic::Context,
+    limits: crate::limits::Limits,
+    discarded: Option<usize>,
+) -> (Store, usize, Result<()>) {
+    let peak = store.size().max(discarded.unwrap_or(0));
+    let seed = store.into_seed();
+    t.rewind(base);
+    let clean = match seed {
+        Some(seed) => Store::pooled(None, seed),
+        None => Store::default(),
+    }.for_context(context);
+    (clean, peak, crate::limits::Budget::from(limits).check_cancel())
+}
+
+fn recovery_result(ordinary: Error, recovery: Result<()>, poll: Result<()>) -> Result<()> {
+    poll?;
+    match recovery {
+        Ok(()) => Ok(()),
+        Err(e) if matches!(e.exception(), KernelException::Interrupted) => Err(e),
+        Err(_) => Err(ordinary),
+    }
+}
+
+fn retry_limit(error: &Error, frames: bool) -> bool {
+    match error.exception() {
+        KernelException::DeterministicTimeout | KernelException::DeepRecursion => true,
+        KernelException::ExcessiveMemory => frames,
+        _ => false,
+    }
 }
 
 #[cold]
@@ -98,7 +195,7 @@ fn check_typed(en: &mut Engine<'_>, d: &Decl, value: Option<Expr>, theorem: bool
         let ok = match en.check_decl_value(value, d.ty) {
             Ok(true) => return Ok(()),
             Ok(false) => false,
-            Err(error @ Error::Unsupported(_)) => return Err(error),
+            Err(error @ (Error::Unsupported(_) | Error::Internal(_))) => return Err(error),
             Err(error) => {
                 // Re-run via standard path for exact structured diagnostic with source binders.
                 let vt = en.infer_term(true, value)?;
@@ -408,15 +505,22 @@ impl<'a> Checker<'a> {
                 let (head, arity) = self.en.t.head_arity(e);
                 match self.en.t.view_node(head) {
                     NodeView::Const(n, _) if arity == 1 && self.en.is_nat_succ(n) => false,
-                    NodeView::Const(n, _) => matches!(
-                        self.en.env.decls().get(&n).map(|d| &d.kind),
-                        Some(
-                            Kind::Inductive { .. }
-                                | Kind::Constructor { .. }
-                                | Kind::Axiom
-                                | Kind::Opaque
+                    NodeView::Const(n, _) => {
+                        // An imported axiom form has no delta step. A fully applied native operation
+                        // can still compute when its operands reduce to numerals.
+                        if self.en.context.is_opaque_def(n) && !(arity == 2 && self.en.context.is_hidden_native(n)) {
+                            return true;
+                        }
+                        matches!(
+                            self.en.env.decls().get(&n).map(|d| &d.kind),
+                            Some(
+                                Kind::Inductive { .. }
+                                    | Kind::Constructor { .. }
+                                    | Kind::Axiom
+                                    | Kind::Opaque
+                            )
                         )
-                    ),
+                    }
                     NodeView::Free(i) => self
                         .en
                         .locals()

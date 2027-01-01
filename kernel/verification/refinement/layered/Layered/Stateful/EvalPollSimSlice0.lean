@@ -7,6 +7,7 @@ namespace Layered.Stateful.EvalPollSim.L014
 derive_l014_step reduction.Engine.scoped_whnf
 derive_l014_step Engine.whnf_walk
 derive_l014_step Engine.whnf_walk_inner
+split_l014_step Engine.whnf_walk_inner_loop0 16
 derive_l014_step Engine.whnf_walk_inner_loop0
 split_l014_step Engine.step 4
 split_l014_step Engine.step 2
@@ -101,6 +102,7 @@ split_l014_step Engine.infer 16
 split_l014_step Engine.infer 8
 split_l014_step Engine.infer 16
 split_l014_step Engine.infer 8
+split_l014_step Engine.infer 16
 derive_l014_step Engine.infer
 derive_l014_step Engine.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once
 split_l014_step Engine.infer_compound 16
