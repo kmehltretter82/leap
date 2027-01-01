@@ -1115,18 +1115,12 @@ build's failure. -/
 def unmonitored (x : FetchM α) : FetchM α := .ofFn fun fetch pkg? stack store ctx log => do
   x.toFn fetch pkg? stack store { ctx with registeredJobs := ← mkJobQueue } log
 
-/-- Build a `noBuild` `BuildContext` for direct per-library freshness checks without Lake's 100 ms monitor polling
-loop, matching the configuration in `Lake.mkBuildContext'`. -/
+/-- Use Lake 4.33's build context for per-library freshness checks without the monitor loop. -/
 def mkNoBuildContext (ws : Workspace) (jobs : JobQueue) : BaseIO BuildContext := return {
   opaqueWs := ws
   toBuildConfig := {
     noBuild := true
     verbosity := .quiet
-    macosxDeploymentTarget? := ← id do
-      if System.Platform.isOSX then
-        return some <| (← IO.getEnv "MACOSX_DEPLOYMENT_TARGET").getD "99.0"
-      else
-        return none
   }
   registeredJobs := jobs
   leanTrace := .ofHash (pureHash ws.lakeEnv.leanGithash)
