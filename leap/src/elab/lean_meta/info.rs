@@ -3380,7 +3380,7 @@ mod tests {
                 assert!(obj_eq(ty(&other[2]).borrow().erase(), prop.borrow().erase()) && !obj_eq(ty(&long[2]).borrow().erase(), prop.borrow().erase()));
                 assert_eq!(same(&freeze(rt, &assigned, &two), &long), 2);
                 let raw = decls(&freeze_lctx_in_mctx(rt, None, four.borrow()).unwrap());
-                assert_eq!(same(&raw, &long), 2);
+                assert!(same(&raw, &other) == 2 && obj_eq(ty(&raw[2]).borrow().erase(), open.borrow().erase()));
                 let index = |d: &Obj<lean::LocalDecl>| match d.borrow().view() {
                     lean::LocalDeclView::Cdecl(v) => v.index_().small(),
                     lean::LocalDeclView::Ldecl(v) => v.index_().small(),
