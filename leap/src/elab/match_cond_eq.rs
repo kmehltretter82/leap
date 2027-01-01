@@ -174,14 +174,18 @@ impl<C: Core> Elab<C> {
         Ok(goals)
     }
 
+    /// `MVarId.modifyTargetEqLHS`' `replaceTargetDefEq`: the goal `lhs = rhs` in place of `g`'s target when it differs,
+    /// `g` assigned the new goal under `mkExpectedTypeHint` of its own target.
+    fn modify_target_eq_lhs(&mut self, g: u32, lhs: Expr, rhs: Expr) -> R<u32> {
+        let new_target = self.mk_eq(lhs, rhs)?;
+        self.replace_target_def_eq(g, new_target)
+    }
+
     fn unfold_sparse_lhs(&mut self, g: u32) -> R<Goals> {
         let target = self.goal_type(g);
         let Some((_, lhs, rhs)) = self.match_eq(target)? else { return err("equality expected") };
         let Some(lhs) = self.m.unfold_definition(lhs)? else { return err("could not unfold sparse casesOn") };
-        let target = self.mk_eq(lhs, rhs)?;
-        let ng = self.new_goal_of(g, target);
-        self.m.assign(g, ng);
-        Ok(vec![self.mvar_id(ng)])
+        Ok(vec![self.modify_target_eq_lhs(g, lhs, rhs)?])
     }
 
     fn rewrite_sparse_else(&mut self, g: u32, info: &crate::info::SparseCasesOnInfo, h: Expr) -> R<Goals> {
