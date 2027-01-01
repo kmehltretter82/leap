@@ -227,13 +227,6 @@ crate::prim! {
         Ok(Obj::string_of(&text[bb..e]))
     }
 }
-crate::prim! {
-    pub(crate) fn s_extract_fast(rt, s: Ref<Str>, b: Ref, e: Ref) -> Obj<Str> {
-        rt.observe_str(s.addr());
-        let (bb, e) = (b.unbox(), e.unbox());
-        Ok(Obj::string_of(if bb >= e { "" } else { &s.as_str()[bb..e] }))
-    }
-}
 /// `s` with the character at byte `p` replaced by `c` (`s` consumed), or `s` when `p` is no character's start.
 fn set(s: Obj<Str>, p: Ref, c: u32) -> R<Obj<Str>> {
     let text = s.borrow().as_str();

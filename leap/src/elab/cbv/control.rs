@@ -214,7 +214,7 @@ impl<C: Core> Elab<C> {
                 if cx.sym.is_true(c2) {
                     return Ok(match which {
                         Ite::Ite => {
-                            let p = self.replace_fn(e, "ite_eq_left_of_eq_true");
+                            let p = self.replace_fn(e, "ite_cond_eq_true");
                             SymRes::step_cd(a, self.m.st().app(p, h), cd)
                         }
                         Ite::DIte => {
@@ -222,7 +222,7 @@ impl<C: Core> Elab<C> {
                             let hh = self.sym_share(cx.sym, hh)?;
                             let a2 = self.m.st().beta(a, &[hh]);
                             let a2 = self.sym_share_inc(cx.sym, a2)?;
-                            let p = self.replace_fn(e, "dite_eq_left_of_eq_true");
+                            let p = self.replace_fn(e, "dite_cond_eq_true");
                             SymRes::step_cd(a2, self.m.st().app(p, h), cd)
                         }
                     });
@@ -230,7 +230,7 @@ impl<C: Core> Elab<C> {
                 if cx.sym.is_false(c2) {
                     return Ok(match which {
                         Ite::Ite => {
-                            let p = self.replace_fn(e, "ite_eq_right_of_eq_false");
+                            let p = self.replace_fn(e, "ite_cond_eq_false");
                             SymRes::step_cd(b, self.m.st().app(p, h), cd)
                         }
                         Ite::DIte => {
@@ -238,7 +238,7 @@ impl<C: Core> Elab<C> {
                             let hh = self.sym_share(cx.sym, hh)?;
                             let b2 = self.m.st().beta(b, &[hh]);
                             let b2 = self.sym_share_inc(cx.sym, b2)?;
-                            let p = self.replace_fn(e, "dite_eq_right_of_eq_false");
+                            let p = self.replace_fn(e, "dite_cond_eq_false");
                             SymRes::step_cd(b2, self.m.st().app(p, h), cd)
                         }
                     });
