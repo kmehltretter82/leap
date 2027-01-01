@@ -422,7 +422,7 @@ impl Meta {
 
     fn push_local_instance_entry(&mut self, instance: &LocalInstance) {
         let class = instance.class.unwrap_or(Name::ANON);
-        if self.env.index_of(instance.name).is_none() { return; }
+        if self.env.unseen_index_of(instance.name).is_none() { return; }
         let keys: Vec<_> = instance.keys.iter().map(|key| {
             super::discr::parse_key(&mut self.st.names, &mut self.info.big_lits, key)
         }).collect();
@@ -570,7 +570,7 @@ mod tests {
     }
 
     fn register(m: &mut Meta, class: Name, name: Name, prio: u32, scope: Option<Name>) {
-        if m.env.index_of(name).is_none() {
+        if m.env.unseen_index_of(name).is_none() {
             let ty = m.st.cnst(class, &[]);
             m.env.push(Const { name, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false });
         }

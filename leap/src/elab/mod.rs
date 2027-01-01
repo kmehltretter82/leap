@@ -414,6 +414,15 @@ pub enum Postpone {
     Partial,
 }
 
+/// What the macros for a term came to, which `elabTermAux` asks before its elaborators.
+enum TermMacro {
+    Expansion(Syntax),
+    /// The module or a dependency has some for the kind. All of the kind were asked, and declined.
+    Declined,
+    /// Only Lean has some for the kind, if any. The native elaborator takes the term itself, and none was asked.
+    Native,
+}
+
 /// `useImplicitLambda`'s outcome, with the elaborated lambda when it applied.
 enum ImplicitLambda {
     No,
@@ -556,6 +565,9 @@ pub struct Elab<C: Core> {
     task_logs: Vec<TaskLog>,
     /// The task messages of the command that were rendered when its elaboration ended ([`lean_meta::PendingCommandLint`]).
     rendered_early: Vec<std::rc::Rc<log::Message>>,
+    /// The language server's: the document's `Lean.FileMap` and whether the client shows widgets. Its messages are written
+    /// for the info view, once, and their texts made of that, as in stock's server.
+    pub(crate) message_form: Option<(lean_rt::obj::Obj, bool)>,
     /// Whether any native snapshot task in the current command logged an unreported error or `sorry`.
     task_had_err_or_sorry: bool,
     /// Nesting depth of active `in_task_log_of` scopes.
@@ -607,6 +619,11 @@ pub struct Elab<C: Core> {
     /// Whether commands come from a file being built (`new_file`), rather than a corpus preamble's replay, whose
     /// effects are already in the snapshot.
     pub in_file: bool,
+    /// Whether this elaborator belongs to a temporary scope (`isolated_scope` or `run_in_command_scope`)
+    /// that exits without an enclosing command's kernel-refusal sweep.
+    pub(in crate::elab) isolated_realization: bool,
+    /// Prefix of `effects.consts` already kernel-checked and refusal-flushed in this isolated scope.
+    pub(in crate::elab) isolated_flushed_consts: usize,
     /// The short name of the declaration being elaborated (Lean's `shortDeclName`), for recursive calls.
     pub decl_short: Name,
     /// Lean's `auxDeclToFullName`: the locals standing for definitions being defined, with their full names.
@@ -661,8 +678,6 @@ pub struct Elab<C: Core> {
     /// Lean's `scopeLevelNames` of the declaration: its universe names before its own `.{…}`, the scope's and those
     /// its section variables bound.
     pub scope_level_names: Vec<Name>,
-    /// Parameters made from level metavariables of the final declaration.
-    pub extra_level_names: Vec<Name>,
     pub next_param_idx: u32,
     mvar_errors: mvar_errors::MVarErrors,
     pub may_postpone: bool,
@@ -842,6 +857,11 @@ pub struct Elab<C: Core> {
     pub(crate) refused_consts: Vec<Name>,
     /// Realization marks changed since the declaration began, for restoring failed branches.
     pub(in crate::elab) realized_undo: Vec<RealizationUndo>,
+    /// Atomic kernel-check groups of outermost `realizeConst` calls (each group includes all nested realizations).
+    /// A kernel refusal of any constant in a group keeps the entire group out of the kernel environment and reports
+    /// only the first refusal, matching Lean's `Environment.realizeConst`.
+    pub(in crate::elab) realized_kernel_groups: Vec<RealizedKernelGroup>,
+    pub(in crate::elab) realized_kernel_group_of: rustc_hash::FxHashMap<Name, usize>,
     /// The owners of the realizations running (`realizeConst`'s action), native and Lean code's, innermost last. A
     /// realization runs in the environment its owner's context holds ([`Elab::can_realize_for`]); its `extraModUses`
     /// and `indirectModUseExt` entries stay there, as `realizeConst` replays it into its caller without them
@@ -1063,6 +1083,7 @@ impl<C: Core> Elab<C> {
             defer_task_logs: false,
             task_logs: Vec::new(),
             rendered_early: Vec::new(),
+            message_form: None,
             task_had_err_or_sorry: false,
             task_log_depth: 0,
             core_msg_base: 0,
@@ -1089,6 +1110,8 @@ impl<C: Core> Elab<C> {
             closed_opening: None,
             new_entries: Default::default(),
             in_file: false,
+            isolated_realization: false,
+            isolated_flushed_consts: 0,
             decl_short: Name::ANON,
             aux_rec_decls: Default::default(),
             suppress_tactic_hygiene: false,
@@ -1113,7 +1136,6 @@ impl<C: Core> Elab<C> {
             synth_refs: SynthRefs::default(),
             level_names: Vec::new(),
             scope_level_names: Vec::new(),
-            extra_level_names: Vec::new(),
             next_param_idx: 1,
             mvar_errors: Default::default(),
             may_postpone: true,
@@ -1185,6 +1207,8 @@ impl<C: Core> Elab<C> {
             abandoned_theorem: None,
             refused_consts: Vec::new(),
             realized_undo: Vec::new(),
+            realized_kernel_groups: Vec::new(),
+            realized_kernel_group_of: Default::default(),
             realizing: Vec::new(),
             read_selected: false,
             proof_branch_starts: Default::default(),
@@ -1552,17 +1576,28 @@ impl<C: Core> Elab<C> {
 
     fn undo_aux(&mut self, mut r: decl::AuxRestore) { self.exchange_aux(&mut r); }
 
+    /// Unwind auxiliary matcher/reducibility registrations recorded from `from` onwards.
+    pub(in crate::elab) fn undo_aux_registrations_since(&mut self, from: usize) {
+        while self.aux_restore.len() > from {
+            let entry = self.aux_restore.pop().expect("aux_restore length checked");
+            if entry.suspended.is_none() {
+                self.undo_aux(entry.restore);
+            }
+        }
+    }
+
     pub fn reset(&mut self) {
         let large_scratch = self.in_file && (self.m.st_ref().ex.local_len() >= 1 << 18 || self.m.has_large_scratch());
         // The info trees recorded so far outlive the declaration's terms as Lean's.
         self.freeze_info_trees();
-        let forwarded = lean_meta::in_forwarded_command::<C>();
-        if !forwarded { self.freeze_diagnostics(); }
+        let kept = lean_meta::keeps_terms::<C>();
+        if !kept { self.freeze_diagnostics(); }
         for entry in self.take_aux_registrations().into_iter().rev() {
             self.undo_aux(entry.restore);
         }
-        // A command Lean code has the engine elaborate keeps the engine's terms: the Lean code holds some.
-        if forwarded {
+        // A command Lean code has the engine elaborate keeps the engine's terms: the Lean code holds some. So does a
+        // suspended task that is in a native call.
+        if kept {
             self.m.reset_settings();
             lean_meta::reset_forwarded_indices(self);
         } else {
@@ -1573,7 +1608,7 @@ impl<C: Core> Elab<C> {
         // A file's declaration elaborates with its scope's options.
         if self.in_file {
             for (k, v) in self.command.scope.options.iter() {
-                self.m.opts_mut().set(k, v);
+                self.m.set_option(k, v);
             }
         }
         lean_meta::forget_terms::<C>();
@@ -1588,7 +1623,6 @@ impl<C: Core> Elab<C> {
         self.synth.clear();
         self.synth_refs.clear();
         self.level_names.clear();
-        self.extra_level_names.clear();
         self.next_param_idx = 1;
         self.mvar_errors = Default::default();
         self.may_postpone = true;
@@ -1616,9 +1650,9 @@ impl<C: Core> Elab<C> {
         // Sweep after the command's projections and info trees have both been dropped.
         // Sweeping while either still holds them advances the geometric scan interval
         // past the point where these chunks become free.
-        let released_objects = self.in_file && self.info_readers == 0 && !forwarded
+        let released_objects = self.in_file && self.info_readers == 0 && !kept
             && lean_rt::obj::release_unused_small_objects() != 0;
-        if self.in_file && !forwarded {
+        if self.in_file && !kept {
             self.m.st().ex.release_unused_pages();
         }
         if large_scratch || released_objects {
@@ -2396,7 +2430,8 @@ impl<C: Core> Elab<C> {
                 me.check_deprecated_syntax(stx)?;
             }
             // `elabTermAux`'s `expandMacroImpl?`, before implicit lambdas and elaborators: the expansion elaborated in turn.
-            if let Some(x) = me.term_macro_expansion(stx)? {
+            let dispatched = me.term_macro_expansion(stx)?;
+            if let TermMacro::Expansion(x) = dispatched {
                 let el = if me.info.enabled {
                     let kind = me.syntax_kind(stx);
                     match *me.macro_candidates(kind) {
@@ -2416,7 +2451,7 @@ impl<C: Core> Elab<C> {
                 );
             }
             // A macro of the kind Lean would expand the term with is recorded, the native elaborator taking the term itself.
-            me.record_term_macro(stx)?;
+            if matches!(dispatched, TermMacro::Native) { me.record_term_macro(stx)?; }
             me.elab_term_scoped(stx, expected, catch_postpone, implicit_lambda)
         })
     }
@@ -2433,36 +2468,37 @@ impl<C: Core> Elab<C> {
     }
 
     /// The expansion of the term `stx` by the latest macro of its kind that applies when the module or a dependency
-    /// declares one for it (Lean's own macros of a kind are the native elaborator's fallback); `None` for `by`
-    /// blocks and the kinds the native elaborator takes as written (parentheses and type ascriptions).
-    fn term_macro_expansion(&mut self, stx: &Syntax) -> R<Option<Syntax>> {
+    /// declares one for it (Lean's own macros of a kind are the native elaborator's fallback); [`TermMacro::Native`] for `by`
+    /// blocks, parentheses and type ascriptions without one, which the native elaborator takes as written.
+    fn term_macro_expansion(&mut self, stx: &Syntax) -> R<TermMacro> {
         let kind = self.syntax_kind(stx);
+        let native = |x: Option<Syntax>| x.map_or(TermMacro::Native, TermMacro::Expansion);
+        if let Some(result) = self.lean_meta_expand_dependency_macro(stx) {
+            return Ok(result?.map_or(TermMacro::Declined, TermMacro::Expansion));
+        }
         if kind == self.k.by_tactic || kind == self.k.by_tactic_ {
-            return Ok(None);
+            return Ok(TermMacro::Native);
         }
         if kind == self.k.paren || kind == self.k.type_ascription {
             self.fresh_macro_scope();
-            return Ok(None);
-        }
-        if let Some(result) = self.lean_meta_expand_dependency_macro(stx) {
-            return result;
+            return Ok(TermMacro::Native);
         }
         if !matches!(&*stx.0, crate::syntax::Node::Node(..)) {
-            return Ok(None);
+            return Ok(TermMacro::Native);
         }
 
         // A builtin macro that rewrites a binder or a show term must surround elaboration
         // of the result, including postponed terms and tactics, with its macro stack entry.
         if let Some(result) = self.builtin_term_macro(stx) {
-            return result;
+            return result.map(native);
         }
         match kind {
-            kind if kind == self.k.assumption_term || kind == self.k.tuple => self.lean_meta_expand_imported_macro(stx).transpose(),
+            kind if kind == self.k.assumption_term || kind == self.k.tuple => self.lean_meta_expand_imported_macro(stx).transpose().map(native),
             kind if kind == self.k.show_term => {
                 let term = Syntax::node(self.k.show_term_impl, stx.args().to_vec());
-                Ok(Some(Syntax::node(self.k.no_implicit_lambda, vec![Syntax::atom("no_implicit_lambda%"), term])))
+                Ok(TermMacro::Expansion(Syntax::node(self.k.no_implicit_lambda, vec![Syntax::atom("no_implicit_lambda%"), term])))
             }
-            _ => Ok(None),
+            _ => Ok(TermMacro::Native),
         }
     }
 
@@ -2513,7 +2549,8 @@ impl<C: Core> Elab<C> {
         if !is_macro {
             // The kind's added elaborators first: each has its info node, a partial one when it declines.
             let elabs = match self.added_term_elabs(stx) {
-                Ok(elabs) => elabs,
+                // What Lean has as a macro is native here, and an added elaborator never sees it.
+                Ok(elabs) => elabs.filter(|_| !self.is_taken_by_macro(stx)),
                 Err(ex) => {
                     self.depth -= 1;
                     return self.recover_elab_fn(Err(ex), expected);
@@ -2605,7 +2642,7 @@ impl<C: Core> Elab<C> {
         self.m.set_lctx(lctx);
         let opens = std::mem::replace(&mut self.command.scope.opens, context.opens.clone());
         let scope_options = std::mem::replace(&mut self.command.scope.options, context.scope_options.clone());
-        let options = std::mem::replace(self.m.opts_mut(), context.options);
+        let options = self.m.replace_opts(context.options);
         let levels = std::mem::replace(&mut self.level_names, context.level_names.clone());
         let decl = std::mem::replace(&mut self.decl_name, context.decl_name);
         let recover = std::mem::replace(&mut self.err_to_sorry, context.err_to_sorry);
@@ -2615,7 +2652,7 @@ impl<C: Core> Elab<C> {
         self.err_to_sorry = recover;
         self.decl_name = decl;
         self.level_names = levels;
-        *self.m.opts_mut() = options;
+        self.m.set_opts(options);
         self.command.scope.options = scope_options;
         self.command.scope.opens = opens;
         self.m.set_lctx(outer);
@@ -3192,17 +3229,22 @@ impl<C: Core> Elab<C> {
     /// assigned metavariable followed (its value applied to the arguments, head-beta-reduced), each unassigned
     /// universe metavariable a fresh parameter `u_i` not among the level names, and every `max`/`imax` of a level it
     /// visits rebuilt by `mkLevelMax'`/`mkLevelIMax'` (`updateMax!`); then instantiated. The new parameters join the
-    /// level names when `record`, the extra ones otherwise.
-    pub fn level_mvar_to_param(&mut self, e: Expr, record: bool) -> Expr {
+    /// level names.
+    pub fn level_mvar_to_param(&mut self, e: Expr) -> Expr {
         let mut taken: Vec<Name> = Vec::new();
         let mut cache = rustc_hash::FxHashMap::default();
         let r = self.l2p_main(e, &mut taken, &mut cache);
-        if record {
-            self.level_names.extend(taken);
-        } else {
-            self.extra_level_names.extend(taken);
-        }
+        self.level_names.extend(taken);
         self.m.instantiate_mvars(r)
+    }
+
+    /// Lean's `withLevelNames allUserLevelNames <| levelMVarToParamTypesPreDecls`: [`Self::level_mvar_to_param`] of the types of
+    /// definitions whose headers have the universe names `header`. A name that a body made is free again, as `u_1` of a
+    /// `Type*` in it: a universe that the header left open can get it, and is the same then.
+    pub(in crate::elab) fn type_level_mvars_to_params<'a>(&mut self, header: &[Name], types: impl IntoIterator<Item = &'a mut Expr>) {
+        let body = std::mem::replace(&mut self.level_names, header.to_vec());
+        for ty in types { *ty = self.level_mvar_to_param(*ty); }
+        self.level_names = body;
     }
 
     fn l2p_main(&mut self, e: Expr, taken: &mut Vec<Name>, cache: &mut rustc_hash::FxHashMap<Expr, Expr>) -> Expr {
@@ -3472,6 +3514,33 @@ pub(in crate::elab) struct Realization {
     records: std::sync::Arc<[RealizationRecord]>,
 }
 
+/// Atomic kernel-check group of an outermost `realizeConst` call (including all nested realizations).
+#[derive(Clone)]
+pub(in crate::elab) struct RealizedKernelGroup {
+    pub(in crate::elab) consts: Vec<Name>,
+    pub(in crate::elab) checked: Option<bool>,
+    pub(in crate::elab) reported: bool,
+}
+
+impl<C: Core> Elab<C> {
+    pub(in crate::elab) fn record_realized_kernel_group(&mut self, start: &RealizationStart) {
+        let mut seen = rustc_hash::FxHashSet::default();
+        let consts: Vec<Name> = self.effects.consts.get(start.consts..).unwrap_or_default().iter()
+            .map(|c| c.name)
+            .chain(self.aux_decls.get(start.aux_decls..).unwrap_or_default().iter().map(|d| d.name))
+            .filter(|&n| seen.insert(n))
+            .collect();
+        if consts.is_empty() {
+            return;
+        }
+        let gid = self.realized_kernel_groups.len();
+        for &c in &consts {
+            self.realized_kernel_group_of.insert(c, gid);
+        }
+        self.realized_kernel_groups.push(RealizedKernelGroup { consts, checked: None, reported: false });
+    }
+}
+
 #[derive(Clone)]
 enum RealizationRecord {
     Installed(crate::record::Record),
@@ -3484,6 +3553,7 @@ enum RealizationRecord {
 pub(in crate::elab) struct RealizationStart {
     consts: usize,
     aux_decls: usize,
+    m_aux: usize,
     records: usize,
     pending: usize,
     aux_registrations: usize,
@@ -3513,8 +3583,8 @@ fn take_named<T>(list: &mut Vec<T>, n: Name, name: impl Fn(&T) -> Name) -> Vec<T
 impl<C: Core> Elab<C> {
     /// The start of a realization, for `memoize_realization`.
     pub(in crate::elab) fn realization_start(&self) -> RealizationStart {
-        RealizationStart { consts: self.effects.consts.len(), aux_decls: self.aux_decls.len(), records: self.effects.entries.len(),
-            pending: self.new_entries.len(), aux_registrations: self.aux_restore.len(),
+        RealizationStart { consts: self.effects.consts.len(), aux_decls: self.aux_decls.len(), m_aux: self.m.aux_len(),
+            records: self.effects.entries.len(), pending: self.new_entries.len(), aux_registrations: self.aux_restore.len(),
             replayed: self.replayed.len() }
     }
 
@@ -3589,7 +3659,7 @@ impl<C: Core> Elab<C> {
     pub(in crate::elab) fn note_realization_owner(&mut self, n: Name, owner: Name) {
         if n == owner { return; }
         let owner = RealizationOwner { name: owner, installation: self.m.engine().branch_installation(owner) };
-        let installation = self.m.env().index_of(n).filter(|_| !self.m.branch_hides(n));
+        let installation = self.m.env().unseen_index_of(n).filter(|_| !self.m.branch_hides(n));
         let owners = self.command.realized_for.entry(n).or_default();
         if let Some((_, previous)) = owners.iter_mut().find(|entry| entry.0 == installation) {
             if previous.name != owner.name || *previous == owner { return; }
@@ -3712,7 +3782,7 @@ impl<C: Core> Elab<C> {
                 if self.async_proof.is_some()
                     && !was_async
                     && let Some(c) = held.consts.first()
-                    && let Some(owner) = self.realization_owner(n, self.m.env().index_of(n))
+                    && let Some(owner) = self.realization_owner(n, self.m.env().unseen_index_of(n))
                     && self.reserved_name(n).is_some()
                 {
                     let export = self.realized_export(owner.name, c, false);

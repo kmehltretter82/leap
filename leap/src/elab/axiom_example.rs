@@ -90,7 +90,7 @@ impl<C: Core> Elab<C> {
         let ty = self.mk_forall_bound(&bound, ty, false)?;
         let var_ids: Vec<u32> = var_fvars.iter().map(|&x| self.m.fvar_id(x)).collect();
         let ty = self.m.mk_binding(false, &var_ids, ty, true)?;
-        let ty = self.level_mvar_to_param(ty, false);
+        let ty = self.level_mvar_to_param(ty);
         let ty = self.m.instantiate_mvars(ty);
         if self.m.st().ex.has_any_mvar(ty) {
             return self.throw_msg(crate::md!["don't know how to synthesize placeholder in the axiom's type: ", ty]);
@@ -209,7 +209,7 @@ impl<C: Core> Elab<C> {
         self.note_code_left(&made);
         // A replay can give the example effects for a constant already installed in its parent.
         let installed: Vec<Name> = made.iter().copied().filter(|&n| {
-            self.m.env().index_of(n).is_some_and(|i| i >= first_installation)
+            self.m.env().unseen_index_of(n).is_some_and(|i| i >= first_installation)
         }).collect();
         // The branch's info trees keep an environment with its constants.
         self.freeze_info_trees();
