@@ -774,8 +774,9 @@ impl<C: Core> TaskContext<C> {
             live_inst_cache,
             direct_inst_cache,
             find_neg_cache,
-            // Exchanged via `self.elaboration` / `rt.host.elab_held()` below.
+            // Exchanged via `self.elaboration` / `rt.host.elab_held()` below, or in `switch_task` (`free_task`).
             elab: _,
+            free_task: _,
             hs,
             sync,
             // Synchronous per-call guards (`observe_has_tag`, `messages::logging`) that do not
@@ -1165,6 +1166,7 @@ impl<C: Core> SavedScopeHost<C> {
             frame_options: _,
             keyed_configs: _,
             // --- Live per-call, task, and module state intentionally inherited or balanced by caller ---
+            free_task: _, // scope id the free task entered on; a nested `with_replaced_elab` gets a distinct scope id
             tasks: _, // stack of active `Host::task_begin` marks, balanced by task_begin/task_end
             suspended_calls: _, // global count of suspended tasks inside native calls, balanced by SuspendedCalls guard
             core_depth: _, // nesting depth of core tactic calls, balanced per call
