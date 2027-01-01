@@ -461,7 +461,7 @@ pub(super) struct LocalContextOverlay<const IMPURE: bool> {
     funs: FVarMap<OverlayEntry<LcnfFunDecl>>,
     /// Lazily-computed 512-bit monotonic Bloom filters over `base_lctx.{fun_decls, let_decls}`.
     /// Only populated when `find_fun` / `find_fun_decl_prime*` is called so non-simp passes
-    /// (`lcnf_specialize`, `lcnf_to_lcnf`, `lcnf_mono`, `lcnf_impure`, `cse`) pay zero base scans.
+    /// (`lcnf_specialize`, `lcnf_mono`, `lcnf_impure`, `cse`) pay zero base scans.
     base_blooms: std::cell::Cell<Option<(FVarBloom, FVarBloom)>>,
     /// 512-bit monotonic Bloom filter over FVarIds inserted into `self.funs`.
     overlay_fun_bloom: FVarBloom,

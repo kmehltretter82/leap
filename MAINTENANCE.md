@@ -11,10 +11,17 @@ The branch changes the LeapMeta and benchmark fixture pins. In
 [Core.Context](https://github.com/leanprover/lean4/blob/v4.34.1/src/Lean/CoreM.lean#L201-L230),
 the fields are stored directly in a single object. In
 [Command.State](https://github.com/leanprover/lean4/blob/v4.34.1/src/Lean/Elab/Command.lean#L24-L36),
-the final field is `prevLinterStates`. Recheck the hand-adapted views with the LeapMeta
-generator before using this branch. The C header starts with [Lean 4.34.1's header](https://github.com/leanprover/lean4/blob/v4.34.1/src/include/lean/lean.h)
+the final field is `prevLinterStates`. The [metavariable context](https://github.com/leanprover/lean4/blob/v4.34.1/src/Lean/MetavarContext.lean#L351-L373)
+has ten fields, ending in `dAssignment`. The C header starts with [Lean 4.34.1's header](https://github.com/leanprover/lean4/blob/v4.34.1/src/include/lean/lean.h)
 and keeps the same changes for cooperative tasks as the 4.35 branch.
 No support for 4.34.0 is implied.
+
+Leap executes the matching toolchain IR for Grind's `markNestedSubsingletons`
+and the compiler's `toDecl` and `ToLCNF.toLCNF`. The 4.35 Rust implementations
+in `terms/mark.rs` and `lcnf_to_lcnf.rs` remain outside the module tree.
+The [4.34 visitor](https://github.com/leanprover/lean4/blob/v4.34.1/src/Lean/Meta/Tactic/Grind/MarkNestedSubsingletons.lean)
+classifies nested proofs inline. [The 4.34 compiler](https://github.com/leanprover/lean4/blob/v4.34.1/src/Lean/Compiler/LCNF/ToDecl.lean)
+replaces constants before converting the declaration body to LCNF.
 
 ## Checks
 
@@ -41,6 +48,13 @@ python3 bench/check-mathlib.py /path/to/mathlib
 ```
 
 ## Bootstrapping the support code
+
+After a change to the binding lists, build the matching support modules first.
+`LeapMeta` imports `LeapMeta.CompilerWorklists` and Lean's own modules. The
+generator `Views.lean` imports Lean and loads `LeapMeta` at run time. Both
+can build before any Rust bindings are generated. Regenerate all three Rust
+files from the same toolchain and review any differences before running the
+Rust checks. The comparisons below verify the resulting files.
 
 A maintainer building Leap itself can use the matching Lake installation to
 check the Lean support code and generate bindings before there is a working
