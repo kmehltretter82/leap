@@ -41,8 +41,9 @@ python3 bench/check-mathlib.py /path/to/mathlib
 GitHub's standard Linux x86-64 runner. It makes the Rust checks above, compares the generated
 bindings, then builds Lean core and LeapMeta from source and compares each module with
 stock Lean's. Its summary counts the modules that passed in each part. The `set` artifact
-of a run that passed is the verified toolchain set, and `logs` has a failed build's reports.
-It does not build Mathlib.
+is the verified toolchain set with its `leap-elab`, and `logs` has a failed build's reports.
+Last, it builds all of Mathlib from source with that Leap, at the revisions
+[the Mathlib check](bench/check-mathlib.py) pins.
 
 ## Bootstrapping the support code
 

@@ -1,6 +1,7 @@
 # A maintenance branch's port to its Lean version (MAINTENANCE.md), on GitHub's standard Linux runners, at each push to a
 # branch lean-4.N: first the Rust checks and the generated bindings, then Leap itself, which builds Lean core and LeapMeta
-# from source, each module compared with stock's. A port that isn't finished fails where it stops, and the run's summary
+# from source, each module compared with stock's, and last all of Mathlib, from source with that Leap, at the revisions
+# bench/check-mathlib.py pins. A port that isn't finished fails where it stops, and the run's summary
 # says how many modules of each part passed. The branches share this file: what differs between them is in the files it reads
 # (leap/lean-meta/lean-toolchain, lean-patches.tsv). release/aarch64's scripts set up and build for whichever Linux machine
 # they run on. No secrets and a read-only token.
@@ -102,8 +103,8 @@ jobs:
           if failed:
               print("\nFirst modules that did not pass:\n\n" + "\n".join(failed[:30]))
           PY
-      - name: Pack the set
-        run: tar -C "$HOME/deps/leap" -cf - set | zstd -q -o "$RUNNER_TEMP/set.tar.zst"
+      - name: Pack the set, with the leap-elab and native library that go with it
+        run: tar -cf - -C "$HOME/deps/leap" set -C "$PWD/leap/target/release" leap-elab native | zstd -q -o "$RUNNER_TEMP/set.tar.zst"
       - uses: &upload actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: set
@@ -118,4 +119,66 @@ jobs:
             ~/deps/*.out
             ~/deps/*/*log
             ~/deps/*/status.jsonl
+          retention-days: 14
+  mathlib:
+    name: Mathlib from source
+    needs: set
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - *checkout
+      - *machine
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: set
+          path: ${{ runner.temp }}
+      - name: This commit's Leap, where the job before built it
+        run: |
+          mkdir -p "$HOME/deps/leap" leap/target/release
+          zstd -dc "$RUNNER_TEMP/set.tar.zst" | tar -C "$HOME/deps/leap" -xf -
+          mv "$HOME/deps/leap/leap-elab" "$HOME/deps/leap/native" leap/target/release/
+          ln -s leap-elab leap/target/release/leap
+          echo "$PWD/leap/target/release" >> "$GITHUB_PATH"
+          echo "LEAP_TOOLCHAIN=$HOME/deps/leap/set" >> "$GITHUB_ENV"
+      - name: Mathlib's sources and its dependencies'
+        run: |
+          get() {
+            git init -q "$1"
+            git -C "$1" fetch -q --depth=1 "$2" "$3"
+            git -C "$1" checkout -q --detach FETCH_HEAD
+          }
+          get "$HOME/mathlib" https://github.com/leanprover-community/mathlib4 "$(sed -n 's/^MATHLIB = "\(.*\)"$/\1/p' bench/check-mathlib.py)"
+          python3 -c 'import json, sys
+          for p in json.load(open(sys.argv[1]))["packages"]: print(p["name"], p["url"], p["rev"])' "$HOME/mathlib/lake-manifest.json" > "$RUNNER_TEMP/packages"
+          while read -r name url rev; do
+            get "$HOME/mathlib/.lake/packages/$name" "$url" "$rev"
+          done < "$RUNNER_TEMP/packages"
+      - name: All of Mathlib
+        run: python3 -B bench/check-mathlib.py "$HOME/mathlib" --build 2>&1 | tee "$RUNNER_TEMP/mathlib.log"
+      - name: How far the build got
+        if: always()
+        run: |
+          df -h /
+          python3 -B - "$RUNNER_TEMP/mathlib.log" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import re, sys
+          from pathlib import Path
+          log = Path(sys.argv[1])
+          lines = log.read_text(errors="replace").splitlines() if log.is_file() else []
+          built, failed, total = set(), {}, "?"
+          for line in lines:
+              if row := re.match(r"(\S+) \[\d+/(\d+)\] (Built|Building|Replayed) (\S+)", line):
+                  total = row[2]
+                  if row[1] == "✖":
+                      failed[row[4]] = None
+                  else:
+                      built.add(row[4])
+          print(f"{len(built)} of {total} modules of Mathlib and its dependencies built, {len(failed)} failed")
+          if failed:
+              print("\nFirst modules that failed:\n\n" + "\n".join(f"- `{m}`" for m in list(failed)[:30]))
+          PY
+      - if: failure()
+        uses: *upload
+        with:
+          name: mathlib-log
+          path: ${{ runner.temp }}/mathlib.log
           retention-days: 14
