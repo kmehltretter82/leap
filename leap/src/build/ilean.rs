@@ -787,10 +787,10 @@ mod tests {
         let at = |c: u32, start: usize, parent: &str, is_binder: bool| RawRef { ident: RawIdent::Const(c), range: (start, start + 1), parent_decl: Some(parent.into()), is_binder };
         let refs = vec![at(0, 7, "p", false), at(1, 9, "q", false), at(0, 2, "p", false), at(2, 4, "p", true), at(0, 7, "other", true), at(2, 1, "q", false), at(2, 6, "q", true)];
         let json = build_ilean_json("M", &[], &constants, refs, Vec::new(), &FxHashMap::default(), |(start, end)| LspRange { start_line: 0, start_char: start as u32, end_line: 1234567890, end_char: end as u32 });
-        assert_eq!(std::str::from_utf8(&json).unwrap(), concat!(r#"{"decls":{},"directImports":[],"module":"M","references":["#,
-            r#"[0,"A","a"],{"definition":[0,4,1234567890,5,"p"],"usages":[[0,1,1234567890,2,"q"]]},"#,
-            r#"[0,"A","z"],{"definition":null,"usages":[[0,9,1234567890,10,"q"]]},"#,
-            r#"[0,"B","b"],{"definition":null,"usages":[[0,2,1234567890,3,"p"],[0,7,1234567890,8,"p"]]}],"version":6}"#));
+        assert_eq!(std::str::from_utf8(&json).unwrap(), concat!(r#"{"decls":{},"directImports":[],"module":"M","references":{"#,
+            r#""{\"c\":{\"m\":\"A\",\"n\":\"a\"}}":{"definition":[0,4,1234567890,5,"p"],"usages":[[0,1,1234567890,2,"q"]]},"#,
+            r#""{\"c\":{\"m\":\"A\",\"n\":\"z\"}}":{"definition":null,"usages":[[0,9,1234567890,10,"q"]]},"#,
+            r#""{\"c\":{\"m\":\"B\",\"n\":\"b\"}}":{"definition":null,"usages":[[0,2,1234567890,3,"p"],[0,7,1234567890,8,"p"]]}},"version":5}"#));
     }
 
     /// Two free variables that stand for one place each are the same as two constants: the first by its text stands for all.
