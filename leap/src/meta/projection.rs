@@ -124,12 +124,12 @@ impl TacticVersion {
     pub(crate) fn project(&self, m: &mut Meta, history: &mut History, roots: Vec<Expr>, locals: &[Ctx]) -> TacticVariables {
         let History { versions, dependencies, reached } = history;
         if reached.as_ref().is_none_or(|r| r.owner != self.owner || r.root_state_id != m.root_state_id() || r.foreign_use) {
-            *reached = Some(Reached::new(m, self.owner));
+            *reached = Some(Reached::new(m, self));
         }
         let reached = reached.as_mut().expect("the reached variables");
         reached.move_to(self, m, versions, dependencies);
         if reached.foreign_use {
-            *reached = Reached::new(m, self.owner);
+            *reached = Reached::new(m, self);
             reached.move_to(self, m, versions, dependencies);
         }
         for e in roots {
@@ -157,7 +157,7 @@ pub(crate) struct TacticVariables {
     pub level_assign_depth: u32,
     pub exprs: im::OrdMap<u32, Rc<ExprBinding>>,
     pub levels: im::OrdMap<u32, LevelBinding>,
-    /// The declaration's assignments that mention local variables, whether or not anything reaches them.
+    /// The declaration's assignments that mention local variables, of the metavariables that nothing reaches.
     pub fvar_assignments: im::OrdMap<u32, Expr>,
 }
 
@@ -207,8 +207,9 @@ struct Reached {
     exprs: im::OrdMap<u32, Rc<ExprBinding>>,
     levels: im::OrdMap<u32, LevelBinding>,
     /// The unused-variables linter reads `ti.mctxAfter.eAssignment` across all tactic states, including assignments from
-    /// implicit arguments in the declaration header that no tactic goal reaches. A forwarded declaration starts a fresh
-    /// Meta state in Lean: these are its own alone, while roots can still refer to the caller's variables.
+    /// implicit arguments in the declaration header that no tactic goal reaches: these, as `exprs` has the others. A
+    /// forwarded declaration starts a fresh Meta state in Lean: these are its own alone, while roots can still refer to
+    /// the caller's variables.
     fvar_assignments: im::OrdMap<u32, Expr>,
     /// Reached variables that the last version does not have yet.
     later: (BTreeSet<u32>, BTreeSet<u32>),
@@ -223,12 +224,13 @@ struct Reached {
 }
 
 impl Reached {
-    /// Nothing reached yet, at the engine's current state.
-    fn new(m: &mut Meta, owner: usize) -> Self {
+    /// Nothing reached yet, at the engine's current state, for a first move to `version`.
+    fn new(m: &mut Meta, to: &TacticVersion) -> Self {
+        let owner = to.owner;
         let trail = m.trail.len();
         let version = m.diagnostic_versions.capture(trail);
         let start = m.tactic_start(owner);
-        let fvar_assignments = m.massign.iter().enumerate().skip(start as usize).filter_map(|(i, &value)| {
+        let fvar_assignments = m.massign.iter().enumerate().take(to.exprs as usize).skip(start as usize).filter_map(|(i, &value)| {
             let i = i as u32;
             value.filter(|&e| m.st.ex.has_fvar(e) && m.tactic_owns(owner, i)).map(|e| (i, e))
         }).collect();
@@ -264,19 +266,14 @@ impl Reached {
         let indexed = to.version.indexed(m, versions);
         for variable in written {
             match variable {
-                Variable::Expr(i) => {
-                    let owned = m.tactic_owns(self.owner, i);
-                    let value = if self.exprs.contains_key(&i) {
-                        self.read_expr(i, m, &indexed, dependencies)
-                    } else if owned {
-                        indexed.assignment(m, i)
-                    } else { None };
-                    if !owned { continue; }
-                    match value.filter(|&e| m.st.ex.has_fvar(e)) {
-                        Some(e) => if self.fvar_assignments.get(&i) != Some(&e) { self.fvar_assignments.insert(i, e); },
-                        None => if self.fvar_assignments.contains_key(&i) { self.fvar_assignments.remove(&i); },
-                    }
-                }
+                Variable::Expr(i) if self.exprs.contains_key(&i) => self.read_expr(i, m, &indexed, dependencies),
+                // Not assigned yet at `to`.
+                Variable::Expr(i) if i >= to.exprs => if self.fvar_assignments.contains_key(&i) { self.fvar_assignments.remove(&i); },
+                Variable::Expr(i) if m.tactic_owns(self.owner, i) => match indexed.assignment(m, i).filter(|&e| m.st.ex.has_fvar(e)) {
+                    Some(e) => if self.fvar_assignments.get(&i) != Some(&e) { self.fvar_assignments.insert(i, e); },
+                    None => if self.fvar_assignments.contains_key(&i) { self.fvar_assignments.remove(&i); },
+                },
+                Variable::Expr(_) => {}
                 Variable::Level(i) => if self.levels.contains_key(&i) { self.read_level(i, m, &indexed, dependencies); },
             }
         }
@@ -286,7 +283,7 @@ impl Reached {
     fn read_pending(&mut self, at: &TacticVersion, m: &Meta, indexed: &Indexed<'_>, dependencies: &mut Dependencies) {
         while let Some(variable) = self.walk.pending.pop() {
             match variable {
-                Variable::Expr(i) if i < at.exprs => { self.read_expr(i, m, indexed, dependencies); }
+                Variable::Expr(i) if i < at.exprs => self.read_expr(i, m, indexed, dependencies),
                 Variable::Level(i) if i < at.levels => self.read_level(i, m, indexed, dependencies),
                 Variable::Expr(i) => { self.later.0.insert(i); }
                 Variable::Level(i) => { self.later.1.insert(i); }
@@ -294,13 +291,13 @@ impl Reached {
         }
     }
 
-    /// Take in the binding of metavariable `i`, and what it mentions; its assignment.
-    fn read_expr(&mut self, i: u32, m: &Meta, indexed: &Indexed<'_>, dependencies: &mut Dependencies) -> Option<Expr> {
+    /// Take in the binding of metavariable `i`, and what it mentions.
+    fn read_expr(&mut self, i: u32, m: &Meta, indexed: &Indexed<'_>, dependencies: &mut Dependencies) {
         #[cfg(test)]
         { self.reads += 1; }
         let (decl, value, delayed) = indexed.expr(m, i);
         let binding = ExprBinding { decl, value, delayed };
-        if self.exprs.get(&i).is_some_and(|known| **known == binding) { return value; }
+        if self.exprs.get(&i).is_some_and(|known| **known == binding) { return; }
         self.foreign_use |= value.is_some_and(|e| m.st.ex.has_fvar(e)) && !m.tactic_owns(self.owner, i);
         if binding.decl.declared() {
             self.walk.term(dependencies, m, binding.decl.ty);
@@ -308,8 +305,7 @@ impl Reached {
         }
         if let Some(e) = value { self.walk.term(dependencies, m, e); }
         if let Some(d) = &binding.delayed { self.walk.push(Variable::Expr(d.pending)); }
-        self.exprs.insert(i, Rc::new(binding));
-        value
+        if self.exprs.insert(i, Rc::new(binding)).is_none() && self.fvar_assignments.contains_key(&i) { self.fvar_assignments.remove(&i); }
     }
 
     /// Take in the binding of universe metavariable `i`, and what it mentions.
@@ -704,7 +700,7 @@ mod tests {
         let without_local = TacticVersion::capture(&mut m);
         m.restore(branch);
         let before = TacticVersion::capture(&mut m);
-        m.reassign_pub(live_id, local2);
+        m.set_assignment_opt(live_id, Some(local2));
         let live_with_local2 = TacticVersion::capture(&mut m);
         m.assign(live_id, prop);
         let live_without_local = TacticVersion::capture(&mut m);
@@ -978,7 +974,14 @@ mod tests {
             let bindings = version.version.bindings(&m);
             let got = version.project(&mut m, &mut history, roots.clone(), &[]);
             let own = version.project(&mut m, &mut History::default(), roots, &[]);
-            assert_eq!(got.fvar_assignments, own.fvar_assignments, "step {step}");
+            // What the linter finds: the assignments with local variables, of reached variables or others.
+            let uses = |p: &TacticVariables| {
+                let reached = p.exprs.iter().filter_map(|(&i, b)| b.value.map(|e| (i, e)));
+                let all = reached.chain(p.fvar_assignments.iter().map(|(&i, &e)| (i, e)));
+                all.filter(|&(_, e)| m.st.ex.has_fvar(e)).collect::<std::collections::BTreeMap<_, _>>()
+            };
+            assert_eq!(uses(&got), uses(&own), "step {step}");
+            assert!(got.fvar_assignments.keys().all(|i| !got.exprs.contains_key(i)), "step {step}");
             assert!(own.exprs.iter().all(|(i, b)| got.exprs.get(i) == Some(b)), "step {step}");
             assert!(own.levels.iter().all(|(i, b)| got.levels.get(i) == Some(b)), "step {step}");
             for (i, b) in &got.exprs {
