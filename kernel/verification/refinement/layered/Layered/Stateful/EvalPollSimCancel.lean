@@ -828,7 +828,7 @@ start_proof loop_cancel_parts (own : Option InputId) (x : In Engine.probe_spines
     obtain ⟨finish, same⟩ := MBody.evalWith_lift_ok run
     rw [← Result.ok_injective finish]
     exact .noReads (fun _ => ready) same.symm
-  case' some i =>
+  case' some _i =>
     obtain ⟨branch, selected, run⟩ := bind_lift_ok run
     dsimp only at selected
     cases branch
