@@ -1065,11 +1065,11 @@ impl Plan {
     fn module_settings_raw<'a, 'b>(
         &'a self,
         m: &'a Module,
-        sync: bool,
+        sync: &rustc_hash::FxHashSet<&str>,
         memo: &'b mut rustc_hash::FxHashMap<SettingsMemoKey<'a>, Box<RawValue>>,
     ) -> &'b RawValue {
         let package = self.package_of.get(&m.name).unwrap_or(&m.package);
-        let sync_root = sync && !m.raw_lean && *package == self.root;
+        let sync_root = !m.raw_lean && *package == self.root && sync.contains(m.name.as_str());
         let key = SettingsMemoKey {
             raw_lean: m.raw_lean,
             precompile: m.precompile,
@@ -1120,21 +1120,29 @@ impl Plan {
         })
     }
 
+    /// The modules that the heartbeat report's synchronous pass is asked for, none in another build. What they import is
+    /// the normal build's, as on stock's side of the report: a module elaborated synchronously can export more than in a
+    /// normal build, and then two of them can clash in an importer (`… already contains … from …`).
+    fn synchronous_modules(&self) -> rustc_hash::FxHashSet<&str> {
+        if !synchronous_pass() { return Default::default(); }
+        self.targets.iter().flat_map(|t| &t.modules).map(String::as_str).collect()
+    }
+
     /// Visit each module in `modules` with its computed Lake settings JSON string without building a
     /// per-module `HashMap<String, Box<RawValue>>`, memoizing identical settings tuples across modules.
     pub(crate) fn for_each_settings<'a>(&'a self, modules: &[&'a Module], mut visit: impl FnMut(&'a Module, &str)) {
-        let sync = synchronous_pass();
+        let sync = self.synchronous_modules();
         let mut memo: rustc_hash::FxHashMap<SettingsMemoKey<'a>, Box<RawValue>> = Default::default();
         for &m in modules {
-            let row = self.module_settings_raw(m, sync, &mut memo);
+            let row = self.module_settings_raw(m, &sync, &mut memo);
             visit(m, row.get());
         }
     }
 
     /// Each module's Lake settings, as the meta layer reads a module's (`lean_meta::begin_module`): its options, its
     /// package, whether Lake precompiles it, and any `-D` defines extracted from `mod.weakLeanArgs ++ mod.leanArgs`
-    /// (`Lake/Build/Module.lean:1107`); in the heartbeat report's synchronous pass ([`synchronous`]) the root package's
-    /// with `Elab.async` false.
+    /// (`Lake/Build/Module.lean:1107`); in the heartbeat report's synchronous pass ([`synchronous`]) those of the
+    /// root package's that it is asked for with `Elab.async` false.
     pub fn settings(&self) -> std::collections::HashMap<String, Box<RawValue>> {
         self.settings_filtered(|_| true)
     }
@@ -1146,10 +1154,10 @@ impl Plan {
     }
 
     fn settings_filtered(&self, mut keep: impl FnMut(&Module) -> bool) -> std::collections::HashMap<String, Box<RawValue>> {
-        let sync = synchronous_pass();
+        let sync = self.synchronous_modules();
         let mut memo: rustc_hash::FxHashMap<SettingsMemoKey<'_>, Box<RawValue>> = Default::default();
         self.modules.iter().filter(|m| keep(m)).map(|m| {
-            let row = self.module_settings_raw(m, sync, &mut memo).to_owned();
+            let row = self.module_settings_raw(m, &sync, &mut memo).to_owned();
             (m.name.clone(), row)
         }).collect()
     }
@@ -1397,9 +1405,9 @@ pub(crate) fn synchronous_pass() -> bool {
     std::env::var_os("LEAP_ELAB_SYNC").is_some()
 }
 
-/// A root module's Lake settings `row` (none: no Lake settings) as the synchronous pass elaborates it: `Elab.async` false
-/// unless Lake sets it, so that a command's proofs and linters run inside the command, as on stock's side of the report
-/// (`bench/heartbeats/stock-heartbeats.lean`). Its module key changes with its settings; other modules' do not.
+/// The Lake settings `row` (none: no Lake settings) of a root module that the synchronous pass is asked for, as the pass
+/// elaborates it: `Elab.async` false unless Lake sets it, so that a command's proofs and linters run inside the command,
+/// as on stock's side of the report (`bench/heartbeats/stock-heartbeats.lean`). Its module key changes with its settings; other modules' do not.
 pub(crate) fn synchronous(row: Option<&RawValue>) -> Box<RawValue> {
     let mut row: serde_json::Value = row.map_or_else(
         || serde_json::json!({"settings": [], "package": null, "precompile": false}),
