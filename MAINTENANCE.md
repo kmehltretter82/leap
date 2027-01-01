@@ -21,11 +21,11 @@ accepts one optional forbidden token. Nested restrictions replace the
 outer token, and identifiers remain valid. Parser caches use format 7
 to keep them separate from tables with the newer combinator.
 
-Before using this branch, regenerate and compare the Lean bindings, check the
-runtime identity on the target platform and record the actual 4.33.1 artifact
-format hashes from the fixture tests. Until then the recorded hashes are
-those of the preceding port. Keep the 4.34.1 and 4.33.1 build directories,
-dependency sets and caches separate.
+The binding generator uses the matching Lean 4.33.1 release. Its clauses
+are lists of literal pairs. Its `constructor` tactic takes the first
+applicable constructor. The artifact container and environment entries
+use 4.33.1-specific encodings. Keep its caches and build sets separate
+from 4.34.1. Repeat the fixture and runtime checks after any shared merge.
 
 Leap runs the 4.33.1 toolchain IR for Grind's [subsingleton traversal](https://github.com/leanprover/lean4/blob/v4.33.1/src/Lean/Meta/Tactic/Grind/MarkNestedSubsingletons.lean)
 and for the compiler's [toDecl](https://github.com/leanprover/lean4/blob/v4.33.1/src/Lean/Compiler/LCNF/ToDecl.lean)
@@ -45,8 +45,10 @@ to check constructor layouts.
 
 ```sh
 cargo check --locked --manifest-path leap/Cargo.toml --all-targets
+python3 -B bench/gate/calls-check.py HEAD
+cargo test --locked --manifest-path leap/Cargo.toml -p lean-rt --lib -- patches::tests::
 cargo test --locked --manifest-path leap/Cargo.toml -p lean-rt --test toolchain_ir -- --include-ignored
-cargo test --locked --manifest-path leap/Cargo.toml --bin leap-elab -- format_fixtures:: kernel_section_format core_context_434_preserves_fields_at_depth forbidden_token_433_is_scoped_and_only_applies_to_atoms
+cargo test --locked --manifest-path leap/Cargo.toml --bin leap-elab -- format_fixtures:: kernel_section_format dimacs_ core_context_434_preserves_fields_at_depth forbidden_token_433_is_scoped_and_only_applies_to_atoms
 cargo test --locked --manifest-path leap/Cargo.toml --lib -- the_format_digest_is_recorded toolchain_key_preserves_linux_values_and_separates_platforms
 ```
 

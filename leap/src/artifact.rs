@@ -39,8 +39,8 @@ pub type Hash = [u8; 32];
 /// are the artifacts' format: a change that keeps the bytes keeps it, one that changes them makes every dependency set
 /// of the old format unreadable (`bench/artifact-format.py`).
 pub const FORMAT: [(&str, &str); 7] = [
-    ("container", "009e8478799b3f06e8d512e3b0e01a2cf608fac3c243bc59961b68026d3154a6"),
-    ("entries", "2677147e8376257a2dfd07fe1fa6735cad457eebd5b39aa278a8259d29aa8eff"),
+    ("container", "62c2c66a429ca080c225fb679ddf75ed1c297671f22c738045c9b4e630a781b9"),
+    ("entries", "5121a8d233520d15b67e9338bbff8e26e74f2ee15d1b50d3d0d14fb9d66fd344"),
     ("constants", "9028a060340d482e11e18cff9b917dcb2cd8a54d835bf8781a77f573e0f7df2d"),
     ("records", "c5bbd43c92d5b90603275ead7d0da0c92c7c900e7c28e3147984fca24d47e837"),
     ("module", "ef773ea0d975e4f35e3d6f1e4966c662c4589a7a18b37389994b9e0d5d015f7e"),
@@ -63,7 +63,7 @@ fn format_digest() -> blake3::Hash {
 
 /// `bench/artifact-format.py` reads this digest to compare revisions without running BLAKE3.
 /// A test checks it against [`format_digest`].
-pub const FORMAT_DIGEST: &str = "cdf2bc07fe09deb0bb0ae5e84a17e6f09dad1cf45dd0c08b2a8268fb1514dd1c";
+pub const FORMAT_DIGEST: &str = "3bc127ed309591f73ba801f7c14761de72489a6dc583da5582060e5a159faa19";
 
 /// Derive the toolchain identity for a format digest on `(os, arch)`.
 fn toolchain_for(digest: &Hash, os: &str, arch: &str) -> Hash {
