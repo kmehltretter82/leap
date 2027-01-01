@@ -4,7 +4,7 @@
 use super::super::Elab;
 use crate::core::Core;
 use crate::expr::{E, Expr};
-use crate::meta::{MKind, R, Transparency};
+use crate::meta::{MKind, R};
 use crate::name::Name;
 
 /// A rewrite of `e`: the new expression and the proof `e = expr`, `None` when nothing changed or the change is
@@ -82,6 +82,8 @@ impl<C: Core> Elab<C> {
         let s = self.m.save();
         match self.rw_matcher_core(thm, &ma, e) {
             Ok(Some(r)) => Ok(r),
+            // `try … catch`: resource limits and interrupts are not caught.
+            Err(ex) if ex.is_runtime() => Err(ex),
             _ => {
                 self.m.restore(s);
                 Ok(Rewrite { expr: e, proof: None })
@@ -121,11 +123,16 @@ impl<C: Core> Elab<C> {
             if self.m.is_assigned(id) {
                 continue;
             }
-            let ht = self.m.instantiate_mvars(self.m.mdecl(id).ty);
+            // `h.getType`: the declared type, its metavariables not instantiated, classifies the hypothesis.
+            let ht = self.m.mdecl(id).ty;
             let ok = if self.is_eqn_thm_hypothesis(ht)? {
-                self.assumption_for(id, ht)?
-            } else if self.match_eq(ht)?.is_some() || self.m.st_ref().const_name(self.m.st_ref().app_fn(ht)) == Some(heq) {
-                self.assumption_for(id, ht)? || self.refl_for(id, ht)?
+                self.assumption_for(id)?
+            } else if {
+                // `hType.isEq`: the application itself, not reduced.
+                let (f, args) = self.m.st_ref().app_args(ht);
+                args.len() == 3 && self.m.st_ref().is_const_of(f, self.m.k().eq)
+            } || self.m.st_ref().const_name(self.m.st_ref().app_fn(ht)) == Some(heq) {
+                self.assumption_for(id)? || self.refl_for(id, ht)?
             } else {
                 true
             };
@@ -165,53 +172,45 @@ impl<C: Core> Elab<C> {
         loop {
             match self.m.st_ref().get(x) {
                 E::Pi(_, _, d, b) => {
-                    let is_eq = self.match_eq(d)?.is_some() || self.m.st_ref().const_name(self.m.st_ref().app_fn(d)) == Some(heq);
+                    // `d.isEq || d.isHEq`: the application itself, not reduced.
+                    let (f, args) = self.m.st_ref().app_args(d);
+                    let is_eq = (args.len() == 3 && self.m.st_ref().is_const_of(f, self.m.k().eq))
+                        || (args.len() == 4 && self.m.st_ref().is_const_of(f, heq));
                     if !(is_eq || self.m.st_ref().has_loose_bvar(b, 0)) {
                         return Ok(false);
                     }
                     x = b;
                 }
-                _ => return Ok(self.m.st_ref().const_name(x) == Some(fls)),
+                // `Expr.isFalse`: the annotations cleaned up.
+                _ => { let x = self.cleanup_annotations(x); return Ok(self.m.st_ref().const_name(x) == Some(fls)) }
             }
         }
     }
 
-    /// `MVarId.assumption`: a local of the type assigned to the goal `g`.
-    fn assumption_for(&mut self, g: u32, t: Expr) -> R<bool> {
-        let lctx = self.m.mdecl(g).lctx;
-        for x in self.m.ctx_fvars(lctx).into_iter().rev() {
-            let xt = self.m.fdecl(x).ty;
-            if self.m.is_def_eq(xt, t)? {
-                let xe = self.m.st().fvar(x);
-                self.m.assign(g, xe);
-                return Ok(true);
-            }
+    /// `MVarId.assumption`, as `<|>` uses it: whether it closed `g`.
+    fn assumption_for(&mut self, g: u32) -> R<bool> {
+        match self.assumption(g) {
+            Ok(()) => Ok(true),
+            Err(ex) if ex.is_runtime() => Err(ex),
+            Err(_) => Ok(false),
         }
-        Ok(false)
     }
 
-    /// `MVarId.refl` and `MVarId.hrefl`: the goal `a = b` (`a ≍ b`) closed by reflexivity when its sides are
-    /// definitionally equal.
+    /// `MVarId.refl` for an `Eq` goal (its sides compared directly) and `MVarId.hrefl` (`apply HEq.refl`, leaving no
+    /// goals) for an `HEq` goal.
     fn refl_for(&mut self, g: u32, t: Expr) -> R<bool> {
         let (f, args) = self.m.st_ref().app_args(t);
-        let heq = self.m.n("HEq");
-        let (alpha, a, b, is_heq) = match self.m.st_ref().const_name(f) {
-            Some(n) if n == heq && args.len() == 4 => {
-                if !self.m.is_def_eq(args[0], args[2])? {
-                    return Ok(false);
-                }
-                (args[0], args[1], args[3], true)
-            }
-            _ => match self.match_eq(t)? {
-                Some((alpha, a, b)) => (alpha, a, b, false),
-                None => return Ok(false),
-            },
-        };
-        if !self.m.with_transparency(Transparency::Default, |m| m.is_def_eq(a, b))? {
+        if args.len() == 4 && self.m.st_ref().const_name(f) == Some(self.m.n("HEq")) {
+            return Ok(self.try_congr_const(g, "HEq.refl", |goals| goals.is_empty())?.is_some());
+        }
+        // `MVarId.refl`'s `getType'`: the target instantiated.
+        let t = self.m.instantiate_mvars(t);
+        let Some((alpha, a, b)) = self.match_eq(t)? else { return Ok(false) };
+        if !self.m.is_def_eq(a, b)? {
             return Ok(false);
         }
         let u = self.m.get_level(alpha)?;
-        let p = self.mk_const_app(if is_heq { "HEq.refl" } else { "Eq.refl" }, &[u], &[alpha, a]);
+        let p = self.mk_const_app("Eq.refl", &[u], &[alpha, a]);
         self.m.assign(g, p);
         Ok(true)
     }
