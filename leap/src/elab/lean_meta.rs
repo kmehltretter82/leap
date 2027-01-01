@@ -11778,18 +11778,21 @@ impl<C: Core> Elab<C> {
             let Some(registered) = handlers.borrow().get() else { return Ok(None); };
             let Some(set) = registered.get() else { return Ok(Some(AttrKind::Other)); };
             let (add, simp) = (set.snd().fst(), set.snd().snd());
-            // 4.35 captures the extension first and the name last. 4.36 reverses
-            // them. Identify the extension by identity before reading the name.
+            // 4.33 and 4.34 capture the extension and attribute name. The bootstrap
+            // and rebuilt handlers may capture them in opposite orders. Later
+            // versions also bind a fixed argument between them.
             let binds_set = |ext: Ref<'_>, name: Ref<'_>| {
                 ext.same(set.fst()) && name.check_shape::<lean_rt::views::Name>()
                     .is_ok_and(|name| name.eq(ln.borrow()))
             };
             if let Some(handler) = simp.closure_info()
                 && add.closure_info() == Some(handler)
-                && let [first, fixed, last] = add.children_slice()
-                && let [_, simp_fixed, _] = simp.children_slice()
-                && fixed.same(*simp_fixed)
-                && (binds_set(*first, *last) || binds_set(*last, *first))
+                && match (add.children_slice(), simp.children_slice()) {
+                    ([first, last], [_, _]) => binds_set(*first, *last) || binds_set(*last, *first),
+                    ([first, fixed, last], [_, simp_fixed, _]) =>
+                        fixed.same(*simp_fixed) && (binds_set(*first, *last) || binds_set(*last, *first)),
+                    _ => false,
+                }
             {
                 return Ok(Some(AttrKind::Simp));
             }
