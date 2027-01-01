@@ -1,5 +1,5 @@
 # Linux x86-64 and macOS arm64 build the same revision independently, including the pinned Mathlib.
-# Only the Linux downloads go to the release, after both builds pass. Each runner uses its own artifacts.
+# Linux publishes its own artifacts once its checks pass. macOS reports its results independently.
 name: Lean port
 on:
   push:
@@ -226,7 +226,7 @@ jobs:
     steps: *mathlib-steps
   publish:
     name: Publish Linux x86-64 downloads
-    needs: [mathlib, mathlib-macos]
+    needs: mathlib
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:

@@ -73,8 +73,10 @@ If one platform fails, the other can finish. A newer push supersedes the earlier
 | Linux x86-64 | `set-Linux-X64` | `mathlib-Linux-X64` |
 | macOS Apple Silicon | `set-macOS-ARM64` | `mathlib-macOS-ARM64` |
 
-Both platforms must pass before the workflow publishes the Linux downloads on
-`4.33.1-builds`. The macOS artifacts remain available from the Actions run for 14 days.
+The workflow publishes the Linux downloads on `4.33.1-builds` once the Linux checks,
+core build, smoke project and Mathlib build pass. A queued, cancelled or failed macOS
+job leaves Linux publication unaffected. The macOS jobs still report their results
+in Actions and keep their artifacts for 14 days.
 Use the toolchain and Mathlib from the same commit and platform. Unpack the compiled
 Mathlib archive into `~/.cache/leap` and check out the matching Mathlib and dependency
 sources before building a project with that Leap.
