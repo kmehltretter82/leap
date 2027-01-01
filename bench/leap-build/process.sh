@@ -100,7 +100,8 @@ patches() {
     for patch in $(awk '!/^[[:space:]]*(#|$)/ {print $1}' "$repo/leap/lean-meta/lean-patches.tsv"); do
       echo "leanprover/lean4:v$patch" > patch/$dir/lean-toolchain
       echo "$dir $patch"
-      (cd patch/$dir && lake build A 2>&1 || true) | grep -oE '(Of|Own)_[A-Za-z0-9_]+' | sort -u
+      (cd patch/$dir && lake build A) > log 2>&1 || true
+      grep -oE '(Of|Own)_[A-Za-z0-9_]+' log | sort -u || cat log
     done
   done
 }

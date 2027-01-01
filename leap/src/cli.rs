@@ -13433,11 +13433,11 @@ fn resolver(base: &Path) -> PathBuf {
     program_set(base, "resolver", "LakeOptions", LAKE_OPTIONS, &[on]).unwrap_or_else(|e| e.exit())
 }
 
-/// The githash the resolver of the set `resolver` runs with (`LEAN_GITHASH`): `leap-KEY`, KEY the resolver's key. Lake's
-/// configuration caches (`.lake/leap/config/N/lakefile.olean`) carry it in their trace: the resolver imports only the caches
-/// it wrote, and elaborates a lakefile whose cache another toolchain wrote, stock's included.
+/// The githash the resolver of the set `resolver` runs with (`LEAN_GITHASH`): `leap-VERSION-KEY`, VERSION the active Lean patch's and KEY the
+/// resolver's key. Lake's configuration caches (`.lake/leap/config/N/lakefile.olean`) carry it in their trace: the resolver imports only the
+/// caches it wrote, and elaborates a lakefile whose cache another toolchain wrote, stock's and leap's under another patch included.
 fn resolver_githash(resolver: &Path) -> String {
-    format!("leap-{}", resolver.parent().and_then(Path::file_name).expect("the resolver's key").to_string_lossy())
+    format!("leap-{}-{}", lean_rt::patches::active().version, resolver.parent().and_then(Path::file_name).expect("the resolver's key").to_string_lossy())
 }
 
 /// The environment a run of `resolver` is given whatever its caller's, as the plan cache observes its runs
@@ -13657,7 +13657,7 @@ pub fn bundle_programs_command(args: &[String]) -> i32 {
             write_output(&fe_path, &output);
             assert_eq!(
                 resolver_githash(&set_dir),
-                format!("leap-{key}"),
+                format!("leap-{}-{key}", lean_rt::patches::active().version),
                 "bundle-programs must stage the resolver set under its program key"
             );
             bundle_prebuilt_pkg_configs(&set_dir, &base_set, &out, &on, &work_home);
@@ -20980,7 +20980,7 @@ package dep
         let entry = state.join("natives-check/00000000000000000000000000000022");
         let given = super::resolver_given(&res, &base);
         assert!(
-            given.iter().any(|(k, v)| *k == "LEAN_GITHASH" && v == "leap-abc123"),
+            given.iter().any(|(k, v)| *k == "LEAN_GITHASH" && *v == format!("leap-{}-abc123", lean_rt::patches::active().version)),
             "resolver_given must include LEAN_GITHASH"
         );
         assert!(
