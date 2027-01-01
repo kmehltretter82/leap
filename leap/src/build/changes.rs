@@ -7,6 +7,7 @@
 //! another type or value or be gone, and code may be another: what looks one of them up or runs it asks for its name. An
 //! added declaration that does something when it is imported is refused.
 use crate::artifact::{Artifact, Section};
+use crate::elab::lean_meta::EXTRA_CONST_NAMES_EXT;
 use crate::env::{Const, Kind, LazyExpr, Store};
 use crate::expr::{E, Expr};
 use crate::name::{Name, Names};
@@ -34,8 +35,8 @@ const RANGES: &str = "Lean.declRangeExt";
 /// The extension of the namespaces, by name. Lean code that gets its state gets all of them.
 pub(crate) const NAMESPACES: &str = "_private.Lean.Namespace.0.Lean.namespacesExt";
 /// Extensions of the compiler that hold the code of declarations and what follows from it, under the name of the code.
-const CODE: [&str; 6] = ["Lean.IR.declMapExt", "Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt", "Lean.Compiler.LCNF.impureSigExt",
-    "Lean.Compiler.LCNF.specExtension", "Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt"];
+const CODE: [&str; 7] = ["Lean.IR.declMapExt", "Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt", "Lean.Compiler.LCNF.impureSigExt",
+    "Lean.Compiler.LCNF.specExtension", "Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt", EXTRA_CONST_NAMES_EXT];
 /// The extension of the matchers, by name. Lean code that gets its state gets all of them.
 pub(crate) const MATCHERS: &str = "Lean.Meta.Match.Extension.extension";
 /// The extensions of the functions defined by recursion, by name.
@@ -47,7 +48,7 @@ const EFFECTS: [&str; 3] = ["Lean.regularInitAttr", "Lean.builtinInitAttr", "Lea
 
 /// The other extensions that have entries of declarations, each found by its declaration's name. The lists of a module as a whole are not
 /// among them: its documentation, what linters say of it, the modules it uses, its package and what it has postponed.
-const BY_NAME: [&str; 49] = [
+const BY_NAME: [&str; 50] = [
     "Lean.declRangeExt", "Lean.docStringExt", "Lean.versoDocStringExt", "Lean.Linter.deprecatedAttr", "Lean.IR.declMapExt",
     "Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt", "Lean.Compiler.LCNF.impureSigExt",
     "Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt",
@@ -63,7 +64,7 @@ const BY_NAME: [&str; 49] = [
     "Lean.auxRecExt", "Lean.noConfusionExt", "_private.Lean.AuxRecursor.0.Lean.sparseCasesOnExt",
     "_private.Lean.Meta.Constructions.SparseCasesOn.0.Lean.Meta.sparseCasesOnInfoExt", "_private.Lean.Compiler.MetaAttr.0.Lean.metaExt",
     "_private.Lean.Compiler.MetaAttr.0.Lean.declMetaExt", "Lean.noncomputableExt", "Lean.Meta.matcherLikeExt", "Lean.Elab.Structural.eqnInfoExt",
-    "Lean.Elab.WF.eqnInfoExt", "Lean.Elab.PartialFixpoint.eqnInfoExt",
+    "Lean.Elab.WF.eqnInfoExt", "Lean.Elab.PartialFixpoint.eqnInfoExt", EXTRA_CONST_NAMES_EXT,
 ];
 
 /// Whether the entries of extension `ext` are those of declarations or namespaces and are only asked for by their names, unless Lean
