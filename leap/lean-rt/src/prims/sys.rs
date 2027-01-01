@@ -268,6 +268,10 @@ konst!(max_ctor_fields, 256);
 konst!(max_ctor_scalars_size, 1024);
 konst!(max_ctor_tag, 243);
 konst!(
+    /// `lean_get_usize_size` in lean.h returns sizeof(size_t) in bytes.
+    word_bytes, std::mem::size_of::<usize>() as u64
+);
+konst!(
     /// `USize`'s and the platform's number of bits.
     word_bits, 64
 );
