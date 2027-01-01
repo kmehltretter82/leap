@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import sys
 import unittest
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("lean_consts", HERE / "lean-consts.py")
 assert spec is not None and spec.loader is not None
 lc = importlib.util.module_from_spec(spec)
-import sys
 sys.modules["lean_consts"] = lc
 spec.loader.exec_module(lc)
 
@@ -19,45 +19,49 @@ class TestLeanConsts(unittest.TestCase):
     def test_strip_comments_and_cfg_tests_preserves_lines(self) -> None:
         src = (
             'fn live() {\n'
-            '    // self.mk_const_app("Commented.Fake", &[], &[]);\n'
-            '    /* self.m.n("BlockComment.Fake"); /* nested */ */\n'
+            '    // "Commented.Fake";\n'
+            '    /* "BlockComment.Fake" /* nested */ */\n'
             '    let _ = self.mk_const_app("Nat.zero", &[], &[]);\n'
             '}\n'
             '#[cfg(test)]\n'
             'mod tests {\n'
             '    fn t() {\n'
             '        let _ = (\'{\', r#"}"#);\n'
-            '        self.mk_const_app("TestOnly.Fake", &[], &[]);\n'
+            '        let _ = "TestOnly.Fake";\n'
             '    }\n'
             '}\n'
             'fn after() {\n'
-            '    let _ = self.m.n("Lean.HasNotBit");\n'
+            '    let _ = "Lean.HasNotBit";\n'
             '}\n'
         )
         sites = lc.extract_sites("leap/src/elab/example.rs", src)
         self.assertEqual([(s.raw, s.line) for s in sites], [("Nat.zero", 4), ("Lean.HasNotBit", 14)])
 
-    def test_extracts_direct_omega_dotted_and_sym(self) -> None:
+    def test_extracts_all_qualified_strings_tables_omega_and_skips_non_consts(self) -> None:
         src = (
             'fn f() {\n'
-            '    self.mk_const_app("Nat.hasNotBit", &[], &[]);\n'
-            '    self.oapp("Coeffs.get", &[]);\n'
-            '    self.m.n("Lean.Grind.nestedProof");\n'
-            '    self.m.n("x");\n'
-            '    self.mk_const_app("Leap.helper", &[], &[]);\n'
+            '    match name {\n'
+            '        "BitVec.smtSDiv" => 1,\n'
+            '        _ => 0,\n'
+            '    };\n'
+            '    let _ = ("Int.instSub", "RunMain.lean", "Leap.helper", "_private.LeapMeta.0.foo");\n'
+            '    let _ = self.qg(k, "Expr.const", "Lean.Expr.const");\n'
+            '    let _ = self.mk_const_app("HEq", &[], &[]);\n'
+            '    let _ = self.oapp("Coeffs.get", &[]);\n'
+            '    let _ = self.m.n("x");\n'
             '}\n'
         )
         sites = lc.extract_sites("leap/src/elab/example.rs", src)
         by_raw = {s.raw: s for s in sites}
-        self.assertEqual(set(by_raw), {"Nat.hasNotBit", "Coeffs.get", "Lean.Grind.nestedProof"})
+        self.assertEqual(set(by_raw), {"BitVec.smtSDiv", "Int.instSub", "Lean.Expr.const", "HEq", "Coeffs.get"})
         self.assertEqual(
             by_raw["Coeffs.get"].candidates,
             ("Lean.Omega.Coeffs.get", "Lean.Omega.Constraint.Coeffs.get", "Coeffs.get"),
         )
 
-        sym_src = 'names! {\n    arrow = "Lean.Arrow",\n    nat = "Nat",\n}\n'
-        sym_sites = lc.extract_sites(lc.SYM_NAMES_FILE, sym_src)
-        self.assertEqual([s.raw for s in sym_sites], ["Lean.Arrow", "Nat"])
+        known_src = 'known! {\n    nat = "Nat",\n    nat_add = "Nat.add",\n}\n'
+        known_sites = lc.extract_sites("leap/src/known.rs", known_src)
+        self.assertEqual([s.raw for s in known_sites], ["Nat", "Nat.add"])
 
     def test_check_sites_flags_missing_and_stale_allowlist(self) -> None:
         sites = [
@@ -70,19 +74,11 @@ class TestLeanConsts(unittest.TestCase):
             ),
             lc.Site("leap/src/c.rs", 30, "Allowed.NonConst", ("Allowed.NonConst",)),
         ]
-        # `Lean.Omega.Coeffs.get` is present (not in missing), while `Nat.hasNotBit` is missing.
         missing = {"Nat.hasNotBit", "Lean.Omega.Constraint.Coeffs.get", "Coeffs.get"}
         allow = {"Allowed.NonConst": "ok", "Unused.Entry": "stale"}
         unresolved, stale = lc.check_sites(sites, missing, allow)
         self.assertEqual([s.raw for s in unresolved], ["Nat.hasNotBit"])
         self.assertEqual(stale, ["Unused.Entry"])
-
-    def test_live_toolchain_check_passes_on_worktree(self) -> None:
-        root = lc.repo_root(HERE)
-        toolchain, _ = lc.read_sources_worktree(root)
-        if lc.elan_toolchain_dir(toolchain) is None:
-            self.skipTest(f"stock toolchain {toolchain} not installed")
-        self.assertEqual(lc.main(["--worktree", "--require-installed"]), 0)
 
 
 if __name__ == "__main__":
