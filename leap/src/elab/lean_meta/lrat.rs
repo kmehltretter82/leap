@@ -15,9 +15,9 @@ use lean_rt::containers::Int;
 use lean_rt::interp::Rt;
 use lean_rt::obj::{Any, Obj, Ref};
 use lean_rt::typed::Erased;
-use lean_rt::view::{Array, Nat, Prod, Str};
+use lean_rt::view::{Array, Bool, List, Nat, Prod, Str};
 use lean_rt::views::{
-    CnfClause, CoreContext, EstOut, EstOutView, Except, LratAction, LratActionView,
+    CoreContext, EstOut, EstOutView, Except, LratAction, LratActionView,
 };
 use num_bigint::{BigInt, BigUint, Sign};
 use rustc_hash::FxHashMap;
@@ -26,7 +26,8 @@ type Action = LratAction<Array<Any>, Nat>;
 type Ids = Array<Nat>;
 type Resolution = Prod<Nat, Ids>;
 type Proof = Array<Action>;
-type Cnf = Array<CnfClause<Nat>>;
+// A 4.34 clause is a list of Nat × Bool. The generated view erases the boxed Bool.
+type Cnf = Array<List<Prod<Nat, Any>>>;
 type Parsed<T> = Result<T, std::borrow::Cow<'static, str>>;
 
 // ---------------------------------------------------------------------------
@@ -761,14 +762,10 @@ fn trim_lean_proof(proof: Ref<'_, Proof>) -> TrimOutcome {
 fn print_dimacs_body(cnf: Ref<'_, Cnf>, out: &mut impl FnMut(&str)) -> Atom {
     let mut max_lit = Atom::Small(0);
     let mut buf = itoa::Buffer::new();
-    for c in cnf.iter() {
-        let atoms = c.atoms();
-        let pols = c.polarities();
-        let pol_bytes = pols.as_slice();
-        let n = atoms.len();
-        for i in 0..n {
-            let nat = atoms.get(i).expect("clause atom");
-            let pol = pol_bytes.get(i).copied().unwrap_or(0) != 0;
+    for clause in cnf.iter() {
+        for lit in clause.iter() {
+            let nat = lit.fst();
+            let pol = lit.snd().downcast::<Bool>().expect("a CNF literal polarity").get();
             if let Some(x) = nat.small() {
                 if let Atom::Small(m) = max_lit {
                     if x > m {
@@ -1540,16 +1537,10 @@ mod tests {
         p.actions().map_err(|msg| format!("offset {}: {msg}", p.pos))
     }
 
-    fn make_cnf(clauses: &[&[(usize, bool)]]) -> Obj<Cnf> {
-        let mut arr = Vec::with_capacity(clauses.len());
-        for c in clauses {
-            let mut atoms: Vec<Obj<Nat>> = c.iter().map(|&(a, _)| Obj::small(a)).collect();
-            let pols: Vec<u8> = c.iter().map(|&(_, p)| if p { 1 } else { 0 }).collect();
-            let atoms_obj = finish(&mut atoms);
-            let pols_obj = Obj::<lean_rt::containers::ByteArray>::of_slice(&pols);
-            arr.push(Obj::<CnfClause<Nat>>::new(atoms_obj, pols_obj));
-        }
-        finish(&mut arr)
+    fn make_cnf(clauses: &[&[(u64, bool)]]) -> Obj<Cnf> {
+        Obj::array_of(clauses.iter().map(|clause| {
+            Obj::list_of(clause.iter().map(|&(atom, pol)| Obj::pair(Obj::of_u64(atom), Obj::bool_of(pol).erase())))
+        }))
     }
 
     #[test]
@@ -1649,6 +1640,18 @@ mod tests {
 
         let cnf = make_cnf(&[&[(0, true), (2, false)], &[(1, false)]]);
         assert_eq!(cnf_dimacs(cnf.borrow()).borrow().as_str(), "p cnf 3 2\n1 -3 0\n-2 0\n");
+    }
+
+    #[test]
+    fn dimacs_preserves_empty_clauses_and_literal_order() {
+        let cnf = make_cnf(&[&[], &[(0, false), (0, true), (0, false)], &[]]);
+        assert_eq!(cnf_dimacs(cnf.borrow()).borrow().as_str(), "p cnf 1 3\n0\n-1 1 -1 0\n0\n");
+    }
+
+    #[test]
+    fn dimacs_offsets_large_literals_and_header_without_overflow() {
+        let cnf = make_cnf(&[&[(u64::MAX, false), (1, true)]]);
+        assert_eq!(cnf_dimacs(cnf.borrow()).borrow().as_str(), "p cnf 18446744073709551616 1\n-18446744073709551616 2 0\n");
     }
 
     #[test]
