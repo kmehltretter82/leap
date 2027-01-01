@@ -62,20 +62,22 @@ python3 bench/check-mathlib.py /path/to/mathlib
 
 ## Checks on GitHub
 
-[The port workflow](.github/workflows/port.yml) runs at each push to this branch, on
-GitHub's standard Linux x86-64 runner. It makes the Rust checks above, compares the generated
-bindings, then builds Lean core and LeapMeta from source and compares each module with
-stock Lean's. Its summary counts the modules that passed in each part. The `set` artifact
-is the verified toolchain set with its `leap-elab`, and `logs` has a failed build's reports.
-Last, it builds all of Mathlib from source with that Leap, at the revisions
-[the Mathlib check](bench/check-mathlib.py) pins.
+[The port workflow](.github/workflows/port.yml) runs Linux x86-64 and Apple Silicon macOS
+jobs in parallel on a push to this branch, except for Markdown-only changes. Each platform
+checks Rust and the generated bindings, compares Lean core and LeapMeta with the reference
+build, runs the smoke project and builds all of [the pinned Mathlib](bench/check-mathlib.py).
+If one platform fails, the other can finish. A newer push supersedes the earlier run on this branch.
 
-When all of that passed, the run adds two files to the release `VERSION-builds`, named after the
-commit: `leap-*` with `leap-elab`, its native library, the toolchain set and the license texts,
-and `mathlib-*` with all of Mathlib as that `leap-elab` compiled it. Another repository's checks
-can use them on the same runner: unpack `mathlib-*` into `~/.cache/leap`, check Mathlib and its
-dependencies out at the pinned revisions, and build with that `leap-elab`. A different build of
-Leap does not accept these compiled modules.
+| Platform | Toolchain artifact | Compiled Mathlib artifact |
+| --- | --- | --- |
+| Linux x86-64 | `set-Linux-X64` | `mathlib-Linux-X64` |
+| macOS Apple Silicon | `set-macOS-ARM64` | `mathlib-macOS-ARM64` |
+
+Both platforms must pass before the workflow publishes the Linux downloads on
+`4.33.1-builds`. The macOS artifacts remain available from the Actions run for 14 days.
+Use the toolchain and Mathlib from the same commit and platform. Unpack the compiled
+Mathlib archive into `~/.cache/leap` and check out the matching Mathlib and dependency
+sources before building a project with that Leap.
 
 ## Bootstrapping the support code
 
