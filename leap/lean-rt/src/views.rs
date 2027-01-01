@@ -5634,166 +5634,6 @@ impl Obj<AlphaShareState> {
     pub fn into_mut(self) -> AlphaShareStateMut { AlphaShareStateMut(self.unshared_obj()) }
 }
 
-/// `_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.ProofOrDecidableResult`
-pub enum ProofOrDecidableResult {}
-
-impl Shape for ProofOrDecidableResult {
-    #[inline]
-    fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
-        match Ctor::of(o) {
-            Ctor::Scalar(0) => Ok(()),
-            Ctor::Heap { tag: 1, objs: 1, size } if size >= 16 => { todo.push::<Expr>(o, 0); Ok(()) }
-            Ctor::Heap { tag: 2, objs: 1, size } if size >= 16 => { todo.push::<Expr>(o, 0); Ok(()) }
-            c => Err(crate::verified::bad_shape("a _private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.ProofOrDecidableResult", c)),
-        }
-    }
-}
-
-impl Erasable for ProofOrDecidableResult {}
-
-/// A `_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.ProofOrDecidableResult` by its constructor.
-pub enum ProofOrDecidableResultView<'a> {
-    No,
-    Proof(ProofOrDecidableResultProof<'a>),
-    Decidable(ProofOrDecidableResultDecidable<'a>),
-}
-
-impl<'a> Clone for ProofOrDecidableResultView<'a> {
-    #[inline(always)]
-    fn clone(&self) -> Self { *self }
-}
-
-impl<'a> Copy for ProofOrDecidableResultView<'a> {}
-
-/// A `_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.ProofOrDecidableResult.proof`.
-pub struct ProofOrDecidableResultProof<'a>(Ref<'a, ProofOrDecidableResult>);
-
-impl<'a> Clone for ProofOrDecidableResultProof<'a> {
-    #[inline(always)]
-    fn clone(&self) -> Self { *self }
-}
-
-impl<'a> Copy for ProofOrDecidableResultProof<'a> {}
-
-impl<'a> ProofOrDecidableResultProof<'a> {
-    #[inline(always)]
-    pub fn this(self) -> Ref<'a, ProofOrDecidableResult> { self.0 }
-    /// `type_ : Lean.Expr`
-    #[inline(always)]
-    pub fn type_(self) -> Ref<'a, Expr> { unsafe { self.0.obj_field(1, 1, 0) } }
-}
-
-/// A `_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.ProofOrDecidableResult.decidable`.
-pub struct ProofOrDecidableResultDecidable<'a>(Ref<'a, ProofOrDecidableResult>);
-
-impl<'a> Clone for ProofOrDecidableResultDecidable<'a> {
-    #[inline(always)]
-    fn clone(&self) -> Self { *self }
-}
-
-impl<'a> Copy for ProofOrDecidableResultDecidable<'a> {}
-
-impl<'a> ProofOrDecidableResultDecidable<'a> {
-    #[inline(always)]
-    pub fn this(self) -> Ref<'a, ProofOrDecidableResult> { self.0 }
-    /// `p : Lean.Expr`
-    #[inline(always)]
-    pub fn p(self) -> Ref<'a, Expr> { unsafe { self.0.obj_field(2, 1, 0) } }
-}
-
-impl<'a> Ref<'a, ProofOrDecidableResult> {
-    /// The value by its constructor.
-    #[inline(always)]
-    pub fn view(self) -> ProofOrDecidableResultView<'a> {
-        match self.obj_tag() {
-            0 => ProofOrDecidableResultView::No,
-            1 => ProofOrDecidableResultView::Proof(ProofOrDecidableResultProof(self)),
-            2 => ProofOrDecidableResultView::Decidable(ProofOrDecidableResultDecidable(self)),
-            t => unreachable!("a _private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.ProofOrDecidableResult of constructor index {t}"),
-        }
-    }
-}
-
-impl Obj<ProofOrDecidableResult> {
-    /// `_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.ProofOrDecidableResult.no`
-    pub fn no() -> Self {
-        unsafe { Obj::scalar(0).cast() }
-    }
-    /// `_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.ProofOrDecidableResult.proof`
-    pub fn proof(type_: Obj<Expr>) -> Self {
-        let mut o = Obj::ctor::<1>(1, [type_.erase_any()], 0);
-        unsafe { o.cast() }
-    }
-    /// `_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.ProofOrDecidableResult.decidable`
-    pub fn decidable(p: Obj<Expr>) -> Self {
-        let mut o = Obj::ctor::<1>(2, [p.erase_any()], 0);
-        unsafe { o.cast() }
-    }
-}
-
-/// A `_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.ProofOrDecidableResult`, owned and exclusive, by its constructor.
-pub enum ProofOrDecidableResultMut {
-    No,
-    Proof(ProofOrDecidableResultProofMut),
-    Decidable(ProofOrDecidableResultDecidableMut),
-}
-
-/// A `_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.ProofOrDecidableResult.proof`, owned and exclusive: its fields are replaced, updated and set in place.
-pub struct ProofOrDecidableResultProofMut(Obj<ProofOrDecidableResult>);
-
-impl ProofOrDecidableResultProofMut {
-    /// The value, borrowed.
-    #[inline(always)]
-    pub fn get(&self) -> Ref<'_, ProofOrDecidableResult> { self.0.borrow() }
-    #[inline(always)]
-    pub fn into_obj(self) -> Obj<ProofOrDecidableResult> { self.0 }
-    /// `type_ : Lean.Expr`, replaced by `v`: the old value.
-    #[inline(always)]
-    pub fn replace_type(&mut self, v: Obj<Expr>) -> Obj<Expr> { unsafe { self.0.replace_field(0, v.erase_any()).cast() } }
-    /// `type_ : Lean.Expr`, given to `f`, which gives the new value.
-    #[inline(always)]
-    pub fn update_type(&mut self, f: impl FnOnce(Obj<Expr>) -> Obj<Expr>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase_any()) } }
-    /// `type_ : Lean.Expr`, given to `f`, which gives the new value or an error, which drops the whole value.
-    #[inline(always)]
-    pub fn try_update_type<E>(mut self, f: impl FnOnce(Obj<Expr>) -> Result<Obj<Expr>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
-    #[inline(always)]
-    pub fn set_type(&mut self, v: Obj<Expr>) { self.0.set_field(0, v.erase_any()) }
-}
-
-/// A `_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.ProofOrDecidableResult.decidable`, owned and exclusive: its fields are replaced, updated and set in place.
-pub struct ProofOrDecidableResultDecidableMut(Obj<ProofOrDecidableResult>);
-
-impl ProofOrDecidableResultDecidableMut {
-    /// The value, borrowed.
-    #[inline(always)]
-    pub fn get(&self) -> Ref<'_, ProofOrDecidableResult> { self.0.borrow() }
-    #[inline(always)]
-    pub fn into_obj(self) -> Obj<ProofOrDecidableResult> { self.0 }
-    /// `p : Lean.Expr`, replaced by `v`: the old value.
-    #[inline(always)]
-    pub fn replace_p(&mut self, v: Obj<Expr>) -> Obj<Expr> { unsafe { self.0.replace_field(0, v.erase_any()).cast() } }
-    /// `p : Lean.Expr`, given to `f`, which gives the new value.
-    #[inline(always)]
-    pub fn update_p(&mut self, f: impl FnOnce(Obj<Expr>) -> Obj<Expr>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase_any()) } }
-    /// `p : Lean.Expr`, given to `f`, which gives the new value or an error, which drops the whole value.
-    #[inline(always)]
-    pub fn try_update_p<E>(mut self, f: impl FnOnce(Obj<Expr>) -> Result<Obj<Expr>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
-    #[inline(always)]
-    pub fn set_p(&mut self, v: Obj<Expr>) { self.0.set_field(0, v.erase_any()) }
-}
-
-impl Obj<ProofOrDecidableResult> {
-    /// The value by its constructor, exclusive: itself when it is, else a copy sharing its fields.
-    pub fn into_mut(self) -> ProofOrDecidableResultMut {
-        match self.borrow().obj_tag() {
-            0 => { drop(self); ProofOrDecidableResultMut::No }
-            1 => ProofOrDecidableResultMut::Proof(ProofOrDecidableResultProofMut(self.unshared_obj())),
-            2 => ProofOrDecidableResultMut::Decidable(ProofOrDecidableResultDecidableMut(self.unshared_obj())),
-            t => unreachable!("a _private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.ProofOrDecidableResult of constructor index {t}"),
-        }
-    }
-}
-
 /// `EStateM.Result`
 pub struct StateResult<T0, T1, T2>(PhantomData<fn() -> (T0, T1, T2, )>);
 
@@ -8013,66 +7853,6 @@ impl CompilerMStateMut {
 impl Obj<CompilerMState> {
     /// The value, exclusive: itself when it is, else a copy sharing its fields.
     pub fn into_mut(self) -> CompilerMStateMut { CompilerMStateMut(self.unshared_obj()) }
-}
-
-/// `_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.QuickResult`
-pub enum QuickResult {}
-
-impl Shape for QuickResult {
-    #[inline]
-    fn shape<'a>(o: Ref<'a>, _todo: &mut Shapes<'a>) -> Result<(), String> {
-        match Ctor::of(o) {
-            Ctor::Scalar(0) => Ok(()),
-            Ctor::Scalar(1) => Ok(()),
-            Ctor::Scalar(2) => Ok(()),
-            Ctor::Scalar(3) => Ok(()),
-            c => Err(crate::verified::bad_shape("a _private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.QuickResult", c)),
-        }
-    }
-}
-
-impl Erasable for QuickResult {}
-
-/// A `_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.QuickResult` by its constructor.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum QuickResultView {
-    No,
-    Proof,
-    Decidable,
-    Undef,
-}
-
-impl<'a> Ref<'a, QuickResult> {
-    /// The value by its constructor.
-    #[inline(always)]
-    pub fn view(self) -> QuickResultView {
-        match self.obj_tag() {
-            0 => QuickResultView::No,
-            1 => QuickResultView::Proof,
-            2 => QuickResultView::Decidable,
-            3 => QuickResultView::Undef,
-            t => unreachable!("a _private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.QuickResult of constructor index {t}"),
-        }
-    }
-}
-
-impl Obj<QuickResult> {
-    /// `_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.QuickResult.no`
-    pub fn no() -> Self {
-        unsafe { Obj::scalar(0).cast() }
-    }
-    /// `_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.QuickResult.proof`
-    pub fn proof() -> Self {
-        unsafe { Obj::scalar(1).cast() }
-    }
-    /// `_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.QuickResult.decidable`
-    pub fn decidable() -> Self {
-        unsafe { Obj::scalar(2).cast() }
-    }
-    /// `_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.QuickResult.undef`
-    pub fn undef() -> Self {
-        unsafe { Obj::scalar(3).cast() }
-    }
 }
 
 /// `Lean.Meta.Config`
@@ -40629,76 +40409,6 @@ impl<T0, T1> Obj<LratAction<T0, T1>> {
     }
 }
 
-/// `Std.Sat.CNF.Clause`
-pub struct CnfClause<T0>(PhantomData<fn() -> (T0, )>);
-
-impl<T0: Shape> Shape for CnfClause<T0> {
-    #[inline]
-    fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
-        match Ctor::of(o) {
-            Ctor::Heap { tag: 0, objs: 2, size } if size >= 24 => { todo.push::<Array<T0>>(o, 0); todo.push::<crate::containers::ByteArray>(o, 1); Ok(()) }
-            c => Err(crate::verified::bad_shape("a Std.Sat.CNF.Clause", c)),
-        }
-    }
-}
-
-impl<T0: Erasable> Erasable for CnfClause<T0> {}
-
-impl<'a, T0> Ref<'a, CnfClause<T0>> {
-    /// `atoms : Array α`
-    #[inline(always)]
-    pub fn atoms(self) -> Ref<'a, Array<T0>> { unsafe { self.obj_field(0, 2, 0) } }
-    /// `polarities : ByteArray`
-    #[inline(always)]
-    pub fn polarities(self) -> Ref<'a, crate::containers::ByteArray> { unsafe { self.obj_field(0, 2, 1) } }
-}
-
-impl<T0> Obj<CnfClause<T0>> {
-    /// `Std.Sat.CNF.Clause.mk`
-    pub fn new(atoms: Obj<Array<T0>>, polarities: Obj<crate::containers::ByteArray>) -> Self {
-        let mut o = Obj::ctor::<2>(0, [atoms.erase_any(), polarities.erase_any()], 0);
-        unsafe { o.cast() }
-    }
-}
-
-/// A `Std.Sat.CNF.Clause.mk`, owned and exclusive: its fields are replaced, updated and set in place.
-pub struct CnfClauseMut<T0>(Obj<CnfClause<T0>>);
-
-impl<T0> CnfClauseMut<T0> {
-    /// The value, borrowed.
-    #[inline(always)]
-    pub fn get(&self) -> Ref<'_, CnfClause<T0>> { self.0.borrow() }
-    #[inline(always)]
-    pub fn into_obj(self) -> Obj<CnfClause<T0>> { self.0 }
-    /// `atoms : Array α`, replaced by `v`: the old value.
-    #[inline(always)]
-    pub fn replace_atoms(&mut self, v: Obj<Array<T0>>) -> Obj<Array<T0>> { unsafe { self.0.replace_field(0, v.erase_any()).cast() } }
-    /// `atoms : Array α`, given to `f`, which gives the new value.
-    #[inline(always)]
-    pub fn update_atoms(&mut self, f: impl FnOnce(Obj<Array<T0>>) -> Obj<Array<T0>>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase_any()) } }
-    /// `atoms : Array α`, given to `f`, which gives the new value or an error, which drops the whole value.
-    #[inline(always)]
-    pub fn try_update_atoms<E>(mut self, f: impl FnOnce(Obj<Array<T0>>) -> Result<Obj<Array<T0>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
-    #[inline(always)]
-    pub fn set_atoms(&mut self, v: Obj<Array<T0>>) { self.0.set_field(0, v.erase_any()) }
-    /// `polarities : ByteArray`, replaced by `v`: the old value.
-    #[inline(always)]
-    pub fn replace_polarities(&mut self, v: Obj<crate::containers::ByteArray>) -> Obj<crate::containers::ByteArray> { unsafe { self.0.replace_field(1, v.erase_any()).cast() } }
-    /// `polarities : ByteArray`, given to `f`, which gives the new value.
-    #[inline(always)]
-    pub fn update_polarities(&mut self, f: impl FnOnce(Obj<crate::containers::ByteArray>) -> Obj<crate::containers::ByteArray>) { unsafe { self.0.update_field(1, |old| f(old.cast()).erase_any()) } }
-    /// `polarities : ByteArray`, given to `f`, which gives the new value or an error, which drops the whole value.
-    #[inline(always)]
-    pub fn try_update_polarities<E>(mut self, f: impl FnOnce(Obj<crate::containers::ByteArray>) -> Result<Obj<crate::containers::ByteArray>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(1, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
-    #[inline(always)]
-    pub fn set_polarities(&mut self, v: Obj<crate::containers::ByteArray>) { self.0.set_field(1, v.erase_any()) }
-}
-
-impl<T0> Obj<CnfClause<T0>> {
-    /// The value, exclusive: itself when it is, else a copy sharing its fields.
-    pub fn into_mut(self) -> CnfClauseMut<T0> { CnfClauseMut(self.unshared_obj()) }
-}
-
 /// `IO.Process.StdioConfig`
 pub enum IoStdioConfig {}
 
@@ -41156,9 +40866,6 @@ pub const LAYOUTS: &[Layout] = &[
     Layout { name: "Lean.TransformStep.continue", cidx: 2, size: 1, usize: 0, ssize: 0 },
     Layout { name: "Lean.Meta.Sym.AlphaShareCommon.Context.mk", cidx: 0, size: 1, usize: 0, ssize: 2 },
     Layout { name: "_private.Lean.Meta.Sym.AlphaShareCommon.0.Lean.Meta.Sym.State.mk", cidx: 0, size: 2, usize: 0, ssize: 0 },
-    Layout { name: "_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.ProofOrDecidableResult.no", cidx: 0, size: 0, usize: 0, ssize: 0 },
-    Layout { name: "_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.ProofOrDecidableResult.proof", cidx: 1, size: 1, usize: 0, ssize: 0 },
-    Layout { name: "_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.ProofOrDecidableResult.decidable", cidx: 2, size: 1, usize: 0, ssize: 0 },
     Layout { name: "EStateM.Result.ok", cidx: 0, size: 2, usize: 0, ssize: 0 },
     Layout { name: "EStateM.Result.error", cidx: 1, size: 2, usize: 0, ssize: 0 },
     Layout { name: "Lean.Meta.Match.MatcherInfo.mk", cidx: 0, size: 6, usize: 0, ssize: 0 },
@@ -41188,10 +40895,6 @@ pub const LAYOUTS: &[Layout] = &[
     Layout { name: "Lean.LBool.undef", cidx: 2, size: 0, usize: 0, ssize: 0 },
     Layout { name: "Lean.NameGenerator.mk", cidx: 0, size: 2, usize: 0, ssize: 0 },
     Layout { name: "Lean.Compiler.LCNF.CompilerM.State.mk", cidx: 0, size: 2, usize: 0, ssize: 0 },
-    Layout { name: "_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.QuickResult.no", cidx: 0, size: 0, usize: 0, ssize: 0 },
-    Layout { name: "_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.QuickResult.proof", cidx: 1, size: 0, usize: 0, ssize: 0 },
-    Layout { name: "_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.QuickResult.decidable", cidx: 2, size: 0, usize: 0, ssize: 0 },
-    Layout { name: "_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.QuickResult.undef", cidx: 3, size: 0, usize: 0, ssize: 0 },
     Layout { name: "Lean.Meta.Config.mk", cidx: 0, size: 0, usize: 0, ssize: 19 },
     Layout { name: "_private.Lean.Meta.Basic.0.Lean.Meta.ConfigWithKey.mk", cidx: 0, size: 1, usize: 0, ssize: 8 },
     Layout { name: "Lean.Meta.DiscrTree.Key.star", cidx: 0, size: 0, usize: 0, ssize: 0 },
@@ -41641,7 +41344,6 @@ pub const LAYOUTS: &[Layout] = &[
     Layout { name: "Std.Tactic.BVDecide.LRAT.Action.addRup", cidx: 1, size: 3, usize: 0, ssize: 0 },
     Layout { name: "Std.Tactic.BVDecide.LRAT.Action.addRat", cidx: 2, size: 5, usize: 0, ssize: 0 },
     Layout { name: "Std.Tactic.BVDecide.LRAT.Action.del", cidx: 3, size: 1, usize: 0, ssize: 0 },
-    Layout { name: "Std.Sat.CNF.Clause.mk", cidx: 0, size: 2, usize: 0, ssize: 0 },
     Layout { name: "IO.Process.StdioConfig.mk", cidx: 0, size: 0, usize: 0, ssize: 3 },
     Layout { name: "IO.Process.SpawnArgs.mk", cidx: 0, size: 5, usize: 0, ssize: 2 },
     Layout { name: "IO.Process.Output.mk", cidx: 0, size: 2, usize: 0, ssize: 4 },
