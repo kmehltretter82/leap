@@ -11541,7 +11541,6 @@ pub(super) fn register<C: Core>(rt: &mut Rt<MetaHost<C>>) {
     rt.over_sig(lcnf_checkpoint::<C>());
     super::lcnf_types::register(rt);
     super::lcnf_simp::register(rt);
-    super::lcnf_to_lcnf::register(rt);
     super::lcnf_mono::register(rt);
     super::lcnf_impure::register(rt);
     super::lcnf_specialize::register(rt);

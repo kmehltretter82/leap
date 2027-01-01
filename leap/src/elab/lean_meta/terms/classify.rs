@@ -5,7 +5,7 @@ use super::super::metam::{MetaArgs, MetaFn, With, meta_call};
 use lean_rt::calls;
 use lean_rt::typed::Erased;
 use lean_rt::view::{Array, Bool, IoResult, Prod, StRef};
-use lean_rt::views::{ConstantInfoView, LBoolView, NameView, QuickResultView};
+use lean_rt::views::{ConstantInfoView, LBoolView, NameView};
 
 type ExprArg = (Obj<lean::Expr>,);
 type Arrow = MetaFn<(Obj<lean::Expr>, Obj<Nat>), lean::LBool>;
@@ -13,20 +13,7 @@ type Offset = Opt<Prod<lean::Expr, Nat>>;
 type CtorApp = Prod<lean::ConstructorVal, Array<lean::Expr>>;
 type Io<T> = Obj<IoResult<T>>;
 
-const GRIND: &str = "_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind";
 const INFER: &str = "_private.Lean.Meta.InferType.0.Lean.Meta";
-
-/// `getConstInfo` as `classifyResultType` specializes it, which exists only in its IR.
-pub(super) struct Functions {
-    const_info: MetaFn<(Obj<lean::Name>,), lean::ConstantInfo>,
-}
-
-impl Functions {
-    pub(super) fn resolve<C: Core>(rt: &mut Rt<H<C>>) -> Self {
-        let id = super::super::fun(rt, &format!("Lean.getConstInfo._at_.{GRIND}.classifyResultType.spec_0"));
-        Self { const_info: rt.typed_fn(id) }
-    }
-}
 
 fn name_parts(name: Ref<lean::Name>) -> Option<(Option<&[u8]>, &[u8])> {
     let NameView::Str(leaf) = name.view() else { return None };
@@ -157,10 +144,15 @@ fn constructor_prime<C: Core, T: CtorResult>(rt: &mut Rt<H<C>>, e: Obj<lean::Exp
     if let Some(offset) = offset_value.get() {
         let k = offset.snd();
         if k.small() == Some(0) { return Ok(io_ok(Obj::none())); }
-        let f = fns(rt).classify.const_info;
-        let info = rt.call_fn(f, (Obj::<lean::Name>::of_str("Nat.succ"),).meta(ctx))?;
-        let Some(info_value) = info.borrow().ok() else { return Ok(info.rethrow()); };
-        let ConstantInfoView::CtorInfo(info) = info_value.view() else { return Ok(io_ok(Obj::none())); };
+        // The 4.35 classifier's private getConstInfo specialization does not
+        // exist in 4.34. Use the same environment lookup as constructor(), and
+        // let the original constructor recognizer report a missing Nat.succ.
+        let name = Obj::<lean::Name>::of_str("Nat.succ");
+        let env = ctx.core_state.get(rt).env().to_owned();
+        let Some(info) = super::super::env::lookup_constant_info(rt, env.borrow(), name.borrow())? else {
+            return rt.fallback_fn((e,).meta(ctx));
+        };
+        let ConstantInfoView::CtorInfo(info) = info.borrow().view() else { return Ok(io_ok(Obj::none())); };
         return Ok(io_ok(Obj::some(T::successor(rt, offset.fst(), k, info.val().to_owned())?)));
     }
     drop(offset);
@@ -307,78 +299,6 @@ fn arrow_prop_const_fast<C: Core>(
     Ok(None)
 }
 
-/// Reusable native `Meta` entry across a `markNestedSubsingletons` traversal.
-/// Enters lazily on first native classification and exits before any Lean IR call or return.
-pub(super) struct MetaSession<'a> {
-    mrefs: super::super::boundary::MetaRefs<'a>,
-    entered: Option<super::super::boundary::EnteredMeta<'a>>,
-    overlay: Option<super::super::overlay::Entered>,
-}
-
-impl<'a> MetaSession<'a> {
-    pub(super) fn new(ctx: MetaArgs<'a>) -> Self {
-        Self {
-            mrefs: super::super::boundary::MetaRefs {
-                ctx: ctx.ctx, sref: ctx.state, cctx: ctx.core_ctx, csref: ctx.core_state,
-            },
-            entered: None,
-            overlay: None,
-        }
-    }
-
-    fn enter<C: Core>(&mut self, rt: &mut Rt<H<C>>, e: E) -> R<bool> {
-        // The traversal can mix terms that use different inference caches.
-        if super::super::boundary::native_infer_view(rt, e, self.mrefs)?.is_none() {
-            return Ok(false);
-        }
-        if self.entered.is_none() {
-            let old = self.mrefs.enter(rt)?;
-            match super::super::overlay::enter_defeq_core(rt, self.mrefs.csref) {
-                Ok(ov) => {
-                    self.entered = Some(old);
-                    self.overlay = Some(ov);
-                }
-                Err(err) => return super::super::boundary::abort(rt, old, err),
-            }
-        }
-        Ok(true)
-    }
-
-    pub(super) fn exit<C: Core>(&mut self, rt: &mut Rt<H<C>>, roots: &[crate::expr::Expr]) -> R<()> {
-        if let Some(ov) = self.overlay.take() {
-            super::super::overlay::leave(rt, ov);
-        }
-        if let Some(old) = self.entered.take() {
-            super::super::boundary::leave(rt, old, roots)?;
-        }
-        Ok(())
-    }
-
-    fn leave_error<C: Core>(&mut self, rt: &mut Rt<H<C>>, ex: crate::meta::Ex) -> R<Obj<IoResult<lean::Expr>>> {
-        if let Some(ov) = self.overlay.take() {
-            super::super::overlay::leave(rt, ov);
-        }
-        let old = self.entered.take().expect("native classification entered Meta");
-        old.leave_error(rt, ex)
-    }
-}
-
-#[inline]
-fn exit_session<C: Core>(rt: &mut Rt<H<C>>, session: &mut Option<&mut MetaSession<'_>>) -> R<()> {
-    if let Some(s) = session.as_deref_mut() {
-        s.exit(rt, &[])?;
-    }
-    Ok(())
-}
-
-/// Result of `grind_proof_in_session` without allocating a Lean `ProofOrDecidableResult`.
-pub(super) enum MarkClassification {
-    No,
-    Proof(Obj<lean::Expr>),
-    Decidable(Obj<lean::Expr>),
-    Err(Obj<IoResult<lean::Expr>>),
-}
-
 /// Fast path for `isArrowProposition` on a constant's raw type `ty` (before level instantiation) with `lparams` and `us`.
 fn arrow_proposition_const_fast<C: Core>(
     rt: &mut Rt<H<C>>,
@@ -387,7 +307,6 @@ fn arrow_proposition_const_fast<C: Core>(
     us: Ref<List<lean::Level>>,
     mut arity: usize,
     ctx: MetaArgs<'_>,
-    session: &mut Option<&mut MetaSession<'_>>,
 ) -> R<Option<Io<lean::LBool>>> {
     use lean::LBool;
     if let Some(mut cur) = native_const_type(rt, ty) {
@@ -447,21 +366,20 @@ fn arrow_proposition_const_fast<C: Core>(
         let has_lp = rt.elab().m.st_ref().ex.properties(cur).flags() & (1 << 3) != 0;
         if !has_lp || lparams.is_scalar() || us.is_scalar() {
             let body = super::super::handles::term(&mut rt.host, cur);
-            return Ok(Some(quick_ref_in::<C, false>(rt, body.borrow(), ctx, session)?));
+            return Ok(Some(quick_ref::<C, false>(rt, body.borrow(), ctx)?));
         }
         let body = super::super::handles::term(&mut rt.host, cur);
         let inst = super::levels::instantiate_list::<C, true>(rt, body.borrow(), lparams, us)?;
-        return Ok(Some(quick_ref_in::<C, false>(rt, inst.borrow(), ctx, session)?));
+        return Ok(Some(quick_ref::<C, false>(rt, inst.borrow(), ctx)?));
     }
     Ok(None)
 }
 
-fn atom_in<C: Core, const PROOF: bool>(
+fn classify_atom<C: Core, const PROOF: bool>(
     rt: &mut Rt<H<C>>,
     atom: ExprView,
     n: usize,
     ctx: MetaArgs<'_>,
-    session: &mut Option<&mut MetaSession<'_>>,
 ) -> R<Io<lean::LBool>> {
     if let ExprView::Const(v) = atom {
         let name = v.decl_name(rt)?;
@@ -476,28 +394,26 @@ fn atom_in<C: Core, const PROOF: bool>(
                     if let Some(ans) = arrow_prop_const_fast(rt, raw_ty, lparams, levels, n)? {
                         return Ok(io_ok(ans));
                     }
-                } else if let Some(ans) = arrow_proposition_const_fast(rt, raw_ty, lparams, levels, n, ctx, session)? {
+                } else if let Some(ans) = arrow_proposition_const_fast(rt, raw_ty, lparams, levels, n, ctx)? {
                     return Ok(ans);
                 }
-                exit_session(rt, session)?;
                 let ty = calls::core_type_inst(rt, cv.to_owned(), levels.to_owned(), ctx.core_state, Erased)?;
                 let Some(ty_value) = ty.borrow().ok() else { return Ok(ty.rethrow()); };
                 return if PROOF {
-                    arrow_proposition_ref_in(rt, ty_value, n, ctx, session)
+                    arrow_proposition_ref(rt, ty_value, n, ctx)
                 } else {
-                    arrow_prop_ref_in(rt, ty_value, n, ctx, false, session)
+                    arrow_prop_ref(rt, ty_value, n, ctx, false)
                 };
             }
         }
         let name = name.to_owned();
         let levels = levels.to_owned();
-        exit_session(rt, session)?;
         let ty = meta_call!(rt, calls::infer_const_type, ctx, name, levels)?;
         let Some(ty_value) = ty.borrow().ok() else { return Ok(ty.rethrow()); };
         return if PROOF {
-            arrow_proposition_ref_in(rt, ty_value, n, ctx, session)
+            arrow_proposition_ref(rt, ty_value, n, ctx)
         } else {
-            arrow_prop_ref_in(rt, ty_value, n, ctx, false, session)
+            arrow_prop_ref(rt, ty_value, n, ctx, false)
         };
     }
     let direct_ty = match atom {
@@ -517,12 +433,11 @@ fn atom_in<C: Core, const PROOF: bool>(
     };
     if let Some(ty_obj) = direct_ty {
         return if PROOF {
-            arrow_proposition_ref_in(rt, ty_obj.borrow(), n, ctx, session)
+            arrow_proposition_ref(rt, ty_obj.borrow(), n, ctx)
         } else {
-            arrow_prop_ref_in(rt, ty_obj.borrow(), n, ctx, false, session)
+            arrow_prop_ref(rt, ty_obj.borrow(), n, ctx, false)
         };
     }
-    exit_session(rt, session)?;
     let ty = match atom {
         ExprView::Fvar(v) => {
             let id = v.fvar_id(rt)?.to_owned();
@@ -536,17 +451,16 @@ fn atom_in<C: Core, const PROOF: bool>(
     };
     let Some(ty_value) = ty.borrow().ok() else { return Ok(ty.rethrow()); };
     if PROOF {
-        arrow_proposition_ref_in(rt, ty_value, n, ctx, session)
+        arrow_proposition_ref(rt, ty_value, n, ctx)
     } else {
-        arrow_prop_ref_in(rt, ty_value, n, ctx, false, session)
+        arrow_prop_ref(rt, ty_value, n, ctx, false)
     }
 }
 
-fn quick_ref_in<C: Core, const PROOF: bool>(
+fn quick_ref<C: Core, const PROOF: bool>(
     rt: &mut Rt<H<C>>,
     mut cursor: E,
     ctx: MetaArgs<'_>,
-    session: &mut Option<&mut MetaSession<'_>>,
 ) -> R<Io<lean::LBool>> {
     use lean::LBool;
     loop {
@@ -558,26 +472,21 @@ fn quick_ref_in<C: Core, const PROOF: bool>(
             ExprView::Lam(_) | ExprView::ForallE(_) => return Ok(io_ok(Obj::<LBool>::false_())),
             ExprView::LetE(v) => cursor = v.body(rt)?,
             ExprView::Mdata(v) => cursor = v.expr(rt)?,
-            v @ (ExprView::Const(_) | ExprView::Fvar(_) | ExprView::Mvar(_)) => return atom_in::<C, PROOF>(rt, v, 0, ctx, session),
-            ExprView::App(v) => { let f = v.fn_(rt)?; return quick_app_ref_in::<C, PROOF>(rt, f, 1, ctx, session); }
+            v @ (ExprView::Const(_) | ExprView::Fvar(_) | ExprView::Mvar(_)) => return classify_atom::<C, PROOF>(rt, v, 0, ctx),
+            ExprView::App(v) => { let f = v.fn_(rt)?; return quick_app_ref::<C, PROOF>(rt, f, 1, ctx); }
         }
     }
-}
-
-fn quick_ref<C: Core, const PROOF: bool>(rt: &mut Rt<H<C>>, cursor: E, ctx: MetaArgs<'_>) -> R<Io<lean::LBool>> {
-    quick_ref_in::<C, PROOF>(rt, cursor, ctx, &mut None)
 }
 
 fn quick<C: Core, const PROOF: bool>(rt: &mut Rt<H<C>>, e: Obj<lean::Expr>, ctx: MetaArgs<'_>) -> R<Io<lean::LBool>> {
     quick_ref::<C, PROOF>(rt, e.borrow(), ctx)
 }
 
-fn quick_app_ref_in<C: Core, const PROOF: bool>(
+fn quick_app_ref<C: Core, const PROOF: bool>(
     rt: &mut Rt<H<C>>,
     mut cursor: E,
     mut arity: usize,
     ctx: MetaArgs<'_>,
-    session: &mut Option<&mut MetaSession<'_>>,
 ) -> R<Io<lean::LBool>> {
     use lean::LBool;
     loop {
@@ -587,15 +496,11 @@ fn quick_app_ref_in<C: Core, const PROOF: bool>(
             ExprView::LetE(v) => cursor = v.body(rt)?,
             ExprView::Lam(v) if arity != 0 => { cursor = v.body(rt)?; arity -= 1; }
             ExprView::Lam(_) if !PROOF => return Ok(io_ok(Obj::<LBool>::false_())),
-            ExprView::Lam(v) => { let b = v.body(rt)?; return quick_ref_in::<C, true>(rt, b, ctx, session); }
-            v @ (ExprView::Const(_) | ExprView::Fvar(_) | ExprView::Mvar(_)) => return atom_in::<C, PROOF>(rt, v, arity, ctx, session),
+            ExprView::Lam(v) => { let b = v.body(rt)?; return quick_ref::<C, true>(rt, b, ctx); }
+            v @ (ExprView::Const(_) | ExprView::Fvar(_) | ExprView::Mvar(_)) => return classify_atom::<C, PROOF>(rt, v, arity, ctx),
             _ => return Ok(io_ok(Obj::<LBool>::undef())),
         }
     }
-}
-
-fn quick_app_ref<C: Core, const PROOF: bool>(rt: &mut Rt<H<C>>, cursor: E, arity: usize, ctx: MetaArgs<'_>) -> R<Io<lean::LBool>> {
-    quick_app_ref_in::<C, PROOF>(rt, cursor, arity, ctx, &mut None)
 }
 
 fn quick_app<C: Core, const PROOF: bool>(rt: &mut Rt<H<C>>, e: Obj<lean::Expr>, n: Obj<Nat>, ctx: MetaArgs<'_>) -> R<Io<lean::LBool>> {
@@ -616,13 +521,12 @@ fn always_zero<C: Core>(rt: &mut Rt<H<C>>, level: Ref<lean::Level>) -> R<bool> {
     })
 }
 
-fn arrow_prop_ref_in<C: Core>(
+fn arrow_prop_ref<C: Core>(
     rt: &mut Rt<H<C>>,
     mut cursor: E,
     mut arity: usize,
     ctx: MetaArgs<'_>,
     in_entry: bool,
-    session: &mut Option<&mut MetaSession<'_>>,
 ) -> R<Io<lean::LBool>> {
     use lean::LBool;
     loop {
@@ -633,7 +537,6 @@ fn arrow_prop_ref_in<C: Core>(
                 if level_data_of(rt, level)? & (1 << 32) == 0 {
                     return Ok(io_ok(if always_zero(rt, level)? { Obj::<LBool>::true_() } else { Obj::<LBool>::false_() }));
                 }
-                exit_session(rt, session)?;
                 if in_entry {
                     return rt.fallback_fn((cursor.to_owned(), Obj::small(0)).meta(ctx));
                 }
@@ -646,10 +549,6 @@ fn arrow_prop_ref_in<C: Core>(
             _ => return Ok(io_ok(Obj::<LBool>::undef())),
         }
     }
-}
-
-fn arrow_prop_ref<C: Core>(rt: &mut Rt<H<C>>, cursor: E, arity: usize, ctx: MetaArgs<'_>, in_entry: bool) -> R<Io<lean::LBool>> {
-    arrow_prop_ref_in(rt, cursor, arity, ctx, in_entry, &mut None)
 }
 
 fn arrow_prop<C: Core>(rt: &mut Rt<H<C>>, e: Obj<lean::Expr>, n: Obj<Nat>, ctx: MetaArgs<'_>) -> R<Io<lean::LBool>> {
@@ -691,12 +590,11 @@ fn check_prop<C: Core>(rt: &mut Rt<H<C>>, mut e: E) -> R<Obj<lean::LBool>> {
     }
 }
 
-fn arrow_proposition_ref_in<C: Core>(
+fn arrow_proposition_ref<C: Core>(
     rt: &mut Rt<H<C>>,
     mut cursor: E,
     mut arity: usize,
     ctx: MetaArgs<'_>,
-    session: &mut Option<&mut MetaSession<'_>>,
 ) -> R<Io<lean::LBool>> {
     use lean::LBool;
     let mut binders: smallvec::SmallVec<[E; 16]> = smallvec::SmallVec::new();
@@ -710,14 +608,10 @@ fn arrow_proposition_ref_in<C: Core>(
                 let Some(i) = i else { return Ok(io_ok(Obj::<LBool>::undef())) };
                 return Ok(io_ok(check_prop(rt, binders[i])?));
             }
-            _ if arity == 0 => return quick_ref_in::<C, false>(rt, cursor, ctx, session),
+            _ if arity == 0 => return quick_ref::<C, false>(rt, cursor, ctx),
             _ => return Ok(io_ok(Obj::<LBool>::undef())),
         }
     }
-}
-
-fn arrow_proposition_ref<C: Core>(rt: &mut Rt<H<C>>, cursor: E, arity: usize, ctx: MetaArgs<'_>) -> R<Io<lean::LBool>> {
-    arrow_proposition_ref_in(rt, cursor, arity, ctx, &mut None)
 }
 
 /// `isArrowProposition'` resolves a result bound variable through the peeled binders' types.
@@ -769,336 +663,6 @@ fn is_proof<C: Core>(rt: &mut Rt<H<C>>, e: Obj<lean::Expr>, ctx: MetaArgs<'_>) -
     let prop = is_prop(rt, value.to_owned(), ctx)?;
     let Some(answer) = prop.borrow().ok() else { return Ok(prop.rethrow()); };
     Ok(io_ok(Obj::bool_of(answer.obj_tag() != 0).erase()))
-}
-
-fn result_type_in<C: Core>(
-    rt: &mut Rt<H<C>>,
-    ty: E,
-    ctx: MetaArgs<'_>,
-    session: &mut Option<&mut MetaSession<'_>>,
-) -> R<Io<lean::QuickResult>> {
-    use lean::QuickResult;
-    let (head, _) = head_arity::<C, false>(rt, ty)?;
-    if let ExprView::Const(head) = head && root_name(head.decl_name(rt)?, b"Decidable") {
-        return Ok(io_ok(Obj::<QuickResult>::decidable()));
-    }
-    let prop = quick_ref_in::<C, false>(rt, ty, ctx, session)?;
-    let Some(value) = prop.borrow().ok() else { return Ok(prop.rethrow()); };
-    match value.view() {
-        LBoolView::True => return Ok(io_ok(Obj::<QuickResult>::proof())),
-        LBoolView::Undef => return Ok(io_ok(Obj::<QuickResult>::undef())),
-        LBoolView::False => {}
-    }
-    if matches!(ty.view(rt)?, ExprView::Sort(_) | ExprView::ForallE(_)) { return Ok(io_ok(Obj::<QuickResult>::no())); }
-    let ExprView::Const(head) = head else { return Ok(io_ok(Obj::<QuickResult>::undef())); };
-    let name = head.decl_name(rt)?;
-    let env = ctx.core_state.get(rt).env().to_owned();
-    if let Some(info) = super::super::env::lookup_constant_info(rt, env.borrow(), name)? {
-        return Ok(io_ok(if matches!(info.borrow().view(), ConstantInfoView::InductInfo(_)) {
-            Obj::<QuickResult>::no()
-        } else {
-            Obj::<QuickResult>::undef()
-        }));
-    }
-    exit_session(rt, session)?;
-    let f = fns(rt).classify.const_info;
-    let info = rt.call_fn(f, (name.to_owned(),).meta(ctx))?;
-    let Some(value) = info.borrow().ok() else { return Ok(info.rethrow()); };
-    Ok(io_ok(if matches!(value.view(), ConstantInfoView::InductInfo(_)) { Obj::<QuickResult>::no() } else { Obj::<QuickResult>::undef() }))
-}
-
-fn grind_quick_in<C: Core>(
-    rt: &mut Rt<H<C>>,
-    mut e: E,
-    ctx: MetaArgs<'_>,
-    session: &mut Option<&mut MetaSession<'_>>,
-) -> R<Io<lean::QuickResult>> {
-    use lean::QuickResult;
-    let mut lambda = false;
-    let result = loop {
-        match e.view(rt)? {
-            ExprView::Sort(_) | ExprView::ForallE(_) | ExprView::Lit(_) => return Ok(io_ok(Obj::<QuickResult>::no())),
-            ExprView::Bvar(_) | ExprView::Mvar(_) | ExprView::Proj(_) => return Ok(io_ok(Obj::<QuickResult>::undef())),
-            ExprView::Mdata(v) => e = v.expr(rt)?,
-            ExprView::LetE(v) => e = v.body(rt)?,
-            ExprView::Lam(v) => { lambda = true; e = v.body(rt)?; }
-            _ => {
-                let (head, args) = spine(rt, e)?;
-                match head.view(rt)? {
-                    ExprView::Const(v) => {
-                        let name = v.decl_name(rt)?;
-                        let levels = v.us(rt)?;
-                        let env = ctx.core_state.get(rt).env().to_owned();
-                        let info = match super::super::env::lookup_constant_info(rt, env.borrow(), name)? {
-                            Some(info) => info,
-                            None => {
-                                exit_session(rt, session)?;
-                                let f = fns(rt).classify.const_info;
-                                let out = rt.call_fn(f, (name.to_owned(),).meta(ctx))?;
-                                let Some(value) = out.borrow().ok() else { return Ok(out.rethrow()); };
-                                value.to_owned()
-                            }
-                        };
-                        let cv = super::levels::constant_val(info.borrow());
-                        let raw_ty = cv.type_();
-                        let lparams = cv.level_params();
-                        // Fast native peel on raw K_EXPR or lazy TYPE constant type before any level instantiation.
-                        if let Some(mut cur) = native_const_type(rt, raw_ty) {
-                            let mut i = 0usize;
-                            let mut peeled = true;
-                            {
-                                let st = rt.elab().m.st_ref();
-                                while i < args.len() {
-                                    match st.get(cur) {
-                                        crate::expr::E::Pi(_, _, _, b) => { cur = b; i += 1; }
-                                        crate::expr::E::MData(_, b) => cur = b,
-                                        _ => { peeled = false; break; }
-                                    }
-                                }
-                            }
-                            if !peeled {
-                                return Ok(io_ok(Obj::<QuickResult>::undef()));
-                            }
-                            if i != 0 && let crate::expr::E::BVar(bv) = rt.elab().m.st_ref().get(cur) {
-                                let Some(index) = i.checked_sub(bv as usize + 1) else {
-                                    return Ok(io_ok(Obj::<QuickResult>::undef()));
-                                };
-                                break result_type_in(rt, args[index], ctx, session)?;
-                            }
-                            let has_lp = rt.elab().m.st_ref().ex.properties(cur).flags() & (1 << 3) != 0;
-                            let body = super::super::handles::term(&mut rt.host, cur);
-                            if !has_lp || lparams.is_scalar() || levels.is_scalar() {
-                                break result_type_in(rt, body.borrow(), ctx, session)?;
-                            }
-                            let inst = super::levels::instantiate_list::<C, true>(rt, body.borrow(), lparams, levels)?;
-                            break result_type_in(rt, inst.borrow(), ctx, session)?;
-                        }
-                        exit_session(rt, session)?;
-                        let inst = calls::instantiate_type_level_params(rt, info.borrow(), levels.to_owned())?;
-                        let mut ty = inst.borrow();
-                        let mut i = 0;
-                        while i < args.len() {
-                            match ty.view(rt)? {
-                                ExprView::ForallE(v) => { ty = v.body(rt)?; i += 1; }
-                                ExprView::Mdata(v) => ty = v.expr(rt)?,
-                                _ => return Ok(io_ok(Obj::<QuickResult>::undef())),
-                            }
-                        }
-                        if i != 0 && let ExprView::Bvar(v) = ty.view(rt)? {
-                            let Some(index) = v.de_bruijn_index(rt)?.small().and_then(|k| i.checked_sub(k + 1))
-                                else { return Ok(io_ok(Obj::<QuickResult>::undef())) };
-                            ty = args[index];
-                        }
-                        break result_type_in(rt, ty, ctx, session)?;
-                    }
-                    ExprView::Fvar(v) => {
-                        let id = v.fvar_id(rt)?;
-                        let direct_ty = super::super::phm::id_value(ctx.ctx.lctx().fvar_id_to_decl(), id).map(|d| match d.view() {
-                            lean::LocalDeclView::Cdecl(c) => c.type_().to_owned(),
-                            lean::LocalDeclView::Ldecl(l) => l.type_().to_owned(),
-                        });
-                        let typed_holder;
-                        let mut ty = match direct_ty {
-                            Some(ref t) => t.borrow(),
-                            None => {
-                                exit_session(rt, session)?;
-                                typed_holder = meta_call!(rt, calls::fvar_get_type, ctx, id.to_owned())?;
-                                let Some(t) = typed_holder.borrow().ok() else { return Ok(typed_holder.rethrow()); };
-                                t
-                            }
-                        };
-                        let mut i = 0;
-                        while i < args.len() {
-                            match ty.view(rt)? {
-                                ExprView::ForallE(v) => { ty = v.body(rt)?; i += 1; }
-                                ExprView::Mdata(v) => ty = v.expr(rt)?,
-                                _ => return Ok(io_ok(Obj::<QuickResult>::undef())),
-                            }
-                        }
-                        if i != 0 && let ExprView::Bvar(v) = ty.view(rt)? {
-                            let Some(index) = v.de_bruijn_index(rt)?.small().and_then(|k| i.checked_sub(k + 1))
-                                else { return Ok(io_ok(Obj::<QuickResult>::undef())) };
-                            ty = args[index];
-                        }
-                        break result_type_in(rt, ty, ctx, session)?;
-                    }
-                    _ => return Ok(io_ok(Obj::<QuickResult>::undef())),
-                }
-            }
-        }
-    };
-    if lambda && let Some(value) = result.borrow().ok() && matches!(value.view(), QuickResultView::Decidable) {
-        return Ok(io_ok(Obj::<QuickResult>::no()));
-    }
-    Ok(result)
-}
-
-fn grind_proof_fallback<C: Core>(
-    rt: &mut Rt<H<C>>,
-    e: E,
-    proof_known: bool,
-    ctx: MetaArgs<'_>,
-) -> R<Io<lean::ProofOrDecidableResult>> {
-    use lean::ProofOrDecidableResult as Result;
-    let mrefs = super::super::boundary::MetaRefs {
-        ctx: ctx.ctx, sref: ctx.state, cctx: ctx.core_ctx, csref: ctx.core_state,
-    };
-    let typed = meta_call!(owned rt, calls::infer_type, ctx, e.to_owned())?;
-    let Some(ty) = typed.borrow().ok() else { return Ok(typed.rethrow()); };
-    if proof_known { return Ok(io_ok(Obj::<Result>::proof(ty.to_owned()))); }
-    // Fast syntactic checks on `ty` before entering Meta.
-    match ty.view(rt)? {
-        ExprView::Sort(_) | ExprView::ForallE(_) | ExprView::Lam(_) | ExprView::Lit(_) => {
-            let prop = is_prop(rt, ty.to_owned(), ctx)?;
-            let Some(value) = prop.borrow().ok() else { return Ok(prop.rethrow()); };
-            return Ok(io_ok(if value.obj_tag() != 0 { Obj::<Result>::proof(ty.to_owned()) } else { Obj::<Result>::no() }));
-        }
-        ExprView::App(a) => {
-            let f = a.fn_(rt)?;
-            if let ExprView::Const(c) = f.view(rt)? && name_parts(c.decl_name(rt)?) == Some((None, b"Decidable")) && c.us(rt)?.is_scalar() {
-                let arg = a.arg(rt)?;
-                return Ok(io_ok(Obj::<Result>::decidable(arg.to_owned())));
-            }
-        }
-        _ => {}
-    }
-    if let Some(res) = super::super::boundary::grind_classify_type_native(rt, ty, mrefs)? {
-        return Ok(res);
-    }
-    let prop = is_prop(rt, ty.to_owned(), ctx)?;
-    let Some(value) = prop.borrow().ok() else { return Ok(prop.rethrow()); };
-    if value.obj_tag() != 0 { return Ok(io_ok(Obj::<Result>::proof(ty.to_owned()))); }
-    let decidable = meta_call!(rt, calls::grind_is_decidable, ctx, ty.to_owned())?;
-    let Some(value) = decidable.borrow().ok() else { return Ok(decidable.rethrow()); };
-    Ok(io_ok(value.get().map_or_else(Obj::<Result>::no, |p| Obj::<Result>::decidable(p.to_owned()))))
-}
-
-pub(super) fn grind_proof_in_session<C: Core>(
-    rt: &mut Rt<H<C>>,
-    e: E,
-    ctx: MetaArgs<'_>,
-    session: &mut MetaSession<'_>,
-) -> R<MarkClassification> {
-    use super::super::boundary::{GrindEnteredOut, grind_classify_type_entered, grind_proof_entered, lean_expr};
-    let quick = grind_quick_in(rt, e, ctx, &mut Some(session))?;
-    let Some(value) = quick.borrow().ok() else {
-        session.exit(rt, &[])?;
-        return Ok(MarkClassification::Err(quick.rethrow()));
-    };
-    let kind = value.view();
-    if matches!(kind, QuickResultView::No) {
-        return Ok(MarkClassification::No);
-    }
-    let proof_known = matches!(kind, QuickResultView::Proof);
-    let er = e.erase();
-    let tag = if !er.is_external() {
-        er.obj_tag()
-    } else if let Some((k, _)) = er.external_word() && k & 0xff == super::super::handles::K_EXPR {
-        super::super::handles::handle_tag(k)
-    } else {
-        usize::MAX
-    };
-    if matches!(tag, APP | LAM | FORALL | LET | MDATA | PROJ) && session.enter(rt, e)? {
-        return match grind_proof_entered(rt, e, proof_known)? {
-            GrindEnteredOut::No => Ok(MarkClassification::No),
-            GrindEnteredOut::Proof(ty) => {
-                session.exit(rt, &[ty])?;
-                Ok(MarkClassification::Proof(lean_expr(&mut rt.host, ty)))
-            }
-            GrindEnteredOut::Decidable(p) => {
-                session.exit(rt, &[p])?;
-                Ok(MarkClassification::Decidable(lean_expr(&mut rt.host, p)))
-            }
-            GrindEnteredOut::Err(ex) => {
-                Ok(MarkClassification::Err(session.leave_error(rt, ex)?))
-            }
-        };
-    }
-    // Direct declared type for FVar/MVar (preserving E-graph pointer sharing on Proof) inside the active Meta session.
-    let direct_ty = match e.view(rt)? {
-        ExprView::Fvar(v) => {
-            let id = v.fvar_id(rt)?;
-            super::super::phm::id_value(ctx.ctx.lctx().fvar_id_to_decl(), id).map(|d| match d.view() {
-                lean::LocalDeclView::Cdecl(c) => c.type_().to_owned(),
-                lean::LocalDeclView::Ldecl(l) => l.type_().to_owned(),
-            })
-        }
-        ExprView::Mvar(v) => {
-            let id = v.mvar_id(rt)?;
-            let st = ctx.state.get_owned();
-            super::super::phm::id_value(st.borrow().mctx().decls(), id).map(|d| d.type_().to_owned())
-        }
-        _ => None,
-    };
-    if let Some(ty) = direct_ty && session.mrefs.native_with_rec_depth(rt) {
-        if proof_known {
-            session.exit(rt, &[])?;
-            return Ok(MarkClassification::Proof(ty));
-        }
-        if let ExprView::App(a) = ty.borrow().view(rt)? {
-            let f = a.fn_(rt)?;
-            if let ExprView::Const(c) = f.view(rt)? && name_parts(c.decl_name(rt)?) == Some((None, b"Decidable")) && c.us(rt)?.is_scalar() {
-                let p = a.arg(rt)?.to_owned();
-                session.exit(rt, &[])?;
-                return Ok(MarkClassification::Decidable(p));
-            }
-        }
-        if session.enter(rt, ty.borrow())? {
-            return match grind_classify_type_entered(rt, ty.borrow())? {
-                GrindEnteredOut::No => Ok(MarkClassification::No),
-                GrindEnteredOut::Proof(_) => {
-                    session.exit(rt, &[])?;
-                    Ok(MarkClassification::Proof(ty))
-                }
-                GrindEnteredOut::Decidable(p) => {
-                    session.exit(rt, &[p])?;
-                    Ok(MarkClassification::Decidable(lean_expr(&mut rt.host, p)))
-                }
-                GrindEnteredOut::Err(ex) => {
-                    Ok(MarkClassification::Err(session.leave_error(rt, ex)?))
-                }
-            };
-        }
-    }
-    session.exit(rt, &[])?;
-    let res = grind_proof_fallback(rt, e, proof_known, ctx)?;
-    let Some(classified) = res.borrow().ok() else {
-        return Ok(MarkClassification::Err(res.rethrow()));
-    };
-    Ok(match classified.view() {
-        lean::ProofOrDecidableResultView::No => MarkClassification::No,
-        lean::ProofOrDecidableResultView::Proof(p) => MarkClassification::Proof(p.type_().to_owned()),
-        lean::ProofOrDecidableResultView::Decidable(p) => MarkClassification::Decidable(p.p().to_owned()),
-    })
-}
-
-pub(super) fn grind_proof_in<C: Core>(rt: &mut Rt<H<C>>, e: E, ctx: MetaArgs<'_>) -> R<Io<lean::ProofOrDecidableResult>> {
-    use lean::ProofOrDecidableResult as Result;
-    let quick = grind_quick_in(rt, e, ctx, &mut None)?;
-    let Some(value) = quick.borrow().ok() else { return Ok(quick.rethrow()); };
-    let kind = value.view();
-    if matches!(kind, QuickResultView::No) { return Ok(io_ok(Obj::<Result>::no())); }
-    let mrefs = super::super::boundary::MetaRefs {
-        ctx: ctx.ctx, sref: ctx.state, cctx: ctx.core_ctx, csref: ctx.core_state,
-    };
-    let er = e.erase();
-    let tag = if !er.is_external() {
-        er.obj_tag()
-    } else if let Some((k, _)) = er.external_word() && k & 0xff == super::super::handles::K_EXPR {
-        super::super::handles::handle_tag(k)
-    } else {
-        usize::MAX
-    };
-    if matches!(tag, APP | LAM | FORALL | LET | MDATA | PROJ) {
-        if let Some(res) = super::super::boundary::grind_proof_native(rt, e, matches!(kind, QuickResultView::Proof), mrefs)? {
-            return Ok(res);
-        }
-    }
-    grind_proof_fallback(rt, e, matches!(kind, QuickResultView::Proof), ctx)
-}
-
-fn grind_proof<C: Core>(rt: &mut Rt<H<C>>, e: Obj<lean::Expr>, ctx: MetaArgs<'_>) -> R<Io<lean::ProofOrDecidableResult>> {
-    grind_proof_in(rt, e.borrow(), ctx)
 }
 
 lean_rt::prim! {
@@ -1207,18 +771,6 @@ lean_rt::prim! {
     }
 }
 
-lean_rt::prim! {
-    fn grind_quick_entry[C: Core](rt: H<C>) for lean_rt::overrides::GrindIsProofOrDecidableQuick => (e, mctx, ms, cctx, cs, w) -> Io<lean::QuickResult> {
-        grind_quick_in(rt, e.borrow(), MetaArgs { ctx: mctx, state: ms, core_ctx: cctx, core_state: cs }, &mut None)
-    }
-}
-
-lean_rt::prim! {
-    fn grind_proof_entry[C: Core](rt: H<C>) for lean_rt::overrides::GrindIsProofOrDecidable => (e, mctx, ms, cctx, cs, w) -> Io<lean::ProofOrDecidableResult> {
-        grind_proof(rt, e, MetaArgs { ctx: mctx, state: ms, core_ctx: cctx, core_state: cs })
-    }
-}
-
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(matcher_app::<C>());
     rt.over_sig(is_matcher_app::<C>());
@@ -1237,8 +789,6 @@ pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(proof_quick_app::<C>());
     rt.over_sig(arrow_prop_entry::<C>());
     rt.over_sig(arrow_proposition_entry::<C>());
-    rt.over_sig(grind_quick_entry::<C>());
-    rt.over_sig(grind_proof_entry::<C>());
 }
 
 
@@ -1249,7 +799,6 @@ mod tests {
     use super::super::super as layer;
     use layer::metam::testing::{core_context, core_state, meta_state};
     use lean_rt::typed::{Args, Param};
-    use lean_rt::views::ProofOrDecidableResultView;
 
     fn f<C: Core, A: Args, T: Param>(rt: &mut Rt<H<C>>, name: &str) -> Fun<A, T> {
         let id = layer::fun(rt, name);
@@ -1414,7 +963,6 @@ mod tests {
                 let p = mk_mdata(rt, Obj::list_of(std::iter::empty()), p).unwrap();
                 let is_prop: MetaFn<ExprArg, Bool> = f(rt, "Lean.Meta.isProp");
                 let is_proof: MetaFn<ExprArg, Bool> = f(rt, "Lean.Meta.isProof");
-                let grind: MetaFn<ExprArg, lean::ProofOrDecidableResult> = f(rt, &format!("{GRIND}.isProofOrDecidable"));
                 for (depth, limit) in [(1000, 1000), (u32::MAX as u64, 0), (1 << 40, 1 << 42), (u64::MAX - 1, u64::MAX)] {
                     let mut core = cctx.clone().into_mut();
                     core.set_ref(Obj::<lean::Syntax>::atom(Obj::<lean::SourceInfo>::none_(), Obj::string_of("call-site")));
@@ -1434,80 +982,6 @@ mod tests {
                             } else {
                                 assert!(value.borrow().ok().expect("depth below limit").get());
                             }
-                        }
-                    }
-                    if depth != limit {
-                        let result = rt.call_fn(grind, (h.clone(),).meta(ctx)).unwrap();
-                        assert!(matches!(result.borrow().ok().expect("depth below limit").view(), ProofOrDecidableResultView::Proof(_)));
-                    }
-                }
-            });
-        }).unwrap().join().unwrap();
-    }
-
-    #[test]
-    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
-    fn grind_declaration_shortcuts_respect_infer_type_depth() {
-        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
-            type Native = crate::meta::Meta;
-            layer::set_imports(&["Lean".into()]);
-            let mut layer = layer::Meta::<Native>::load().expect("meta image");
-            let mut elab = crate::elab::Elab::new(Native::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default()));
-            let prop = elab.m.st.prop();
-            let one = elab.m.st.lv.mk(crate::level::LNode::Succ(crate::level::LevelStore::ZERO));
-            let type_ = elab.m.st.sort(one);
-            let name = elab.m.st.names.of("Decidable");
-            let ty = elab.m.st.pi(crate::name::Name::ANON, crate::expr::BI::Default, prop, type_);
-            elab.m.add_const(crate::env::Const { name, lparams: vec![], ty, kind: crate::env::Kind::Axiom, unsafe_: false }, crate::modules::Exported::AsIs);
-            layer.rt.with_test_elab(&mut elab, |rt| {
-                let env = layer::env::environment(rt, crate::name::Name::ANON).unwrap().into_obj();
-                let cs = core_state(rt, env);
-                let cctx = core_context(rt, 1000);
-                let ms = meta_state(rt, &[]);
-                let base = calls::meta_context_default(rt).unwrap();
-                let prop = layer::handles::term(&mut rt.host, prop);
-                let p = Obj::<lean::Name>::of_str("p");
-                let h = Obj::<lean::Name>::of_str("h");
-                let d = Obj::<lean::Name>::of_str("d");
-                let l = layer::state::lctx_mk_local_decl(base.borrow().lctx().to_owned(), p.clone(), p.clone(), prop.clone(), 0, 0);
-                let p = constructors::mk_fvar(p);
-                let l = layer::state::lctx_mk_local_decl(l, h.clone(), h.clone(), p.clone(), 0, 0);
-                let decidable = constructors::mk_const(rt, Obj::<lean::Name>::of_str("Decidable"), Obj::list_of(std::iter::empty())).unwrap();
-                let ty = mk_app(rt, decidable, p.clone()).unwrap();
-                let l = layer::state::lctx_mk_local_decl(l, d.clone(), d.clone(), ty, 0, 0);
-                let mut context = base.into_mut();
-                context.set_lctx(l);
-                let context = context.into_obj();
-                let proof: MetaFn<ExprArg, lean::ProofOrDecidableResult> = f(rt, &format!("{GRIND}.isProofOrDecidable"));
-                let h = constructors::mk_fvar(h);
-                let tagged = mk_mdata(rt, Obj::list_of(std::iter::empty()), h.clone()).unwrap();
-                let cases = [prop, h, constructors::mk_fvar(d), tagged];
-                let infer: layer::metam::MetaOwnedFn<ExprArg, lean::Expr> = f(rt, "Lean.Meta.inferTypeImp");
-                for depth in [1000, 999, 1001] {
-                    let core = layer::boundary::core_at_depth(cctx.borrow(), depth);
-                    let ctx = MetaArgs { ctx: context.borrow(), state: ms.borrow(), core_ctx: core.borrow(), core_state: cs.borrow() };
-                    for (i, e) in cases.iter().enumerate() {
-                        let expect_limit = i != 0 && depth == 1000;
-                        let inferred = super::super::testing::lean(rt, infer, &[], (e.clone(),).meta_owned(ctx)).unwrap();
-                        assert_eq!(inferred.borrow().ok().is_none(), depth == 1000, "inferTypeImp {i}, depth {depth}");
-                        let args = (e.clone(),).meta(ctx);
-                        let expected = super::super::testing::lean(rt, proof, &[], args.clone()).unwrap();
-                        let result = rt.call_fn(proof, args).unwrap();
-                        assert_eq!(expected.borrow().ok().is_none(), expect_limit, "Lean grind classifier {i}, depth {depth}");
-                        assert_eq!(result.borrow().ok().is_none(), expect_limit, "grind classifier {i}, depth {depth}");
-                        let mut session = MetaSession::new(ctx);
-                        let result = grind_proof_in_session(rt, e.borrow(), ctx, &mut session).unwrap();
-                        session.exit(rt, &[]).unwrap();
-                        match (i, result) {
-                            (0, MarkClassification::No) => {}
-                            (1, MarkClassification::Proof(ty)) if !expect_limit => assert!(ty.borrow().same(p.borrow())),
-                            (2, MarkClassification::Decidable(arg)) if !expect_limit => assert!(arg.borrow().same(p.borrow())),
-                            (3, MarkClassification::Proof(ty)) if !expect_limit => assert!(eq(rt, ty.borrow(), p.borrow(), true).unwrap()),
-                            (_, MarkClassification::Err(err)) if expect_limit => {
-                                let Err(error) = layer::frame::ok_or_runtime(rt, err.borrow()).unwrap() else { panic!("expected maxRecDepth") };
-                                assert!(matches!(error.into_parts(), crate::meta::RuntimeParts::Limit(crate::meta::RuntimeLimit::RecDepth, _)));
-                            }
-                            _ => panic!("grind session {i}, depth {depth}"),
                         }
                     }
                 }
@@ -1643,47 +1117,11 @@ mod tests {
 
                 let is_prop: MetaFn<ExprArg, Bool> = f(rt, "Lean.Meta.isProp");
                 let is_proof: MetaFn<ExprArg, Bool> = f(rt, "Lean.Meta.isProof");
-                let proof: MetaFn<ExprArg, lean::ProofOrDecidableResult> = f(rt, &format!("{GRIND}.isProofOrDecidable"));
-                let mut mark_terms = Vec::new();
-                for e in proof_terms {
+                for e in proof_terms.into_iter().chain([repeated_proof]) {
                     let e = layer::handles::term(&mut rt.host, e);
                     for pred in [is_prop, is_proof] {
                         compare_success(rt, pred, &[], (e.clone(),).meta(ctx), |_, x, y| x.get() == y.get());
                     }
-                    compare_success(rt, proof, &[], (e.clone(),).meta(ctx), |rt, x, y| {
-                        match (x.view(), y.view()) {
-                            (ProofOrDecidableResultView::No, ProofOrDecidableResultView::No) => true,
-                            (ProofOrDecidableResultView::Proof(x), ProofOrDecidableResultView::Proof(y)) => eq(rt, x.type_(), y.type_(), true).unwrap(),
-                            (ProofOrDecidableResultView::Decidable(x), ProofOrDecidableResultView::Decidable(y)) => eq(rt, x.p(), y.p(), true).unwrap(),
-                            _ => false,
-                        }
-                    });
-                    mark_terms.push(e);
-                }
-                mark_terms.push(layer::handles::term(&mut rt.host, repeated_proof));
-                for term in mark_terms.clone() {
-                    mark_terms.push(mk_mdata(rt, Obj::list_of(std::iter::empty()), term).unwrap());
-                }
-                let mark: Fun<super::super::mark::MarkArgs<'static>, Io<lean::Expr>> = f(rt, &format!("{}.visit", super::super::mark::VISIT));
-                for e in mark_terms {
-                    let left = rt.new_ref(super::super::sharing::pointer_empty());
-                    let right = rt.new_ref(super::super::sharing::pointer_empty());
-                    let z = || Ref::scalar(0);
-                    let (grind_state, sym_state) = (rt.new_ref(Obj::scalar(0)), rt.new_ref(Obj::scalar(0)));
-                    let args = |cache| (e.clone(), cache, z(), z(), grind_state.borrow(), z(), sym_state.borrow(), ctx.ctx, ctx.state, ctx.core_ctx, ctx.core_state, Erased);
-                    let expected = super::super::testing::lean(rt, mark, &[], args(left.borrow())).unwrap();
-                    let actual = rt.call_fn(mark, args(right.borrow())).unwrap();
-                    assert!(eq(rt, expected.borrow().ok().unwrap(), actual.borrow().ok().unwrap(), true).unwrap());
-                    let (x, y) = (left.borrow().get(rt), right.borrow().get(rt));
-                    assert!(x.size().eq(y.size()));
-                    let cached = |map| super::super::sharing::pointer_find(map, e.borrow()).map(Ref::to_owned);
-                    match (cached(x), cached(y)) {
-                        (Some(x), Some(y)) => assert!(eq(rt, x.borrow(), y.borrow(), true).unwrap()),
-                        (None, None) => {}
-                        _ => panic!("different mark caches"),
-                    }
-                    let again = rt.call_fn(mark, args(right.borrow())).unwrap();
-                    assert!(actual.borrow().ok().unwrap().same(again.borrow().ok().unwrap()));
                 }
 
                 let prop_quick: MetaFn<ExprArg, lean::LBool> = f(rt, "Lean.Meta.isPropQuick");
@@ -1692,8 +1130,7 @@ mod tests {
                 let proof_app: Arrow = f(rt, &format!("{INFER}.isProofQuickApp"));
                 let arrow_prop: Arrow = f(rt, &format!("{INFER}.isArrowProp"));
                 let arrow_proof: MetaFn<(Obj<lean::Expr>, Ref<'static, Nat>), lean::LBool> = f(rt, &format!("{INFER}.isArrowProposition"));
-                let grind_quick: MetaFn<ExprArg, lean::QuickResult> = f(rt, &format!("{GRIND}.isProofOrDecidableQuick"));
-                let ids = [prop_quick.id(), proof_quick.id(), prop_app.id(), proof_app.id(), arrow_prop.id(), arrow_proof.id(), grind_quick.id()];
+                let ids = [prop_quick.id(), proof_quick.id(), prop_app.id(), proof_app.id(), arrow_prop.id(), arrow_proof.id()];
                 let arities = [Obj::small(0), Obj::small(1), Obj::small(2), Obj::small(3), Obj::small(usize::MAX >> 1), Obj::of_big(u64::MAX.into())];
                 for e in &pool {
                     let lbool_eq = |_: &mut Rt<H<Native>>, x: Ref<lean::LBool>, y: Ref<lean::LBool>| x.same(y);
@@ -1701,7 +1138,6 @@ mod tests {
                     for f in [prop_quick, proof_quick] {
                         compare_success(rt, f, &deps(f.id()), (e.clone(),).meta(ctx), lbool_eq);
                     }
-                    compare_success(rt, grind_quick, &deps(grind_quick.id()), (e.clone(),).meta(ctx), |_, x, y| x.same(y));
                     for n in &arities {
                         for f in [prop_app, proof_app, arrow_prop] {
                             compare_success(rt, f, &deps(f.id()), (e.clone(), n.clone()).meta(ctx), lbool_eq);

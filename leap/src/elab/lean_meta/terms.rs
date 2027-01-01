@@ -22,7 +22,8 @@ pub(super) mod sharing;
 mod normalize;
 pub(super) mod transform;
 mod classify;
-mod mark;
+// Lean 4.34 has no private QuickResult or ProofOrDecidableResult. Leap runs
+// its markNestedSubsingletons visitor from the matching toolchain IR.
 mod apps;
 pub(super) mod debug;
 
@@ -37,7 +38,6 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     normalize::register(rt);
     transform::register(rt);
     classify::register(rt);
-    mark::register(rt);
     apps::register(rt);
 }
 
@@ -90,8 +90,6 @@ pub(super) enum FindPred {
 pub(super) struct Fns {
     transform_visit: transform::Visit,
     sharing: sharing::Functions,
-    mark: mark::Constants,
-    classify: classify::Functions,
     find_preds: FxHashMap<u32, FindPred>,
 }
 
@@ -140,8 +138,6 @@ impl Fns {
         Fns {
             transform_visit: transform::Visit::resolve(rt),
             sharing: sharing::Functions::resolve(rt),
-            mark: mark::Constants::resolve(rt),
-            classify: classify::Functions::resolve(rt),
             find_preds,
         }
     }

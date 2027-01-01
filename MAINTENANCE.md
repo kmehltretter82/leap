@@ -27,6 +27,13 @@ format hashes from the fixture tests. Until then the recorded hashes are
 those of the preceding port. Keep the 4.34.1 and 4.33.1 build directories,
 dependency sets and caches separate.
 
+Leap runs the 4.33.1 toolchain IR for Grind's [subsingleton traversal](https://github.com/leanprover/lean4/blob/v4.33.1/src/Lean/Meta/Tactic/Grind/MarkNestedSubsingletons.lean)
+and for the compiler's [toDecl](https://github.com/leanprover/lean4/blob/v4.33.1/src/Lean/Compiler/LCNF/ToDecl.lean)
+and [ToLCNF.toLCNF](https://github.com/leanprover/lean4/blob/v4.33.1/src/Lean/Compiler/LCNF/ToLCNF.lean)
+passes. This preserves the 4.33 handling of recursive constants.
+The 4.35 Rust implementations in `terms/mark.rs` and `lcnf_to_lcnf.rs`
+remain outside the module tree.
+
 ## Checks
 
 From the repository root, with the trusted matching release data under
@@ -52,6 +59,13 @@ python3 bench/check-mathlib.py /path/to/mathlib
 ```
 
 ## Bootstrapping the support code
+
+After a change to the binding lists, build the matching support modules first.
+`LeapMeta` imports `LeapMeta.CompilerWorklists` and Lean's own modules. The
+generator `Views.lean` imports Lean and loads `LeapMeta` at run time. Both
+can build before any Rust bindings are generated. Regenerate all three Rust
+files from the same toolchain and review any differences before running the
+Rust checks. The comparisons below verify the resulting files.
 
 A maintainer building Leap itself can use the matching Lake installation to
 check the Lean support code and generate bindings before there is a working

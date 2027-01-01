@@ -283,13 +283,7 @@ Lean.Meta.isProofQuick as is_proof_quick
 Lean.Meta.inferType as infer_type
 Lean.Meta.whnfD as whnf_d
 Lean.Meta.isProp as is_prop
-_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.isDecidable as grind_is_decidable
 Lean.ConstantInfo.instantiateTypeLevelParams as instantiate_type_level_params
-Lean.Meta.Grind.isMarkedSubsingletonApp as is_marked_subsingleton_app
-_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.isProofOrDecidable as grind_is_proof_or_decidable
-_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.markNestedSubsingletons.preprocess as mark_preprocess
-_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.markNestedSubsingletons.visitForall as mark_visit_forall
-_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.markNestedSubsingletons.visitLambda as mark_visit_lambda
 _private.Lean.Meta.Sym.AlphaShareCommon.0.Lean.Meta.Sym.alphaHash as alpha_hash
 _private.Lean.Meta.Sym.AlphaShareCommon.0.Lean.Meta.Sym.dummy as alpha_share_dummy
 _private.Lean.Meta.Sym.AlphaShareCommon.0.Lean.Meta.Sym.go as alpha_share_go
@@ -543,7 +537,6 @@ Lean.getInitFnNameFor? as lcnf_get_init_fn_name_for
 Lean.Compiler.LCNF.getOtherDeclBaseType as lcnf_get_other_decl_base_type
 Lean.Compiler.LCNF.getOtherDeclMonoType as lcnf_get_other_decl_mono_type
 Lean.Compiler.LCNF.InferType.Pure.inferConstType as lcnf_infer_const_type
-_private.Lean.Compiler.LCNF.ToLCNF.0.Lean.Compiler.LCNF.ToLCNF.constantReplacer.inlineMatcher.aux as lcnf_inline_matcher_alts
 Lean.Name.append as append_name
 Lean.Language.Lean.setOption as language_set_option
 String.toName as string_to_name

@@ -992,15 +992,6 @@ lean_rt::prim! {
     }
 }
 
-lean_rt::prim! {
-    /// The constant `name` of the environment, through the environment's own lookup.
-    fn grind_const_info[C: Core](rt: H<C>) for lean_rt::overrides::GetConstInfoAtSpec0 => (name, mctx, ms, cctx, cs, w) -> Obj<IoResult<lean::ConstantInfo>> {
-        let env = cs.get(rt).env().to_owned();
-        let Some(info) = super::super::env::lookup_constant_info(rt, env.borrow(), name.borrow())? else { return rt.fallback_fn((name, mctx, ms, cctx, cs, w)) };
-        Ok(io_ok(info))
-    }
-}
-
 /// `Sym.isUnfoldReducibleCandidate env declName`: reducible, not a grind gadget, and not a projection function.
 const REDUCIBLE_CAND_CAP: usize = 16_384;
 const REDUCIBLE_EXPR_CAP: usize = 32_768;
@@ -1341,7 +1332,6 @@ pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(collect_deps::<C>());
     rt.over_sig(contains_fvar::<C>());
     rt.over_sig(contains_fvar_visit::<C>());
-    rt.over_sig(grind_const_info::<C>());
     rt.over_sig(reducibility_search::<C>());
     rt.over_sig(name_to_string::<C>());
     rt.over_sig(name_quick_lt::<C>());

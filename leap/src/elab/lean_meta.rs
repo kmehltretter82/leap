@@ -29,7 +29,8 @@ mod lcnf_impure;
 mod lcnf_mono;
 mod lcnf_simp;
 mod lcnf_specialize;
-mod lcnf_to_lcnf;
+// Leap runs toDecl and ToLCNF.toLCNF from the 4.34 IR. The 4.35 Rust pass
+// expects constantReplacer.inlineMatcher.aux and a different proof-argument pass.
 mod lcnf_types;
 mod lcnf_worklists;
 mod config;
