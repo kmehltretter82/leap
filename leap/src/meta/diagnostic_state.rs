@@ -164,26 +164,33 @@ impl Version {
         Indexed { from, branches, history }
     }
 
-    /// The variables written between this version and `other`, in order and once each: the only ones whose bindings can
-    /// differ in the two.
+    /// The variables whose bindings of this version don't do for `other`, in order and once each. A value that was only
+    /// replaced by an equivalent one still does in a later state, but not in an earlier one: it can have been made with
+    /// what was assigned since.
     pub(super) fn written_between(&self, other: &Version, m: &Meta) -> Vec<Variable> {
         let (mut ours, our_end) = self.path();
         let (mut theirs, their_end) = other.path();
         let mut out = Vec::new();
+        let mut add = |changes: &[Change], later: bool| {
+            out.extend(changes.iter().filter(|change| !(later && change.equivalent())).map(|change| change.place().0));
+        };
         // Two versions sealed in one branch share the path from that branch on.
         let mut joined = false;
         while let (Some(a), Some(b)) = (ours.last(), theirs.last()) && Rc::ptr_eq(&a.writes, &b.writes) {
             joined = true;
             let (from, to) = (a.start.min(b.start), a.start.max(b.start));
-            out.extend(a.writes[from..to].iter().map(|write| write.place().0));
+            // A branch has its last write first.
+            add(&a.writes[from..to], b.start < a.start);
             (ours.pop(), theirs.pop());
             if from != to { break; }
         }
+        for branch in &ours { add(&branch.writes[branch.start..], false); }
+        for branch in &theirs { add(&branch.writes[branch.start..], true); }
         if !joined {
-            out.extend(m.trail[our_end.min(their_end)..our_end.max(their_end)].iter().filter_map(undo_place).map(|place| place.0));
-        }
-        for branch in ours.iter().chain(&theirs) {
-            out.extend(branch.writes[branch.start..].iter().map(|write| write.place().0));
+            let later = our_end < their_end;
+            out.extend(m.trail[our_end.min(their_end)..our_end.max(their_end)].iter()
+                .filter(|undo| !(later && matches!(undo, Undo::Reassign(..) | Undo::LReassign(..))))
+                .filter_map(undo_place).map(|place| place.0));
         }
         out.sort_unstable();
         out.dedup();
@@ -320,7 +327,7 @@ impl Indexed<'_> {
         let mut delayed = m.dassign.get(&id).cloned();
         for change in self.changes(m, Variable::Expr(id)) {
             match change {
-                Change::Assignment(_, value) => assignment = value,
+                Change::Assignment(_, value, _) => assignment = value,
                 Change::Delayed(_, value) => delayed = value,
                 Change::Kind(_, kind) => decl.kind = kind,
                 Change::UserName(_, name) => decl.user_name = name,
@@ -334,7 +341,7 @@ impl Indexed<'_> {
     /// The direct assignment alone of a metavariable.
     pub(super) fn assignment(&self, m: &Meta, id: u32) -> Option<Expr> {
         self.changes(m, Variable::Expr(id)).filter_map(|change| match change {
-            Change::Assignment(_, value) => Some(value),
+            Change::Assignment(_, value, _) => Some(value),
             _ => None,
         }).last().unwrap_or_else(|| m.assignment(id))
     }
@@ -344,7 +351,7 @@ impl Indexed<'_> {
         let mut assignment = m.lassignment(id);
         for change in self.changes(m, Variable::Level(id)) {
             match change {
-                Change::LevelAssignment(_, value) => assignment = value,
+                Change::LevelAssignment(_, value, _) => assignment = value,
                 Change::LevelDepth(_, value) => depth = value,
                 _ => unreachable!("universe metavariable change"),
             }
@@ -355,8 +362,9 @@ impl Indexed<'_> {
 
 #[derive(Clone)]
 pub(super) enum Change {
-    Assignment(u32, Option<Expr>),
-    LevelAssignment(u32, Option<Level>),
+    /// An assignment, and whether it replaced an equivalent one.
+    Assignment(u32, Option<Expr>, bool),
+    LevelAssignment(u32, Option<Level>, bool),
     Delayed(u32, Option<Delayed>),
     Kind(u32, MKind),
     UserName(u32, Name),
@@ -367,22 +375,26 @@ pub(super) enum Change {
 impl Change {
     fn place(&self) -> (Variable, Field) {
         match *self {
-            Self::Assignment(i, _) => (Variable::Expr(i), Field::Assignment),
+            Self::Assignment(i, ..) => (Variable::Expr(i), Field::Assignment),
             Self::Delayed(i, _) => (Variable::Expr(i), Field::Delayed),
             Self::Kind(i, _) => (Variable::Expr(i), Field::Kind),
             Self::UserName(i, _) => (Variable::Expr(i), Field::UserName),
             Self::Decl(i, _) => (Variable::Expr(i), Field::Declaration),
-            Self::LevelAssignment(i, _) => (Variable::Level(i), Field::Assignment),
+            Self::LevelAssignment(i, ..) => (Variable::Level(i), Field::Assignment),
             Self::LevelDepth(i, _) => (Variable::Level(i), Field::Declaration),
         }
+    }
+
+    fn equivalent(&self) -> bool {
+        matches!(self, Self::Assignment(.., true) | Self::LevelAssignment(.., true))
     }
 
     fn after(m: &Meta, undo: &Undo) -> Option<Self> {
         Some(match *undo {
             Undo::Assign(i) | Undo::SetAssignment(i, _, _) | Undo::Reassign(i, _, _, _) =>
-                Self::Assignment(i, m.assignment(i)),
+                Self::Assignment(i, m.assignment(i), matches!(undo, Undo::Reassign(..))),
             Undo::LAssign(i, _) | Undo::LReassign(i, _) =>
-                Self::LevelAssignment(i, m.lassignment(i)),
+                Self::LevelAssignment(i, m.lassignment(i), matches!(undo, Undo::LReassign(..))),
             Undo::Delayed(i, _) => Self::Delayed(i, m.dassign.get(&i).cloned()),
             Undo::Kind(i, _) => Self::Kind(i, m.mdecl(i).kind),
             Undo::UserName(i, _) => Self::UserName(i, m.mdecl(i).user_name),
@@ -394,11 +406,11 @@ impl Change {
 
     fn before(undo: &Undo) -> Option<Self> {
         Some(match undo {
-            &Undo::Assign(i) => Self::Assignment(i, None),
+            &Undo::Assign(i) => Self::Assignment(i, None, false),
             &Undo::SetAssignment(i, value, _) | &Undo::Reassign(i, value, _, _) =>
-                Self::Assignment(i, Some(value)),
-            &Undo::LAssign(i, value) => Self::LevelAssignment(i, value),
-            &Undo::LReassign(i, value) => Self::LevelAssignment(i, Some(value)),
+                Self::Assignment(i, Some(value), false),
+            &Undo::LAssign(i, value) => Self::LevelAssignment(i, value, false),
+            &Undo::LReassign(i, value) => Self::LevelAssignment(i, Some(value), false),
             Undo::Delayed(i, value) => Self::Delayed(*i, value.as_deref().cloned()),
             &Undo::Kind(i, value) => Self::Kind(i, value),
             &Undo::UserName(i, value) => Self::UserName(i, value),
@@ -421,8 +433,8 @@ pub(super) struct Bindings {
 impl Bindings {
     fn apply(&mut self, m: &Meta, change: &Change) {
         match *change {
-            Change::Assignment(i, value) => { self.assignments.insert(i, value); }
-            Change::LevelAssignment(i, value) => { self.level_assignments.insert(i, value); }
+            Change::Assignment(i, value, _) => { self.assignments.insert(i, value); }
+            Change::LevelAssignment(i, value, _) => { self.level_assignments.insert(i, value); }
             Change::Delayed(i, ref value) => { self.delayed.insert(i, value.clone()); }
             Change::Kind(i, kind) => self.decls.entry(i).or_insert_with(|| m.mdecl(i).clone()).kind = kind,
             Change::UserName(i, name) => self.decls.entry(i).or_insert_with(|| m.mdecl(i).clone()).user_name = name,
