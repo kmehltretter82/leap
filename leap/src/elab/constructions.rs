@@ -879,6 +879,10 @@ impl<C: Core> Elab<C> {
         let sort_v = self.m.st().sort(v);
         let ctor_idx = self.m.st().names.str(ind, "ctorIdx");
         let ci = self.m.st().cnst(ctor_idx, &us);
+        // The enum helpers are polymorphic in the codomain of ctorIdx in Lean 4.33.
+        let nat_level = self.m.st().lv.one();
+        let nat = self.cnst_named("Nat", &[]);
+        let dec_eq = self.cnst_named("instDecidableEqNat", &[]);
         let one = ctors.len() == 1;
         let lctx = self.m.lctx();
         let (pn, xn, yn) = (self.m.n("P"), self.m.n("x"), self.m.n("y"));
@@ -891,8 +895,8 @@ impl<C: Core> Elab<C> {
             let an = self.macro_scoped("x");
             self.m.st().pi(an, crate::expr::BI::Default, p, p)
         } else {
-            let f = self.cnst_named("noConfusionTypeEnum", &[u, v]);
-            self.m.st().apps(f, &[enum_ty, ci, p, x, y])
+            let f = self.cnst_named("noConfusionTypeEnum", &[u, nat_level, v]);
+            self.m.st().apps(f, &[enum_ty, nat, dec_eq, ci, p, x, y])
         };
         let value = self.m.mk_lambda(&[p, x, y], body)?;
         self.m.set_lctx(lctx);
@@ -920,8 +924,8 @@ impl<C: Core> Elab<C> {
             let q = self.m.push_local(qn, p, None, crate::expr::BI::Default, false);
             self.m.mk_lambda(&[q], q)?
         } else {
-            let f = self.cnst_named("noConfusionEnum", &[u, v]);
-            self.m.st().apps(f, &[enum_ty, ci, p, x, y, h])
+            let f = self.cnst_named("noConfusionEnum", &[u, nat_level, v]);
+            self.m.st().apps(f, &[enum_ty, nat, dec_eq, ci, p, x, y, h])
         };
         let value = self.m.mk_lambda(&[p, x, y, h], body)?;
         self.m.set_lctx(lctx);
