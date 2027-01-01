@@ -1162,6 +1162,8 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
     // The fork shares the caller's term store and so its name table.
     let outer_pending = filter_visible_outer_pending(&core, captured_pending);
     let kinds = rt.elab().k.clone();
+    // `isolated_scope` runs a realization or query against an environment rather than a source
+    // file, so `file_text`, `file_lines`, and `project_options` remain empty.
     let mut elab = crate::elab::Elab::with_kinds(
         core,
         kinds,
@@ -1270,6 +1272,7 @@ pub(in crate::elab::lean_meta) fn with_command_context<C: Core, T>(
         (rt.elab().m.fork_realization(&body.native), body.realization_barriers.clone())
     };
     let kinds = rt.elab().k.clone();
+    // `setup` below installs any captured source text, line map, and project options.
     let mut elab = crate::elab::Elab::with_kinds(
         core,
         kinds,

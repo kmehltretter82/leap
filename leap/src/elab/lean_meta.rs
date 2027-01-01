@@ -772,6 +772,10 @@ impl<C: Core> TaskContext<C> {
             elab: _,
             hs,
             sync,
+            // Synchronous per-call guards (`observe_has_tag`, `messages::logging`) that do not
+            // yield to or await tasks, so no task switch occurs while they are non-default.
+            has_tag_depth: _,
+            thrown_environment: _,
             // Shared across tasks on the same runtime: immutable tables, startup/image state,
             // content-keyed caches, command-level state, and module-wide counters.
             console_to_process: _,
@@ -862,8 +866,6 @@ impl<C: Core> TaskContext<C> {
             reserved_preds: _,
             sync_kernel_refusals: _,
             log_at_kernel_refusal: _,
-            has_tag_depth: _,
-            thrown_environment: _,
             suspended_calls: _,
             applied_parser_effects: _,
             lean_commands: _,
@@ -13284,8 +13286,14 @@ mod region_header_cache_tests {
         let kind_name = elab.m.st.names.of("test.kind");
         let macro_name = elab.m.st.names.of("test.macro");
         let realizing_name = elab.m.st.names.of("test.realizing");
-        let outer_node = crate::syntax::Syntax::node(kind_name, Vec::new());
-        let inner_node = crate::syntax::Syntax::node(macro_name, Vec::new());
+        let outer_node = crate::syntax::Syntax::node(
+            kind_name,
+            vec![crate::syntax::Syntax::atom("outer")],
+        );
+        let inner_node = crate::syntax::Syntax::node(
+            macro_name,
+            vec![crate::syntax::Syntax::atom("inner")],
+        );
         let outer_src = persistent_source("def outer := 1\n");
         let inner_src = persistent_source("def inner := 2\n");
         fn empty_phm<K, V>() -> Obj<lean_rt::views::PhmNode<K, V>> {
@@ -13321,9 +13329,10 @@ mod region_header_cache_tests {
 
         rt.with_replaced_elab(&mut elab, |rt| {
             rt.host.source = outer_src.clone();
-            let before_obj = syntax::to_lean_cached(&mut rt.host, &outer_node);
-            // Sanity: a second lookup on the same source hits `converted` and returns the same object.
-            assert!(syntax::to_lean_cached(&mut rt.host, &outer_node).borrow().same(before_obj.borrow()));
+            // Populate `converted` directly via `to_lean_owned` (non-empty `args`, `last_cmd_stx` unset)
+            // so the post-exit identity check exercises `converted` itself rather than `last_cmd_stx`.
+            let before_obj = syntax::to_lean_owned(&mut rt.host, &outer_node);
+            assert!(syntax::to_lean_owned(&mut rt.host, &outer_node).borrow().same(before_obj.borrow()));
 
             for mode in [ScopeHostMode::Isolated, ScopeHostMode::Command, ScopeHostMode::CommandSession] {
                 rt.host.command = true;
@@ -13370,10 +13379,11 @@ mod region_header_cache_tests {
                     assert!(rt.host.source_text.is_none());
                     assert!(rt.host.last_cmd_stx.is_none());
 
-                    // Converting syntax on another source text inside a nested CommandSession
-                    // must not disturb the outer command's `converted` cache.
+                    // Converting a non-empty syntax node on another source text inside a nested
+                    // CommandSession resets the inner `converted` table and must not disturb the
+                    // outer command's `converted` cache.
                     let prev_src = std::mem::replace(&mut rt.host.source, inner_src.clone());
-                    let _ = syntax::to_lean_cached(&mut rt.host, &inner_node);
+                    let _ = syntax::to_lean_owned(&mut rt.host, &inner_node);
                     rt.host.source = prev_src;
                 } else {
                     assert_eq!(rt.host.lean_commands, 5);
@@ -13408,8 +13418,9 @@ mod region_header_cache_tests {
                 assert_eq!(rt.host.expanded_macro_decls, vec![macro_name]);
                 assert!(rt.host.source_text.is_some());
                 assert!(rt.host.last_cmd_stx.is_some());
-                // Outer syntax node still maps to the exact same Lean object after the nested scope exits.
-                let after_obj = syntax::to_lean_cached(&mut rt.host, &outer_node);
+                // Outer non-empty syntax node still hits `converted` directly (bypassing `last_cmd_stx`)
+                // and returns the exact same Lean object after the nested scope exits.
+                let after_obj = syntax::to_lean_owned(&mut rt.host, &outer_node);
                 assert!(after_obj.borrow().same(before_obj.borrow()));
             }
             let _ = rt.host.replace_core_state(None);
