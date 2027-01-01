@@ -51,4 +51,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except subprocess.CalledProcessError as e:
+        raise SystemExit(e.returncode) from None
+    except OSError as e:
+        raise SystemExit(str(e)) from None

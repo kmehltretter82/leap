@@ -22,7 +22,8 @@ The IR test reads the declarations in the core libraries.
 ```sh
 cargo check --locked --manifest-path leap/Cargo.toml --all-targets
 cargo test --locked --manifest-path leap/Cargo.toml -p lean-rt --test toolchain_ir -- --include-ignored
-cargo test --locked --manifest-path leap/Cargo.toml --bin leap-elab -- format_fixtures:: kernel_section_format the_format_digest_is_recorded
+cargo test --locked --manifest-path leap/Cargo.toml --bin leap-elab -- format_fixtures:: kernel_section_format
+cargo test --locked --manifest-path leap/Cargo.toml --lib -- the_format_digest_is_recorded toolchain_key_preserves_linux_values_and_separates_platforms
 ```
 
 [The Mathlib check](bench/check-mathlib.py) checks the exact Git revisions, the two
@@ -33,12 +34,19 @@ checkout of Mathlib with those dependencies already present.
 python3 bench/check-mathlib.py /path/to/mathlib
 ```
 
-Once a working Leap built from the current commit is on the path, check the Lean
-support code and run the complete Mathlib build. The second command checks the
-launcher's commit and target first. Neither command updates a project's dependencies.
+## Running Leap
+
+A working Leap needs a base dependency set containing Lean core and LeapMeta
+for this target, platform and artifact format. A Rust build alone cannot create
+that set. Point `LEAP_TOOLCHAIN` at a matching set if the release does not already
+bundle one. A `no base dependency set` error occurs before project elaboration.
+
+With Leap from the current commit on the path, check the support code and run
+the complete Mathlib build. The second command checks the launcher's commit
+and target first. Both commands leave dependency revisions unchanged.
 
 ```sh
-(cd leap/lean-meta && leap build +LeapMeta +LakeOptions +Views +LeapServer && leap lean LeapMeta.lean)
+(cd leap/lean-meta && leap build --offline --no-olean +LeapMeta +LakeOptions +Views +LeapServer && leap lean LeapMeta.lean)
 python3 bench/check-mathlib.py /path/to/mathlib --build
 ```
 
