@@ -7354,8 +7354,7 @@ impl<'a> Engine<'a> {
                         self.retry = Some((a, b, credit));
                     }
                 }
-                // Without a nested optional comparison, splitting the allowance
-                // cannot change where the original attempt gave up.
+                // Retry only when the refusal crossed an optional comparison that can be abandoned locally.
                 if self.config.scoped && matches!(reason, ProbeAbort::NestedRefusal)
                     && self.wanted.is_none() && !self.budget.spent()
                     && self.retry_argument(a, b)?
