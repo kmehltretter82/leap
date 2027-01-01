@@ -1,0 +1,1 @@
+- **veil builds** ([#1859](https://github.com/zksecurity/leap/issues/1859)). A program that a project's build runs with `lean` uses the project's version of Lean, as with Lake, also when it belongs to a dependency with another `lean-toolchain`. leap refused it as an unsupported version.

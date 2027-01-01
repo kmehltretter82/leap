@@ -801,7 +801,7 @@ pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, lake_env: &[(String
             fail(&format!("{file}: No such file or directory"));
         }
         let lex = clean_lexical_path(&resolved);
-        let pdir = lex.parent().unwrap_or(cwd).to_path_buf();
+        let pdir = super::lean_start(cwd, lex.to_str());
         (lex, file.to_owned(), pdir)
     };
     if let Err(e) = init_lean_patch_for_dir(&patch_dir) {

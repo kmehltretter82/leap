@@ -1145,30 +1145,33 @@ fn parse_toolchain_patch(tc: &str) -> Result<Option<&'static lean_rt::patches::L
     ))
 }
 
-/// Resolve the Lean patch for `dir` from the nearest `lean-toolchain` at or above `dir`, defaulting to the
-/// newest listed patch when no `lean-toolchain` exists or names no numeric Lean version (pure, no global state mutation).
+/// The Lean patch that `toolchain`, the value of `ELAN_TOOLCHAIN`, names: elan takes it before any `lean-toolchain`, and the jobs of a build have
+/// it, so that a program of a dependency runs with the Lean of the build. None when it names none of leap's.
+fn patch_of_elan(toolchain: Option<&str>) -> Option<&'static lean_rt::patches::LeanPatch> { parse_toolchain_patch(toolchain?).ok()? }
+
+/// The nearest `lean-toolchain` at or above `dir`.
+fn toolchain_file(dir: &Path) -> Option<PathBuf> {
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    dir.ancestors().map(|dir| dir.join("lean-toolchain")).find(|file| file.is_file())
+}
+
+/// Where `lean` begins to look for its `lean-toolchain` when it runs in `dir` on `file`: there, as elan does, or, when there is none at or above
+/// it, beside the file, where elan would take the user's default.
+fn lean_start(dir: &Path, file: Option<&str>) -> PathBuf {
+    let beside = file.and_then(|file| Path::new(file).parent()).filter(|parent| !parent.as_os_str().is_empty()).map(|parent| dir.join(parent));
+    beside.filter(|_| toolchain_file(dir).is_none()).unwrap_or_else(|| dir.to_path_buf())
+}
+
+/// Resolve the Lean patch for `dir` as elan does: the one that `ELAN_TOOLCHAIN` names ([`patch_of_elan`]), then that of the nearest `lean-toolchain`
+/// at or above `dir`, defaulting to the newest listed patch when no `lean-toolchain` exists or names no numeric Lean version
+/// (no global state mutation).
 fn resolve_lean_patch_for_dir(dir: &Path) -> Result<&'static lean_rt::patches::LeanPatch, String> {
-    let mut cur = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    if cur.is_file()
-        && let Some(parent) = cur.parent()
-    {
-        cur = parent.to_path_buf();
-    }
-    loop {
-        let candidate = cur.join("lean-toolchain");
-        if candidate.is_file() {
-            let text = std::fs::read_to_string(&candidate)
-                .map_err(|e| format!("{}: {e}", candidate.display()))?;
-            let first = text.lines().next().unwrap_or("");
-            return match parse_toolchain_patch(first) {
-                Ok(Some(patch)) => Ok(patch),
-                Ok(None) => Ok(lean_rt::patches::newest()),
-                Err(e) => Err(format!("{e} (in {})", cur.display())),
-            };
-        }
-        if !cur.pop() {
-            return Ok(lean_rt::patches::newest());
-        }
+    if let Some(patch) = patch_of_elan(std::env::var("ELAN_TOOLCHAIN").ok().as_deref()) { return Ok(patch); }
+    let Some(file) = toolchain_file(dir) else { return Ok(lean_rt::patches::newest()) };
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    match parse_toolchain_patch(text.lines().next().unwrap_or("")) {
+        Ok(patch) => Ok(patch.unwrap_or_else(lean_rt::patches::newest)),
+        Err(e) => Err(format!("{e} (in {})", file.parent().expect("a file's directory").display())),
     }
 }
 
@@ -15336,11 +15339,7 @@ fn run_lean_deps(
     let start = if let Some((ws, _, _)) = workspace {
         ws.to_path_buf()
     } else {
-        file.filter(|_| stdin_src.is_none())
-            .and_then(|f| Path::new(f).parent())
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| dir.to_path_buf())
+        lean_start(dir, file.filter(|_| stdin_src.is_none()))
     };
     init_lean_patch_for_dir(&start).unwrap_or_else(|e| fail(&e));
 
@@ -15486,13 +15485,7 @@ fn run_lean_shim_check(
         let start = if let Some((ws, _, _)) = ws_ctx {
             ws.to_path_buf()
         } else {
-            inv.file
-                .as_deref()
-                .filter(|_| !inv.stdin)
-                .and_then(|f| Path::new(f).parent())
-                .filter(|p| !p.as_os_str().is_empty())
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| dir.to_path_buf())
+            lean_start(dir, inv.file.as_deref().filter(|_| !inv.stdin))
         };
         init_lean_patch_for_dir(&start).unwrap_or_else(|e| fail(&e));
         return run_lean_script(
@@ -18359,6 +18352,16 @@ mod tests {
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::write(tmp.path().join("lean-toolchain"), format!("leanprover/lean4:v{}\n", lean_rt::patches::base().version)).unwrap();
         assert_eq!(super::resolve_lean_patch_for_dir(&sub).unwrap(), lean_rt::patches::base());
+        // `lean` looks from where it runs, beside its file only when nothing is there.
+        let other = super::TempDir::new("leap-tc-test-other");
+        let file = sub.join("X.lean");
+        assert_eq!(super::lean_start(&sub, Some("../X.lean")), sub);
+        assert_eq!(super::lean_start(other.path(), file.to_str()), sub);
+        assert_eq!(super::lean_start(other.path(), Some("X.lean")), other.path());
+        assert_eq!(super::lean_start(other.path(), None), other.path());
+        // What elan is told names one of leap's or counts for nothing.
+        for patch in lean_rt::patches::PATCHES { assert_eq!(super::patch_of_elan(Some(&patch.toolchain())), Some(patch)); }
+        for none in [None, Some(""), Some("stable"), Some("leanprover/lean4:v4.14.0")] { assert_eq!(super::patch_of_elan(none), None); }
     }
 
     #[test]

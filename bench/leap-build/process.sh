@@ -23,3 +23,22 @@ ln -s "$repo/leap/target/release/leap-elab" lean
 lean --run Process.lean > stock || { cat stock; exit 1; }
 ./lean --run Process.lean > actual || { cat actual; exit 1; }
 diff -u stock actual
+
+# A file beside another version's `lean-toolchain`, as a dependency can have one: the version is that of the directory `lean` runs in, and before it
+# the one that `ELAN_TOOLCHAIN` names, which a build's jobs have.
+mkdir other
+echo "$LEAN_TOOLCHAIN-rc1" > other/lean-toolchain
+printf 'def main : IO Unit := IO.println Lean.versionString\n#eval Lean.versionString\n' > other/Version.lean
+# versions LEAN: what LEAN says of its version, in each way to ask, here and there.
+versions() {
+  "$1" --run other/Version.lean
+  "$1" other/Version.lean | grep -o '"[0-9.]*"'
+  "$1" --deps other/Version.lean > deps && echo "an import"
+  cd other
+  export ELAN_TOOLCHAIN=$LEAN_TOOLCHAIN
+  "$1" --run Version.lean
+  "$1" --version | grep -o 'version [0-9.]*[0-9]'
+}
+(set -e; versions lean) > stock || { cat stock; exit 1; }
+(set -e; versions "$work/lean") > actual || { cat actual; exit 1; }
+diff -u stock actual
