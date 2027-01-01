@@ -753,6 +753,323 @@ impl<C: Core> TaskContext<C> {
     }
 }
 
+/// Which realization/command scope is being entered through [`SavedScopeHost`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ScopeHostMode {
+    /// `realize::isolated_scope`: runs a single realization or query in an isolated view.
+    Isolated,
+    /// `realize::activate_command`: enters a frozen command context (deferred linters, proof owner, reader).
+    Command,
+    /// `realize::run_in_command_scope`: runs an entire `IO.processCommandsIncrementally` session.
+    CommandSession,
+}
+
+struct SavedCommandSessionHost {
+    scope_frame: Option<scopes::CommandFrame>,
+    outer_scopes: Vec<scopes::OuterList>,
+    opened: scopes::Opened,
+    open_decls_cache: Option<(std::sync::Arc<Vec<crate::elab::OpenDecl>>, Obj<lean_rt::view::List<lean_rt::views::OpenDecl>>)>,
+    section_vars: Option<((Vec<crate::syntax::Syntax>, Vec<crate::name::Name>), (Obj<lean_rt::view::Array<lean_rt::views::Syntax>>, Obj<lean_rt::view::Array<lean_rt::views::Name>>))>,
+    lean_commands: u32,
+    applied_parser_effects: Vec<(crate::parse::state::Entry, crate::parse::module::Kind)>,
+    message_scope: Option<messages::Caller>,
+    term_states: boundary::TermStates,
+    macro_stacks: term_reader::MacroStacks,
+    fresh_marks: Vec<(u64, Obj<lean_rt::view::StRef<lean_rt::views::CoreState>>, messages::SavedScope, crate::core::RecursionDepth)>,
+    command_aux: usize,
+    sync_kernel_refusals: Vec<(Obj, String)>,
+    log_at_kernel_refusal: Option<String>,
+    info_projection: Option<info::Projection>,
+    info_history: crate::meta::projection::History,
+    info_conv: Option<Box<info::Conv>>,
+    expanded_macro_decls: Vec<crate::name::Name>,
+    source_text: Option<(Arc<str>, Obj<lean_rt::view::Str>)>,
+    last_cmd_stx: Option<(Obj<lean_rt::view::Str>, crate::syntax::Syntax, Obj<lean_rt::views::Syntax>)>,
+    converted: syntax::Converted,
+}
+
+/// Host state saved when entering `isolated_scope`, `activate_command`, or `run_in_command_scope`.
+/// Both [`enter`](Self::enter) and [`exit`](Self::exit) destructure [`MetaHost`] exhaustively so
+/// adding a field to `MetaHost` fails to compile until its scope isolation is explicitly decided.
+pub(super) struct SavedScopeHost<C: Core> {
+    names: handles::Handles,
+    sync: state::Sync<C>,
+    reducibility: boundary::Reducibility,
+    grind_simprocs: grind::Simprocs,
+    command: bool,
+    forward_depth: usize,
+    lean_frames: usize,
+    core_state: Option<Obj<lean_rt::view::StRef<lean_rt::views::CoreState>>>,
+    realizing: Vec<Option<crate::name::Name>>,
+    adds_native: Option<String>,
+    forwarding_parser_entries: bool,
+    realize_scope: Option<Option<std::rc::Rc<std::cell::RefCell<RealizeRunScope>>>>,
+    session: Option<SavedCommandSessionHost>,
+}
+
+impl<C: Core> SavedScopeHost<C> {
+    pub(super) fn enter(host: &mut MetaHost<C>, mvars: usize, lmvars: usize, mode: ScopeHostMode) -> Self {
+        let MetaHost {
+            // Managed by the caller's `with_replaced_elab` / `view.swap`.
+            elab: _,
+            exts: _,
+            // Swapped across all three scope modes.
+            hs,
+            sync,
+            reducibility,
+            grind_simprocs,
+            command,
+            forward_depth,
+            lean_frames,
+            core_state,
+            realizing,
+            adds_native,
+            forwarding_parser_entries,
+            // Swapped only in `Isolated` (which increments realization nesting depth).
+            realize_scope,
+            // Swapped only in `CommandSession` (full nested `processCommandsIncrementally` pipeline).
+            scope_frame,
+            outer_scopes,
+            opened,
+            open_decls_cache,
+            section_vars,
+            lean_commands,
+            applied_parser_effects,
+            message_scope,
+            term_states,
+            macro_stacks,
+            fresh_marks,
+            command_aux,
+            sync_kernel_refusals,
+            log_at_kernel_refusal,
+            info_projection,
+            info_history,
+            info_conv,
+            expanded_macro_decls,
+            source_text,
+            last_cmd_stx,
+            converted,
+            // Swapped right alongside `Leap.fileRef` in `run_in_command_scope`.
+            source: _,
+            file_name_obj: _,
+            diagnostic_file: _,
+            // Immutable runtime tables, image/startup state, and persistent/keyed caches shared across scopes.
+            console_to_process: _,
+            names: _,
+            native_names: _,
+            persistent_name_memo: _,
+            name_memo: _,
+            ident_raws: _,
+            dynamic_imports: _,
+            waiting_root: _,
+            proofs: _,
+            term_fns: _,
+            info_epoch: _,
+            info_empty_mctx: _,
+            info_body_name: _,
+            info_elab_ext_indices: _,
+            info_elaborators_key: _,
+            info_elaborators: _,
+            boxed_fn_cache: _,
+            can_unfold_elabs: _,
+            frozen_mctxs: _,
+            live_inst_cache: _,
+            direct_inst_cache: _,
+            find_neg_cache: _,
+            completion: _,
+            deprecated_args: _,
+            linter_instructions: _,
+            linter_time: _,
+            macros: _,
+            macro_extension: _,
+            macro_state: _,
+            tactic_extension: _,
+            tactic_state: _,
+            term_extension: _,
+            term_entries: _,
+            lacks_term_state: _,
+            term_mark: _,
+            handler_state_version: _,
+            do_builtins: _,
+            core_macro_kinds: _,
+            core_tactic_kinds: _,
+            tactics: _,
+            commands: _,
+            terms: _,
+            keyed_attrs: _,
+            core_tactics: _,
+            core_depth: _,
+            core_modules: _,
+            fns: _,
+            reducible_target_cache: _,
+            unfold_reducible_caches: _,
+            ematch_unassigned: _,
+            alpha_share_dummy: _,
+            alpha_share_scratch: _,
+            smart_unfolding_cache: _,
+            option_diff_cache: _,
+            simp_reducible_cfg_cache: _,
+            simp_method_const_cache: _,
+            simp_bases_cache: _,
+            simp_closest_cache: _,
+            simproc_bases_cache: _,
+            runs: _,
+            diagnostic_runs: _,
+            in_diagnostic_run: _,
+            realize_overflow_runs: _,
+            proof_run_epoch: _,
+            proof_run_counts: _,
+            proof_overflow_runs: _,
+            run_lmvar_counts: _,
+            diagnostic_run_lmvar_counts: _,
+            proof_run_lmvar_counts: _,
+            im: _,
+            simp_counts: _,
+            simp_runs: _,
+            simprocs_cache: _,
+            builtin_grind_simprocs: _,
+            simp_congr_cache: _,
+            simp_state_caches: _,
+            grind_symbol_prios: _,
+            grind_attr_simprocs: _,
+            grind_ext_names: _,
+            grind_parents: _,
+            sync_instr: _,
+            parsing: _,
+            lean_parsers: _,
+            overlays: _,
+            record_exts: _,
+            tasks: _,
+            eval_envs: _,
+            eval_envs_held: _,
+            unfold_failure: _,
+            formatting_message: _,
+            format_names: _,
+            reserved_preds: _,
+            has_tag_depth: _,
+            thrown_environment: _,
+            suspended_calls: _,
+            file_setup: _,
+            frontend_option_decls: _,
+            options_memo: _,
+            native_lib: _,
+            native_stale: _,
+            parser_collectors: _,
+            pending_inits: _,
+            builtin_inits: _,
+            program_inits: _,
+            initialized_images: _,
+            initializer_failures: _,
+            imported_regular_inits: _,
+            imported_regular_inits_ready: _,
+            imported_fns_len: _,
+            pending_at_start: _,
+            active_image_scope: _,
+            frame_options: _,
+            keyed_configs: _,
+            empty_lctx: _,
+            macro_methods: _,
+        } = host;
+
+        let mut names = handles::Handles::default();
+        hs.swap_context(&mut names);
+        let sync_fns = sync.f;
+        let saved_sync = std::mem::replace(sync, state::Sync::for_isolated_scope(sync_fns, mvars, lmvars));
+        let saved_core_state = {
+            CORE_STATE_ACTIVE.with(|c| c.set(false));
+            core_state.borrow_mut().take()
+        };
+        let saved_realize_scope = (mode == ScopeHostMode::Isolated).then(|| {
+            let depth = realize_scope.as_ref().map_or(1, |s| s.borrow().depth + 1);
+            realize_scope.replace(std::rc::Rc::new(std::cell::RefCell::new(RealizeRunScope {
+                depth,
+                runs: 0,
+                lmvar_counts: Vec::new(),
+            })))
+        });
+        let session = (mode == ScopeHostMode::CommandSession).then(|| SavedCommandSessionHost {
+            scope_frame: scope_frame.take(),
+            outer_scopes: std::mem::take(outer_scopes),
+            opened: std::mem::take(opened),
+            open_decls_cache: open_decls_cache.take(),
+            section_vars: section_vars.take(),
+            lean_commands: std::mem::replace(lean_commands, 0),
+            applied_parser_effects: std::mem::take(applied_parser_effects),
+            message_scope: message_scope.take(),
+            term_states: std::mem::take(term_states),
+            macro_stacks: std::mem::take(macro_stacks),
+            fresh_marks: std::mem::take(fresh_marks),
+            command_aux: std::mem::replace(command_aux, 0),
+            sync_kernel_refusals: std::mem::take(sync_kernel_refusals),
+            log_at_kernel_refusal: log_at_kernel_refusal.take(),
+            info_projection: info_projection.take(),
+            info_history: std::mem::take(info_history),
+            info_conv: info_conv.take(),
+            expanded_macro_decls: std::mem::take(expanded_macro_decls),
+            source_text: source_text.take(),
+            last_cmd_stx: last_cmd_stx.take(),
+            converted: std::mem::take(converted),
+        });
+        Self {
+            names,
+            sync: saved_sync,
+            reducibility: std::mem::take(reducibility),
+            grind_simprocs: std::mem::take(grind_simprocs),
+            command: std::mem::replace(command, false),
+            forward_depth: std::mem::replace(forward_depth, 0),
+            lean_frames: std::mem::replace(lean_frames, 0),
+            core_state: saved_core_state,
+            realizing: std::mem::take(realizing),
+            adds_native: adds_native.take(),
+            forwarding_parser_entries: std::mem::replace(forwarding_parser_entries, false),
+            realize_scope: saved_realize_scope,
+            session,
+        }
+    }
+
+    pub(super) fn exit(mut self, host: &mut MetaHost<C>) {
+        if let Some(prev) = self.realize_scope.take() {
+            host.realize_scope = prev;
+        }
+        if let Some(s) = self.session.take() {
+            host.converted = s.converted;
+            host.last_cmd_stx = s.last_cmd_stx;
+            host.source_text = s.source_text;
+            host.expanded_macro_decls = s.expanded_macro_decls;
+            host.info_conv = s.info_conv;
+            host.info_history = s.info_history;
+            host.info_projection = s.info_projection;
+            host.log_at_kernel_refusal = s.log_at_kernel_refusal;
+            host.sync_kernel_refusals = s.sync_kernel_refusals;
+            host.command_aux = s.command_aux;
+            host.fresh_marks = s.fresh_marks;
+            host.macro_stacks = s.macro_stacks;
+            host.term_states = s.term_states;
+            host.message_scope = s.message_scope;
+            host.applied_parser_effects = s.applied_parser_effects;
+            host.lean_commands = s.lean_commands;
+            host.section_vars = s.section_vars;
+            host.open_decls_cache = s.open_decls_cache;
+            host.opened = s.opened;
+            host.outer_scopes = s.outer_scopes;
+            host.scope_frame = s.scope_frame;
+        }
+        host.forwarding_parser_entries = self.forwarding_parser_entries;
+        host.adds_native = self.adds_native;
+        host.realizing = self.realizing;
+        host.replace_core_state(self.core_state);
+        host.lean_frames = self.lean_frames;
+        host.forward_depth = self.forward_depth;
+        host.command = self.command;
+        host.grind_simprocs = self.grind_simprocs;
+        host.reducibility = self.reducibility;
+        host.sync.end_declaration();
+        host.sync = self.sync;
+        host.hs.swap_context(&mut self.names);
+        self.names.end_declaration();
+    }
+}
+
 /// The environment Lean's interpreter runs function `f` in: an `evalConst`'s, else the current module's; none when no module
 /// is being elaborated (the runtime's initializers), or no one environment has `f`.
 fn interpreter_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, f: u32) -> lean_rt::interp::R<Option<env::State>> {
@@ -9332,12 +9649,13 @@ impl<C: Core> Elab<C> {
             };
             let rt = &mut meta.rt;
             let setup_ref = top_ref.clone();
+            let in_file = rt.elab().in_file;
             let inner = env::with_command_context(
                 rt,
                 frozen_env.borrow(),
+                in_file,
                 move |elab, outer| {
                     elab.command = command;
-                    elab.in_file = outer.in_file;
                     elab.file_text = outer.file_text.clone();
                     std::mem::swap(&mut elab.file_lines, &mut outer.file_lines);
                     std::mem::swap(&mut elab.project_options, &mut outer.project_options);
