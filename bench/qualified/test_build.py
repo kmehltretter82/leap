@@ -29,9 +29,10 @@ class Records(unittest.TestCase):
                 build.unit(out, tmp if arm == 'leap' else arm, name)
             return json.loads((out / 'records.json').read_text()), sorted(str(p.relative_to(out)) for p in out.rglob('*') if p.is_file())
 
-    def leap_suite(self, window, status, warm=('built', 'built'), exit=0):
+    def leap_suite(self, window, status, warm=('built', 'built'), exit=0, peaks=(5, 7)):
         rows = lambda xs: ''.join(json.dumps({'module': m, 'status': s}) + chr(10) for m, s in zip('ABC', xs))
-        wall = {'window': window, 'warmWindow': WINDOW, 'lanes': 8, 'warmLanes': 8, 'startupList': 'learned', 'warmStartupList': 'learned'}
+        wall = {'window': window, 'warmWindow': WINDOW, 'lanes': 8, 'warmLanes': 8, 'startupList': 'learned', 'warmStartupList': 'learned',
+                'peakCgroup': peaks[0], 'warmPeakCgroup': peaks[1]}
         return self.unit('leap', 'aeneas', 'bench/validate-part.sh', f"""#!/usr/bin/env python3
 import sys
 from pathlib import Path
@@ -47,8 +48,8 @@ sys.exit({exit})
 
     def test_a_complete_leap_build_is_measured_and_leaves_only_its_records(self):
         records, files = self.leap_suite(WINDOW, ['built', 'built'])
-        self.assertEqual([(r['unit'], r['cache'], r['ok'], r['why']) for r in records],
-                         [('aeneas', 'cold', True, None), ('aeneas', 'warm', True, None)])
+        self.assertEqual([(r['unit'], r['cache'], r['ok'], r['why'], r['peakCgroup']) for r in records],
+                         [('aeneas', 'cold', True, None, 5), ('aeneas', 'warm', True, None, 7)])
         self.assertEqual(files, ['files/aeneas/status.jsonl', 'files/aeneas/wall.json', 'files/aeneas/warm-status.jsonl', 'part.log', 'records.json'])
 
     def test_a_failed_module_or_build_is_no_measurement(self):
@@ -59,6 +60,19 @@ sys.exit({exit})
         self.assertEqual(whys(WINDOW, ['built', 'built', 'failed'])[0], '2 of 2 modules built, 3 rows')
         self.assertEqual(whys(WINDOW, ['built', 'built'], warm=['built']), [None, '1 of 2 modules built, 1 rows'])
         self.assertEqual(whys(WINDOW, ['built', 'built'], exit=4), ['validate-part.sh exited 4'] * 2)
+
+    def test_a_build_whose_memory_was_not_sampled_is_no_measurement(self):
+        records, _ = self.leap_suite(WINDOW, ['built', 'built'], peaks=(5, None))
+        self.assertEqual([r['why'] for r in records], [None, 'its memory was not sampled'])
+
+    def test_stock_s_builds_have_their_own_peaks(self):
+        def records(cold, warm):
+            left = {'windows': [WINDOW], 'warmWindow': WINDOW, 'peakCgroup': cold, 'warmPeakCgroup': warm}
+            return self.unit('stock', 'aeneas', 'bench/stock-wall.py', f'import sys\nopen(sys.argv[2], "w").write({json.dumps(json.dumps(left))})\n')[0]
+        self.assertEqual([(r['cache'], r['ok'], r['peakCgroup']) for r in records(11, 13)], [('cold', True, 11), ('warm', True, 13)])
+        # A sampler stopped before its first look says 0.
+        self.assertEqual([r['why'] for r in records(0, 13)], ['its memory was not sampled', None])
+        self.assertEqual([r['why'] for r in records(11, 0)], [None, 'its memory was not sampled'])
 
     def test_a_script_that_left_nothing_is_no_measurement(self):
         for arm, name, script in (('leap', 'aeneas', 'bench/validate-part.sh'), ('stock', 'aeneas', 'bench/stock-wall.py'),
@@ -87,7 +101,8 @@ sys.exit({exit})
 
     def test_a_mathlib_build_from_source_that_took_from_the_cache_is_no_measurement(self):
         for name, shape, downloads, ok in (('mathlib-dependency', 'user', 0, True), ('mathlib-dependency', 'user', 7, False),
-                                           ('mathlib-workspace', 'root', 0, True), ('new-project', 'cached', 7, True), ('new-project-bare', 'bare', 7, True)):
+                                           ('mathlib-workspace', 'root', 0, True), ('new-project', 'cached', 7, True), ('new-project-more', 'more', 7, True), ('new-project-part', 'part', 7, True),
+                                           ('new-project-bare', 'bare', 7, True)):
             records = self.mathlib(name, shape, cacheDownloads=downloads)
             self.assertEqual([(r['cache'], r['ok']) for r in records],
                              [(c, ok) for c in (('cold', 'edit', 'project-edit') if shape == 'user' else ('cold',))])
@@ -100,7 +115,7 @@ sys.exit({exit})
                          (P + 'warning: some files were not found in the cache\n' + P + 'Built Mathlib.Logic.Basic\nBuilt Mathlib\nBuilt U\n',
                           'after the download the build built 2 modules of Mathlib and downloaded 0 packages'),
                          (P + 'downloaded mathlib (8713 modules, 400 MB) from the leap cache\n', '1 of 2 phases')):
-            for name, shape in (('new-project', 'cached'), ('new-project-bare', 'bare')):
+            for name, shape in (('new-project', 'cached'), ('new-project-more', 'more'), ('new-project-part', 'part'), ('new-project-bare', 'bare')):
                 [r] = self.mathlib(name, shape, cacheDownloads=2, log=log)
                 self.assertEqual((r['ok'], r['why']), (why is None, why))
 
