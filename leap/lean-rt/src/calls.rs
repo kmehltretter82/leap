@@ -3573,6 +3573,12 @@ pub fn native_init_order<H: Host>(rt: &mut Rt<H>, env: Ref<'_, Any>, mod_idx: Re
     rt.call_stub(593, (env, mod_idx, regular, builtin, ))
 }
 
+/// `Leap.extraConstNames : Lean.Environment → Bool → Array Lean.Name`
+#[inline(always)]
+pub fn extra_const_names<H: Host>(rt: &mut Rt<H>, env: Obj<Any>, ir: bool) -> R<Obj<Array<Name>>> {
+    rt.call_stub(594, (env, ir, ))
+}
+
 /// Each function's name and signature, by its index.
 pub const CALLS: &[(&str, Sig)] = &[
     ("Leap.nativeFixedTerm", Sig { params: &[<Obj<Nat> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
@@ -4169,4 +4175,5 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("IO.FS.readBinFile", Sig { params: &[<Ref<'static, Str> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, crate::containers::ByteArray>> as Param>::PASS }),
     ("Leap.addBuiltinParser", Sig { params: &[<Obj<Name> as Param>::PASS, <Obj<Name> as Param>::PASS, <bool as Param>::PASS, <Obj<Any> as Param>::PASS, <Obj<Nat> as Param>::PASS, <Obj<List<Str>> as Param>::PASS, <Ref<'static, Array<Any>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Param>::PASS }),
     ("Leap.nativeInitOrder", Sig { params: &[<Ref<'static, Any> as Param>::PASS, <Ref<'static, Nat> as Param>::PASS, <Ref<'static, Array<Name>> as Param>::PASS, <Obj<Array<Name>> as Param>::PASS], result: <Obj<Array<Name>> as Param>::PASS }),
+    ("Leap.extraConstNames", Sig { params: &[<Obj<Any> as Param>::PASS, <bool as Param>::PASS], result: <Obj<Array<Name>> as Param>::PASS }),
 ];

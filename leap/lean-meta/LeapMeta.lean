@@ -4584,10 +4584,10 @@ def runCompileCommand (s : FrameSpec) (cmd : Command.CommandElab) :
     IO (Bool × CommandOutput) :=
   runCommandWith s cmd .missing Prod.mk
 
-/-- The names of the code of the module `env` is of, as `ModuleData.extraConstNames` of its `.ir` has them if `isIR`, which
+/-- The names of the code of the module `env` is of, as `ModuleData.extraConstNames` of its `.ir` has them if `ir`, which
 are all of them, and otherwise as that of its `.olean` parts has them (`mkIRData` and `mkModuleData`, `Lean/Environment.lean`). -/
-def extraConstNames (env : Environment) (isIR : Bool) : Array Name :=
-  Lean.IR.getIRExtraConstNames env (if isIR || !env.header.isModule then .private else .exported) (includeDecls := isIR)
+def extraConstNames (env : Environment) (ir : Bool) : Array Name :=
+  Lean.IR.getIRExtraConstNames env (if ir || !env.header.isModule then .private else .exported) (includeDecls := ir)
 
 /-- Reset local compiler extensions to match `LeanIR.lean`'s fresh compilation process before
 recompiling all postponed declarations of a `compiler.postponeCompile = true` module in

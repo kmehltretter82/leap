@@ -13432,8 +13432,7 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
     };
     let entries_root = build_parts(levels);
     let extra_names = |rt: &mut Rt<H<C>>, is_ir: bool| -> R<Option<Obj>> {
-        let fun = super::fun(rt, "Leap.extraConstNames");
-        let names = rt.call_objs(fun, vec![env.to_owned(), Obj::scalar(is_ir as usize)])?;
+        let names = lean_rt::calls::extra_const_names(rt, env_root.clone().into_obj(), is_ir)?.erase();
         Ok((names.borrow().array_size() != 0).then(|| extra_names_entry(names)))
     };
     if let Some(entry) = extra_names(rt, false)? {
@@ -15761,8 +15760,7 @@ pub(super) fn enter_lean_ir_self<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<
 
     // Match `getIRExtraConstNames env (if env.header.isModule then .exported else .private)`
     // (`Lean/Environment.lean:2261`, `IR/CompilerM.lean:229`).
-    let extra_fn = super::fun(rt, "Leap.extraConstNames");
-    let extra_arr = rt.call_objs(extra_fn, vec![lean_env.ref_handle().to_owned(), Obj::scalar(0)])?;
+    let extra_arr = lean_rt::calls::extra_const_names(rt, lean_env.clone().into_obj(), false)?.erase();
     let mut extra_consts: FxHashSet<Name> = Default::default();
     for i in 0..extra_arr.borrow().array_size() {
         let name_obj = extra_arr.borrow().array_get(i);
