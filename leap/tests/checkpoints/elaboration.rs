@@ -3042,3 +3042,10 @@ fn a_macro_that_declines_is_asked_once() {
 fn declarations_of_each_kind_are_stocks() {
     check_project(&[("CompPoly", include_str!("../fixtures/elaboration_cases.lean"))]);
 }
+
+/// Mutual structural smart unfolding marks only matches on the function's own recursive argument (`preDef.declName`),
+/// matching Lean 4.36's `addSmartUnfoldingDefAux`.
+#[test]
+fn mutual_structural_smart_unfolding_matches_stock_436() {
+    check_project(&[("CompPoly", include_str!("../fixtures/mutual_structural_sunfold.lean"))]);
+}
