@@ -2,8 +2,8 @@
 # leap-seed.sh OUT LEAN: a complete artifact toolchain set (deps/leap) over a Lean core this checkout built, inside a
 # lane-run job: the first set of an artifact format, where no set of the format exists to refresh from
 # (leap-refresh.sh), and the dependency lane's leap part, which makes main's set over main's own Lean core. LEAN is that
-# Lean core's set (the dependency lane's lean part, over its core part); on it (LEAP_TOOLCHAIN), this checkout's LeapMeta
-# is built over it (dependencies.py's leapmeta part), then this checkout's leap-elab builds its native library from the
+# Lean core's set (the dependency lane's lean part, over its core part). A temporary runtime runs the checked build
+# of this checkout's LeapMeta over LEAN (dependencies.py's leapmeta part), then leap-elab builds its native library from the
 # new set. OUT gets the part's directory (OUT/leapmeta: set, summary.json, statuses), OUT/native.log, the set's tags:
 # leapmeta-key (leapmeta-key.py rev), core-key (leapmeta-key.py core), leapmeta-revision and producer-revision (both this
 # checkout's HEAD), and its bin/cadical (cadical.sh, OUT/cadical.log). Exits nonzero when a step
@@ -13,7 +13,10 @@ set -euo pipefail
 out=$1 lean=$2
 tree=$(git rev-parse --show-toplevel)
 mkdir -p "$out"
-LEAP_TOOLCHAIN=$lean python3 -B "$tree/bench/file-build/dependencies.py" --deps "$lean" "$out/leapmeta" leapmeta > "$out/leapmeta.log" 2>&1
+# The bootstrap and rebuilt core can assign different names to private specializations.
+# Use a temporary LeapMeta built for our core only as the runtime for the comparison.
+python3 -B "$tree/bench/lanes/bootstrap-leapmeta.py" "$lean" "$out/bootstrap"
+LEAP_TOOLCHAIN=$out/bootstrap/set python3 -B "$tree/bench/file-build/dependencies.py" --deps "$lean" "$out/leapmeta" leapmeta > "$out/leapmeta.log" 2>&1
 python3 - "$out/leapmeta/summary.json" <<'PY'
 import json, sys
 s = json.load(open(sys.argv[1]))

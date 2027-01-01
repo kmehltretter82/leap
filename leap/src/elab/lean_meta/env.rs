@@ -11345,6 +11345,14 @@ fn spec_cache_ext_state<C: Core>(
     p: Ref<'_>,
     ctx: Obj,
 ) -> R<State> {
+    // The first LeapMeta build runs on the bootstrap images. Their private
+    // specialization names can differ from the rebuilt core's. Generate local
+    // specializations just for this temporary runtime, never the checked set.
+    if std::env::var_os("LEAP_BOOTSTRAP_LOCAL_SPECIALIZATIONS").is_some()
+        && std::env::var_os("LEAP_TOOLCHAIN").is_none()
+    {
+        return cached_empty_import_state(rt, i, p, SPEC_CACHE_EXT, ctx);
+    }
     let key = (module.0, i);
     if let Some(st) = rt.host.exts.imported_states.get(&key) {
         return Ok(st.clone());
