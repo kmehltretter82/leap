@@ -354,7 +354,7 @@ impl<C: Core> Elab<C> {
     /// is already in target form (`Ok(None)`); patterns, holes and multi-collection `for` loops desugar to
     /// nested `match`es and `Std.toStream`/`Std.Stream.next?` loops.
     fn do_for_macro(&mut self, stx: &Syntax, sc: u64) -> R<Option<Syntax>> {
-        let [for_kw, decls_sep, inv_opt, dec_opt, do_kw, body] = stx.args() else { return Ok(None) };
+        let [for_kw, decls_sep, do_kw, body] = stx.args() else { return Ok(None) };
         if for_kw.atom_val() != Some("for") || do_kw.atom_val() != Some("do") {
             return Ok(None);
         }
@@ -377,9 +377,6 @@ impl<C: Core> Elab<C> {
         // Target form: single collection with an identifier pattern, handled directly by `elabDoFor`.
         if decls.len() == 1 && pat0.is_ident() {
             return Ok(None);
-        }
-        if inv_opt.nargs() > 0 && decls.len() > 1 {
-            return self.with_ref(&inv_opt.arg(0), |_| crate::meta::err("The `invariant` clause takes a `for` loop over a single collection."));
         }
         let null = |me: &Self, v: Vec<Syntax>| Syntax::node(me.k.null, v);
         let seq = |me: &Self, items: Vec<Syntax>| {
@@ -486,8 +483,6 @@ impl<C: Core> Elab<C> {
         let for_elem = Syntax::node(self.k.do_for, vec![
             for_kw.clone(),
             null(self, vec![first_decl]),
-            inv_opt.clone(),
-            dec_opt.clone(),
             Syntax::atom("do"),
             body,
         ]);

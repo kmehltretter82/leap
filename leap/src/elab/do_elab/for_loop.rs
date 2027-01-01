@@ -1,7 +1,6 @@
 //! Lean's `elabDoFor`: `for x in xs do body` as `forIn xs s₀ (fun x s => body)` over the state tuple `s` of the
 //! `mut` variables the body reassigns (and its early return value), then the rest of the block over the final state.
 use super::super::Elab;
-use super::loop_annotations::ForInApp;
 use super::{ContInfo, DoCont, DoCtx, DoK, MutVar, ReturnCont};
 use crate::core::Core;
 use crate::expr::{BI, Expr};
@@ -45,16 +44,11 @@ impl<C: Core> Elab<C> {
 
     /// `elabDoFor`.
     pub(super) fn elab_do_for(&mut self, ctx: &DoCtx<C>, stx: &Syntax, dec: DoCont<C>) -> R<Expr> {
-        let invariant = stx.arg(2).args().first().cloned();
-        let decreasing = stx.arg(3).args().first().cloned();
-        for clause in invariant.iter().chain(&decreasing) {
-            self.warn_intrinsic_syntax(&clause.arg(0), "clause")?;
-        }
         let decls: Vec<Syntax> = stx.arg(1).args().iter().filter(|d| d.atom_val().is_none()).cloned().collect();
         let [d] = decls.as_slice() else { return err("`for` over several collections not expanded") };
         let Some(x) = d.arg(1).ident_name() else { return err("`for` with a pattern not expanded") };
         let h = (d.arg(0).nargs() > 0).then(|| d.arg(0).arg(0).ident_name().unwrap());
-        let body = stx.arg(5);
+        let body = stx.arg(3);
         let dec = self.ensure_unit_at(ctx, dec, &stx.arg(0))?;
         self.check_mut_shadowing(ctx, &[d.arg(1)])?;
         let mi = ctx.mi;
@@ -141,12 +135,7 @@ impl<C: Core> Elab<C> {
         })();
         self.m.set_lctx(lctx);
         let body_e = body_e?;
-        let for_in = if invariant.is_some() || decreasing.is_some() {
-            let g = ForInApp { xs, init: pre_s, body: body_e, sigma, muts: &loop_muts, early_return: re };
-            self.annotated_for_in(ctx, &g, rho, alpha, h.is_some(), invariant.as_ref(), decreasing.as_ref())?
-        } else {
-            self.m.st().app(app, body_e)
-        };
+        let for_in = self.m.st().app(app, body_e);
         let gamma = ctx.block_ty;
         let rest = (|| {
             let post = self.m.push_local(s, sigma, None, BI::Default, false);
