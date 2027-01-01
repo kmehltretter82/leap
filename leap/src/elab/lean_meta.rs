@@ -5033,7 +5033,16 @@ pub(super) fn forget_unseen_constants<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0:
         dropped.gone.extend(left);
     }
     // The realizations the environment left are not the module's unless a request replays them into it.
-    rt.elab().hold_realizations(&dropped.held);
+    // A proof that asks for one later has it in the exported view if its name is reserved.
+    let mut held = Vec::with_capacity(dropped.held.len());
+    for &n in &dropped.held {
+        let lean_reserved = rt.elab().reserved_name(n).is_none() && {
+            let name = syntax::lean_name_owned(&mut rt.host, n);
+            lean_rt::calls::is_reserved_name(rt, env.to_owned(), name).map_err(|Trap(t)| t)?
+        };
+        held.push((n, lean_reserved));
+    }
+    rt.elab().hold_realizations(&held);
     // A name whose later installation left: the module's constant is the earlier one the environment has again, and
     // the later one's entry leaves the module's constants.
     env::note_code_left(rt, &dropped.superseded.iter().map(|&(n, _)| n).collect::<Vec<_>>());

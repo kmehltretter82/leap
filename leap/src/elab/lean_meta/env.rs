@@ -3997,14 +3997,13 @@ pub(super) fn hidden<C: Core>(rt: &Rt<H<C>>, env: Env<'_>, n: Name) -> bool {
         || (env.scope() == 0 && e.hidden_by_realization(n))
 }
 
-/// Whether the current branch has constant `n` from an earlier declaration's proof, and `env` is from before it got it.
+/// Whether the current branch has constant `n` from an earlier declaration's proof, and `env` is from before it got it, or
+/// beside where it did.
 pub(super) fn before_reuse<C: Core>(rt: &Rt<H<C>>, env: Env<'_>, n: Name) -> bool {
-    if !rt.host.has_elab() { return false; }
-    let e = rt.host.elab_ref();
-    e.branch_realized.contains(&n) && e.command.async_realized.contains(&n) && lacks_reuse(rt, env, n)
+    rt.host.has_elab() && rt.host.elab_ref().branch_realized.contains(&n) && lacks_reuse(rt, env, n)
 }
 
-/// Whether a request took constant `n` from an earlier declaration's proof, and `env` has none of what such requests added.
+/// Whether requests took constant `n` from an earlier declaration's proof, and `env` has none of what they added.
 pub(super) fn lacks_reuse<C: Core>(rt: &Rt<H<C>>, env: Env<'_>, n: Name) -> bool {
     rt.host.elab_ref().reused_at.get(&n).is_some_and(|reuses| !reuses.iter().any(|&at| rt.host.exts.sees_epoch(env.epoch(), at)))
 }
@@ -4112,8 +4111,8 @@ pub fn replayed_constants<C: Core>(rt: &mut Rt<H<C>>, names: &[Name], state: Cor
     // What an earlier declaration's proof realized is new to this branch, though its binding is there already.
     let reused: Vec<Name> = names.iter().copied().filter(|&n| {
         let e = rt.elab();
-        e.command.async_realized.contains(&n)
-            && (!e.branch_realized.contains(&n) || state.with_value(rt, |st| before_reuse(rt, Env::lean(st.env()), n)))
+        (e.command.async_realized.contains(&n) && !e.branch_realized.contains(&n))
+            || state.with_value(rt, |st| before_reuse(rt, Env::lean(st.env()), n))
     }).collect();
     bind_constants(rt, names.iter().copied().map(|name| (name, false)), state, !reused.is_empty())?;
     let at = state_epoch(rt, state);

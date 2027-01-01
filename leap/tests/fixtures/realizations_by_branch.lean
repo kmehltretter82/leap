@@ -12,6 +12,11 @@ def ask (f : Name) : MetaM Unit := do
 elab "ask " f:ident : tactic => do ask (← realizeGlobalConstNoOverload f)
 elab "#ask " f:ident : command => liftTermElabM do ask (← realizeGlobalConstNoOverload f)
 elab "#ask_discarded " f:ident : command => liftTermElabM <| withoutModifyingEnv do ask (← realizeGlobalConstNoOverload f)
+elab "#ask_again " f:ident : command => liftTermElabM do
+  let f ← realizeGlobalConstNoOverload f
+  withoutModifyingEnv do ask f
+  ask f
+elab "asked% " f:ident : term => do ask (← realizeGlobalConstNoOverload f); return mkConst ``True
 
 /-- Which of them the module's environment has, and which its list of compiled names without a constant. -/
 elab "#has " f:ident : command => liftTermElabM do
@@ -55,3 +60,15 @@ theorem failedFirst_proof : True := by first | (ask failedFirst; fail) | trivial
 theorem failedFirst_again : True := by ask failedFirst; trivial
 /-- info: [], compiled [failedFirst.code] -/
 #guard_msgs in #has failedFirst
+
+def askedAgain : Nat → Nat | 0 => 0 | n + 1 => askedAgain n
+theorem askedAgain_proof : True := by ask askedAgain; trivial
+#ask_again askedAgain
+/-- info: [askedAgain.induct, askedAgain.made, askedAgain.code], compiled [] -/
+#guard_msgs in #has askedAgain
+
+def inStatement : Nat → Nat | 0 => 0 | n + 1 => inStatement n
+#ask_discarded inStatement
+theorem inStatement_proof : asked% inStatement := by ask inStatement; trivial
+/-- info: [inStatement.induct, inStatement.made, inStatement.code], compiled [] -/
+#guard_msgs in #has inStatement
