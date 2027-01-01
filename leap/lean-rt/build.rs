@@ -130,6 +130,12 @@ fn lean_patches(file: &std::path::Path, elan_home: &std::path::Path, base_versio
         let ssl_hex = ssl.strip_prefix("0x").unwrap_or_else(|| panic!("{}:{}: openssl_version must start with 0x: {ssl}", file.display(), idx + 1));
         let openssl = u64::from_str_radix(ssl_hex, 16)
             .unwrap_or_else(|e| panic!("{}:{}: invalid openssl_version {ssl}: {e}", file.display(), idx + 1));
+        // The lean_openssl_version primitive in these Apple Silicon releases
+        // returns the tagged Nat 0x60c00021. Keep the table default elsewhere.
+        let openssl = match (std::env::var("TARGET").as_deref(), ver) {
+            (Ok("aarch64-apple-darwin"), "4.33.1" | "4.34.1" | "4.35.0") => 0x3060_0010,
+            _ => openssl,
+        };
         if let Some((prev_ver, prev_patch, _, prev_special, _, _)) = rows.last() {
             let strictly_newer = patch > *prev_patch
                 || (patch == *prev_patch && !prev_special.is_empty() && (vspecial.is_empty() || vspecial > prev_special.as_str()));
