@@ -1,8 +1,9 @@
-# A maintenance branch's port to its Lean version (MAINTENANCE.md), on GitHub's hosted macos-15 arm64 runners, at each push
-# to a branch lean-4.N: first the Rust checks and the generated bindings, then Leap itself, which builds Lean core and
-# LeapMeta from source, each module compared with stock's. A port that isn't finished fails where it stops, and the run's
-# summary says how many modules of each part passed. The branches share this file: what differs between them is in the files
-# it reads (leap/lean-meta/lean-toolchain, lean-patches.tsv). No secrets and a read-only token.
+# A maintenance branch's port to its Lean version (MAINTENANCE.md), on GitHub's standard Linux runners, at each push to a
+# branch lean-4.N: first the Rust checks and the generated bindings, then Leap itself, which builds Lean core and LeapMeta
+# from source, each module compared with stock's. A port that isn't finished fails where it stops, and the run's summary
+# says how many modules of each part passed. The branches share this file: what differs between them is in the files it reads
+# (leap/lean-meta/lean-toolchain, lean-patches.tsv). release/aarch64's scripts set up and build for whichever Linux machine
+# they run on. No secrets and a read-only token.
 name: Lean port
 on:
   push:
@@ -19,7 +20,7 @@ defaults:
 jobs:
   checks:
     name: Rust checks and bindings
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -31,7 +32,7 @@ jobs:
           persist-credentials: false
       - &machine
         name: Toolchains
-        run: bash release/macos/machine.sh
+        run: bash release/aarch64/machine.sh
       - name: Every Rust target compiles
         working-directory: leap
         run: cargo check --locked --all-targets
@@ -65,13 +66,13 @@ jobs:
   set:
     name: Lean core from source
     needs: checks
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 300
     steps:
       - *checkout
       - *machine
       - name: Lean core and LeapMeta from source, against stock's
-        run: bash release/macos/set.sh "$HOME/deps"
+        run: bash release/aarch64/set.sh "$HOME/deps"
       - name: The smoke project
         run: |
           ln -s "$HOME/deps/leap/set" "$HOME/code/leap-scratch/deps/leap/$(python3 -B bench/leapmeta-key.py dir HEAD)"
@@ -83,12 +84,11 @@ jobs:
           python3 -B - "$HOME/deps" >> "$GITHUB_STEP_SUMMARY" <<'PY'
           import json, sys
           from pathlib import Path
+          deps = Path(sys.argv[1])
           print("| Part | Passed | Recorded | Expected |\n| --- | --- | --- | --- |")
           failed = []
-          for part, title in (("core", "Init and Std"), ("lean", "Lean and Lake"), ("leap-work/leapmeta", "LeapMeta")):
-              root = Path(sys.argv[1]) / part
-              expected = root / "inputs/expected-modules.txt"
-              status = root / "build/status.jsonl"
+          for part, title in (("core", "Init and Std"), ("lean", "Lean and Lake"), ("leap", "LeapMeta")):
+              expected, status = deps / part / "expected-modules.txt", deps / part / "status.jsonl"
               rows = []
               for line in status.read_text().splitlines() if status.is_file() else []:
                   try:
@@ -97,14 +97,13 @@ jobs:
                       pass  # the line a stopped build was writing
               bad = [r for r in rows if r["status"] != "built" or not r.get("compatible") or r.get("onStandIns")]
               total = len(expected.read_text().splitlines()) if expected.is_file() else "not reached"
-              if part != "leap-work/leapmeta" or root.is_dir():  # set.sh removes it once it passed
-                  print(f"| {title} | {len(rows) - len(bad)} | {len(rows)} | {total} |")
+              print(f"| {title} | {len(rows) - len(bad)} | {len(rows)} | {total} |")
               failed += [f"- `{r['module']}` {r['status']}" for r in bad]
           if failed:
               print("\nFirst modules that did not pass:\n\n" + "\n".join(failed[:30]))
           PY
       - name: Pack the set
-        run: COPYFILE_DISABLE=1 tar -C "$HOME/deps/leap" -cf - set | zstd -q -o "$RUNNER_TEMP/set.tar.zst"
+        run: tar -C "$HOME/deps/leap" -cf - set | zstd -q -o "$RUNNER_TEMP/set.tar.zst"
       - uses: &upload actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: set
@@ -117,7 +116,6 @@ jobs:
           name: logs
           path: |
             ~/deps/*.out
-            ~/deps/*/build/status.jsonl
-            ~/deps/leap-work/*.log
-            ~/deps/leap-work/leapmeta/build/status.jsonl
+            ~/deps/*/*log
+            ~/deps/*/status.jsonl
           retention-days: 14
