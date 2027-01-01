@@ -3,8 +3,8 @@
 //! 1. **Program executable launcher**: when a [`format::Payload`] trailer is appended by `leap build`,
 //!    execs `payload.runtime run-program <exe> <args...>`.
 //! 2. **Version-free front**: installed as `$LEAP_HOME/bin/leap` and symlinked from
-//!    `$LEAP_HOME/front/bin/{leap,lean,lake,leanchecker}`. Reads the nearest `lean-toolchain` (respecting `-d`/`--dir`),
-//!    selects the newest installed release under `$LEAP_HOME/toolchains/<version>/`, installs it on first use
+//!    `$LEAP_HOME/front/bin/{leap,lean,lake,leanchecker}`. Takes the Lean version that `ELAN_TOOLCHAIN` names, as elan
+//!    does, when leap has it, then that of the nearest `lean-toolchain` (respecting `-d`/`--dir`), selects the newest installed release under `$LEAP_HOME/toolchains/<version>/`, installs it on first use
 //!    via `$LEAP_HOME/current/bin/leap toolchain install <version>` under an exclusive lock, and execs its
 //!    `bin/<name>` directly.
 #[path = "../commands.rs"]
@@ -240,6 +240,55 @@ fn exec_target(target: &Path, args: &[OsString]) -> ! {
     fail(&format!("{}: {error}", target.display()));
 }
 
+/// The newest release for Lean `version`, installed when there is none yet; `why` says what asks for it. The installer's status when it fails.
+fn release_for(home: &Path, version: &str, name: &str, why: &str) -> Result<PathBuf, i32> {
+    if let Some(target) = newest_installed(home, version, name) {
+        return Ok(target);
+    }
+
+    let current_leap = home.join("current/bin/leap");
+    if !is_executable_file(&current_leap) {
+        fail(&format!("no leap toolchain installed in {} (run the installer again)", home.display()));
+    }
+    if let Err(e) = fs::create_dir_all(home) {
+        fail(&format!("{}: {e}", home.display()));
+    }
+    let lock_path = home.join(".toolchain-install.lock");
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap_or_else(|e| fail(&format!("{}: {e}", lock_path.display())));
+    lock_file
+        .lock()
+        .unwrap_or_else(|e| fail(&format!("locking {}: {e}", lock_path.display())));
+
+    // Another concurrent process (e.g. editor + build) may have installed the toolchain while we waited.
+    if let Some(target) = newest_installed(home, version, name) {
+        return Ok(target);
+    }
+
+    eprintln!("leap: {why} Lean {version}; installing its leap toolchain");
+    let mut child = Command::new(&current_leap)
+        .args(["toolchain", "install", version])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap_or_else(|e| fail(&format!("{}: {e}", current_leap.display())));
+    if let Some(mut child_stdout) = child.stdout.take() {
+        let _ = io::copy(&mut child_stdout, &mut io::stderr());
+    }
+    let status = child
+        .wait()
+        .unwrap_or_else(|e| fail(&format!("waiting for {}: {e}", current_leap.display())));
+    if !status.success() {
+        return Err(status.code().unwrap_or(1));
+    }
+    Ok(newest_installed(home, version, name)
+        .unwrap_or_else(|| fail(&format!("no leap toolchain for Lean {version} after installing it"))))
+}
+
 fn run_front() -> ! {
     let args: Vec<OsString> = std::env::args_os().collect();
     let home = leap_home();
@@ -257,6 +306,12 @@ fn run_front() -> ! {
         FrontAction::Resolve { dir } => dir,
     };
 
+    // elan's override, which the jobs of a build have: a dependency's own `lean-toolchain` does not count there.
+    let named = std::env::var("ELAN_TOOLCHAIN").ok().and_then(|toolchain| parse_toolchain_line(&toolchain));
+    if let Some(target) = named.and_then(|version| release_for(&home, &version, name, "ELAN_TOOLCHAIN names").ok()) {
+        exec_target(&target, rest);
+    }
+
     let Some(version) = read_toolchain_version(&dir) else {
         let target = home.join("current/bin").join(name);
         if !is_executable_file(&target) {
@@ -264,56 +319,10 @@ fn run_front() -> ! {
         }
         exec_target(&target, rest);
     };
-
-    if let Some(target) = newest_installed(&home, &version, name) {
-        exec_target(&target, rest);
+    match release_for(&home, &version, name, "this project is on") {
+        Ok(target) => exec_target(&target, rest),
+        Err(status) => std::process::exit(status),
     }
-
-    let current_leap = home.join("current/bin/leap");
-    if !is_executable_file(&current_leap) {
-        fail(&format!("no leap toolchain installed in {} (run the installer again)", home.display()));
-    }
-    if let Err(e) = fs::create_dir_all(&home) {
-        fail(&format!("{}: {e}", home.display()));
-    }
-    let lock_path = home.join(".toolchain-install.lock");
-    let lock_file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&lock_path)
-        .unwrap_or_else(|e| fail(&format!("{}: {e}", lock_path.display())));
-    lock_file
-        .lock()
-        .unwrap_or_else(|e| fail(&format!("locking {}: {e}", lock_path.display())));
-
-    // Another concurrent process (e.g. editor + build) may have installed the toolchain while we waited.
-    if let Some(target) = newest_installed(&home, &version, name) {
-        drop(lock_file);
-        exec_target(&target, rest);
-    }
-
-    eprintln!("leap: this project is on Lean {version}; installing its leap toolchain");
-    let mut child = Command::new(&current_leap)
-        .args(["toolchain", "install", &version])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap_or_else(|e| fail(&format!("{}: {e}", current_leap.display())));
-    if let Some(mut child_stdout) = child.stdout.take() {
-        let _ = io::copy(&mut child_stdout, &mut io::stderr());
-    }
-    let status = child
-        .wait()
-        .unwrap_or_else(|e| fail(&format!("waiting for {}: {e}", current_leap.display())));
-    if !status.success() {
-        std::process::exit(status.code().unwrap_or(1));
-    }
-
-    let target = newest_installed(&home, &version, name)
-        .unwrap_or_else(|| fail(&format!("no leap toolchain for Lean {version} after installing it")));
-    drop(lock_file);
-    exec_target(&target, rest);
 }
 
 #[cfg(test)]

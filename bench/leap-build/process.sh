@@ -63,3 +63,49 @@ ln -s "$repo/leap/target/release/leap-elab" lake
 rm -rf job/.lake
 (cd job && PATH=$work:$PATH lake build versions | grep "info: [0-9]") > actual || { cat actual; exit 1; }
 diff -u stock actual
+
+# What a built executable finds in ELAN_TOOLCHAIN: run by itself its caller's, run by `lake exe` the version that runs it.
+mkdir exe
+echo "$LEAN_TOOLCHAIN" > exe/lean-toolchain
+printf 'name = "exe"\n[[lean_exe]]\nname = "show"\nroot = "Show"\n' > exe/lakefile.toml
+printf 'def main : IO Unit := do IO.println s!"{← IO.getEnv "ELAN_TOOLCHAIN"}"\n' > exe/Show.lean
+ln -s "$repo/leap/target/release/leap-launch" leap-launch
+shown() {
+  cd exe
+  lake exe show 2> log || { cat log; exit 1; }
+  .lake/build/bin/show
+  ELAN_TOOLCHAIN=another .lake/build/bin/show
+}
+(set -e; shown) > stock || { cat stock; exit 1; }
+rm -rf exe/.lake
+(set -e; PATH=$work:$PATH; shown) > actual || { cat actual; exit 1; }
+diff -u stock actual
+
+# A `lakefile.lean` that reads its Lean's version, in one project under one patch after the other, and in another of the same text.
+mkdir -p patch/a
+cat > patch/a/lakefile.lean <<'LEAN'
+import Lake
+open Lake DSL
+
+def named : String := run_io return ((← IO.getEnv "ELAN_TOOLCHAIN").getD "none").map fun c => if c.isAlphanum then c else '_'
+def own : String := Lean.versionString.map fun c => if c.isAlphanum then c else '_'
+
+package patch
+lean_lib A where roots := #[.mkSimple s!"Of_{named}", .mkSimple s!"Own_{own}"]
+LEAN
+cp -r patch/a patch/b
+# patches PATH: the roots that `lake` finds missing, for each patch in turn.
+patches() {
+  for dir in a b a; do
+    for patch in $(awk '!/^[[:space:]]*(#|$)/ {print $1}' "$repo/leap/lean-meta/lean-patches.tsv"); do
+      echo "leanprover/lean4:v$patch" > patch/$dir/lean-toolchain
+      echo "$dir $patch"
+      (cd patch/$dir && lake build A 2>&1 || true) | grep -oE '(Of|Own)_[A-Za-z0-9_]+' | sort -u
+    done
+  done
+}
+patches > stock
+[ "$(grep -c '^O' stock)" -gt 0 ] || { cat stock; exit 1; }
+rm -rf patch/*/.lake
+(PATH=$work:$PATH; patches) > actual
+diff -u stock actual
