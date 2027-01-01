@@ -114,8 +114,8 @@ enum Form {
     StrAtEnd,
     RefGet,
     RefTake,
-    /// `ST.Prim.Ref.put` into a cell of the current cell context, which takes the value as it is.
-    RefPut,
+    /// `ST.Prim.Ref.set` into a cell of the current cell context, which takes the value as it is.
+    RefSet,
     /// `ST.Prim.Ref.swap` on a cell of the current cell context, returning its previous value.
     RefSwap,
     /// `Lean.Expr.eqv` / `Lean.Expr.equal`: pointer equality and non-external hash inequality inline.
@@ -217,7 +217,7 @@ impl Form {
             Form::LevelMkData => "-o--",
             Form::ArrayPop => "-o",
             Form::Push => "-oo",
-            Form::RefPut | Form::RefSwap => "--bo-",
+            Form::RefSet | Form::RefSwap => "--bo-",
             Form::RefMk => "--o-",
             Form::ArrayPropagateMark => "--bo",
             Form::ExprVar { .. } => "o",
@@ -334,7 +334,7 @@ fn inline_form(name: &str, nargs: usize) -> Option<Form> {
         Bi::NameEq if nargs == 2 => Form::NameEq,
         Bi::RefGet if nargs == 4 => Form::RefGet,
         Bi::RefTake if nargs == 4 => Form::RefTake,
-        Bi::RefPut if nargs == 5 => Form::RefPut,
+        Bi::RefSet if nargs == 5 => Form::RefSet,
         Bi::RefSwap if nargs == 5 => Form::RefSwap,
         Bi::Push if nargs == 3 => Form::Push,
         Bi::Set { usize } if nargs >= 4 => Form::Set { usize },
@@ -2388,7 +2388,7 @@ impl Fun<'_> {
                 self.line(&format!("{c} = and i1 {e}, {inb}"));
                 c
             }
-            Form::RefTake | Form::RefPut | Form::RefSwap => {
+            Form::RefTake | Form::RefSet | Form::RefSwap => {
                 // A cell of this thread with a context word, then that word against the host's current context.
                 let rc = self.load_rc(&vs[2]);
                 let local = self.t();
@@ -2457,7 +2457,7 @@ impl Fun<'_> {
                 self.line(&format!("store i64 {vi}, ptr {pj}"));
                 vs[1].clone()
             }
-            Form::RefPut => {
+            Form::RefSet => {
                 let p = self.at(&vs[2], layout::CELL_VALUE);
                 let old = self.t();
                 self.line(&format!("{old} = load i64, ptr {p}"));

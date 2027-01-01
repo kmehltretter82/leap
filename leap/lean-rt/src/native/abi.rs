@@ -101,7 +101,7 @@ pub struct NativeCtx {
     /// free list holds what freeing it left (`obj::heap_check`).
     pub pop_check: unsafe extern "C" fn(u64, u64),
     /// The host's current cell context (`Host::cell_context`), set for each entry into native code: a cell of that
-    /// context takes a value as it is (`ST.Prim.Ref.put`'s inline form), any other converts it.
+    /// context takes a value as it is (`ST.Prim.Ref.set`'s inline form), any other converts it.
     pub cell_context: std::cell::Cell<*const usize>,
     /// The runtime thread's count of objects whose address Lean code took (`obj::addr_uses`), which native code's
     /// inline `ptrAddrUnsafe` increments.

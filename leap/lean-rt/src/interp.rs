@@ -5925,8 +5925,8 @@ mod tests {
                 assert_eq!(cell.borrow().cell_value_addr(), if take { 0 } else { value_addr });
                 assert_eq!(result.borrow().ref_count(), if take { 1 } else { 2 });
                 if take {
-                    let put = crate::prims::sys::ref_put::<TestHost>();
-                    (put.imp)(&mut rt, &[0, 0, cell.borrow().addr() as u64, bx(41) as u64, 0]).unwrap();
+                    let set = crate::prims::sys::ref_set_prim::<TestHost>();
+                    (set.imp)(&mut rt, &[0, 0, cell.borrow().addr() as u64, bx(41) as u64, 0]).unwrap();
                     assert_eq!(cell.borrow().cell_value_addr(), bx(41) as usize);
                 }
                 drop((result, cell));
@@ -6014,10 +6014,34 @@ mod tests {
         assert!(state.quiesced());
         assert_eq!(taken.borrow().addr(), value_addr);
         assert_eq!(cell.borrow().cell_value_addr(), 0);
-        let put = crate::prims::sys::ref_put::<TestHost>();
-        (put.imp)(&mut owner, &[0, 0, cell.borrow().addr() as u64, bx(41) as u64, 0]).unwrap();
+        let set = crate::prims::sys::ref_set_prim::<TestHost>();
+        (set.imp)(&mut owner, &[0, 0, cell.borrow().addr() as u64, bx(41) as u64, 0]).unwrap();
         owner.clear_shared_refs();
         drop((taken, cell));
+    }
+
+    #[test]
+    fn shared_reference_set_can_replace_or_refill() {
+        let mut rt = Rt::new(TestHost);
+        let take = crate::prims::sys::ref_take::<TestHost>().imp;
+        let set = crate::prims::sys::ref_set_prim::<TestHost>().imp;
+        let old = Obj::string("old");
+        let cell = Obj::new_cell(old.clone());
+        cell.mark_mt();
+        let r = cell.borrow().addr() as u64;
+        for empty in [true, false] {
+            if empty {
+                let taken = obj_word(take(&mut rt, &[0, 0, r, 0]).unwrap());
+                assert!(taken.borrow().same(old.borrow()));
+                assert_eq!(cell.borrow().cell_value_addr(), 0);
+            }
+            let value = Obj::string("new");
+            let result = set(&mut rt, &[0, 0, r, value.clone().into_raw() as u64, 0]).unwrap();
+            assert_eq!(result, bx(0) as u64);
+            assert!(cell.borrow().read_ref_cell(false).borrow().same(value.borrow()));
+            assert!(rt.taken.is_empty());
+        }
+        assert!(old.borrow().is_sole_reference());
     }
 
     #[test]
@@ -6114,16 +6138,18 @@ mod tests {
                 for fail in [false, true] {
                     let mut rt = Rt::new(Retaining { calls: 0, fail });
                     rt.trace = trace;
-                    let put = crate::prims::sys::ref_put::<Retaining>();
-                    rt.prim("ST.Prim.Ref.put", put.imp, Own::Typed(put.sig));
-                    let put = named(&mut rt, "ST.Prim.Ref.put");
-                    rt.fns[put as usize].head = Some(DeclHead::new(rt.fns[put as usize].name(), (0..5).map(|x| Param { x, borrow: x != 3,
+                    let set = crate::externs::table::<Retaining>().into_iter()
+                        .find(|e| e.symbol == "lean_st_ref_set").unwrap();
+                    assert_eq!(set.lean, "ST.Prim.Ref.set");
+                    rt.prim(set.lean, set.imp, set.own);
+                    let set = named(&mut rt, "ST.Prim.Ref.set");
+                    rt.fns[set as usize].head = Some(DeclHead::new(rt.fns[set as usize].name(), (0..5).map(|x| Param { x, borrow: x != 3,
                             ty: if matches!(x, 2 | 3) { Ty::Object } else { Ty::Erased } }).collect(), Ty::Object, None).into());
                     let f = ir(&mut rt, "write_reference", 2, vec![], vec![]);
                     rt.fns[f as usize].head.as_mut().unwrap().params[1].borrow = false;
                     rt.fns[f as usize].head.as_mut().unwrap().params[1].ty = Ty::Object;
                     let code = Code { params: vec![0, 1], nvars: 3, jps: vec![], body: Block {
-                        instrs: vec![Instr::VDecl(2, Ty::Object, Expr::Fap(put,
+                        instrs: vec![Instr::VDecl(2, Ty::Object, Expr::Fap(set,
                             vec![Arg::Erased, Arg::Erased, Arg::Var(0), Arg::Var(1), Arg::Erased]))],
                         term: Box::new(Term::Ret(Arg::Var(2))),
                     }};
@@ -6136,10 +6162,7 @@ mod tests {
                     let cell = Obj::new_cell_in(REF, old.clone(), Obj::scalar(0), context);
                     if persistent {
                         cell.borrow().header().unwrap().rc.store(0, std::sync::atomic::Ordering::Relaxed);
-                        if !fail {
-                            old.mark_mt();
-                            drop(cell.borrow().read_ref_cell(true));
-                        }
+                        old.mark_mt();
                     }
                     let result = rt.call(f, &[cell.borrow().addr() as u64, value.clone().into_raw() as u64]);
                     assert_eq!(result.is_err(), escaped && fail);

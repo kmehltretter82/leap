@@ -4558,7 +4558,7 @@ mod tests {
                 for _ in 0..200 {
                     let previous = reference.borrow().read_ref_cell(true);
                     assert!(matches!(previous.borrow().str(), "first" | "third"));
-                    reference.borrow().put_shared_ref(Obj::string("second"));
+                    reference.borrow().set_shared_ref(Obj::string("second"));
                     let previous = reference.borrow().swap_shared_ref(Obj::string("third"));
                     assert_eq!(previous.borrow().str(), "second");
                 }
@@ -5964,20 +5964,21 @@ impl<'a> Ref<'a> {
             if !value.is_null() {
                 if !take {
                     inc_n(value, 1);
-                    let empty = payload.swap(value, Ordering::Release);
-                    assert!(empty.is_null(), "the shared reference is empty until its reader restores it");
+                    // In Lean 4.34 a concurrent set can fill the slot before get restores it.
+                    let old = payload.swap(value, Ordering::AcqRel);
+                    if !old.is_null() { drop(Obj::<Any>(old, std::marker::PhantomData)); }
                 }
                 return Obj(value, std::marker::PhantomData);
             }
             std::hint::spin_loop();
         }
     }
-    /// Store `value` into an empty shared `REF` cell after `take`.
-    pub fn put_shared_ref(self, value: Obj) {
+    /// Replace a shared `REF` cell's value or fill a cell emptied by `take`.
+    pub fn set_shared_ref(self, value: Obj) {
         assert!(matches!(self.object_kind(), ObjKind::Ref), "a reference cell");
         value.mark_mt();
-        assert!(self.cell_val_atomic().compare_exchange(ptr::null_mut(), value.into_raw(), Ordering::Release, Ordering::Relaxed).is_ok(),
-            "put on a shared reference requires taking its old value");
+        let old = self.cell_val_atomic().swap(value.into_raw(), Ordering::AcqRel);
+        if !old.is_null() { drop(Obj::<Any>(old, std::marker::PhantomData)); }
     }
     /// Atomically replace a full shared `REF` cell's value, transferring the previous reference to the caller.
     pub fn swap_shared_ref(self, value: Obj) -> Obj {
