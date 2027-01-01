@@ -18,7 +18,7 @@ fn main() {
     let uv = tc.join("lib/libuv.a");
     std::fs::copy(&uv, out.join("libuv.a")).unwrap_or_else(|e| panic!("{}: {e}", uv.display()));
 
-    // Lean 4.34 runs CaDiCaL as an executable. There is no cadical.cpp.o in this runtime.
+    // Lean 4.33 runs CaDiCaL as an executable. There is no cadical.cpp.o in this runtime.
     println!("cargo:rustc-link-search=native={}", out.display());
     let gnu_ld = std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64")
         && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux");

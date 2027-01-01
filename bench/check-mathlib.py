@@ -7,9 +7,9 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 META = ROOT / "leap/lean-meta"
-VERSION = "4.34.1"
-LEAN = "5045d0056413266e57c625dcd7c365b10e377c52"
-MATHLIB = "d13f23b723b8a846827a245b89c10fc7d3f11612"
+VERSION = "4.33.1"
+LEAN = "819816b2e0a3bf405af45ae5c7af2491d8f5bee6"
+MATHLIB = "0df444a360eaa60ab8c11dca51a86af692955474"
 
 
 def git(path, *args):

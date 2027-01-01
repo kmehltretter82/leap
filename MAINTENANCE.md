@@ -1,20 +1,23 @@
-# Lean 4.34 maintenance
+# Lean 4.33 maintenance
 
-This experimental branch starts from this fork's 4.35 merge `013887e4f4`
-and targets [Lean 4.34.1](https://lean-lang.org/doc/reference/latest/releases/v4.34.1/)
-with Mathlib v4.34.1. The patch release includes runtime fixes. Merge shared fixes
-from the 4.35 line, reviewing the target version, generated bindings, native runtime and
-cache format each time. The upstream release catalog and the kernel verification
-project's own pins stay independent of the target.
+This experimental branch starts from this fork's Lean 4.34.1 port at
+`e5f8e91ded`. Its target is [Lean v4.33.1](https://github.com/leanprover/lean4/commit/819816b2e0a3bf405af45ae5c7af2491d8f5bee6)
+with [Mathlib v4.33.1](https://github.com/leanprover-community/mathlib4/commit/0df444a360eaa60ab8c11dca51a86af692955474).
+Verify the exact revision and every dependency in Mathlib's manifest with
+the check below. Merge shared fixes from the 4.34 branch while keeping
+the target-specific pins, generated interfaces and cache identities separate.
 
-The branch changes the LeapMeta and benchmark fixture pins. In
-[Core.Context](https://github.com/leanprover/lean4/blob/v4.34.1/src/Lean/CoreM.lean#L201-L230),
-the fields are stored directly in a single object. In
-[Command.State](https://github.com/leanprover/lean4/blob/v4.34.1/src/Lean/Elab/Command.lean#L24-L36),
-the final field is `prevLinterStates`. Recheck the hand-adapted views with the LeapMeta
-generator before using this branch. The C header starts with [Lean 4.34.1's header](https://github.com/leanprover/lean4/blob/v4.34.1/src/include/lean/lean.h)
-and keeps the same changes for cooperative tasks as the 4.35 branch.
-No support for 4.34.0 is implied.
+The C header follows [Lean 4.33.1](https://github.com/leanprover/lean4/blob/v4.33.1/src/include/lean/lean.h)
+with Leap's cooperative task handling. Leap links its own mimalloc and
+retains the size check that sends large allocations to `mi_malloc`.
+The version header keeps the x86-64 platform template that Leap replaces
+with the actual target when it writes a project's headers.
+
+Before using this branch, regenerate and compare the Lean bindings, check the
+runtime identity on the target platform and record the actual 4.33.1 artifact
+format hashes from the fixture tests. Until then the recorded hashes are
+those of the preceding port. Keep the 4.34.1 and 4.33.1 build directories,
+dependency sets and caches separate.
 
 ## Checks
 
