@@ -83,6 +83,13 @@ sources before building a project with that Leap.
 
 ## Bootstrapping the support code
 
+The [seed build](bench/lanes/leap-seed.sh) first creates a temporary LeapMeta runtime
+over the rebuilt core. The bootstrap images can assign different names to private
+specializations, so [this first pass](bench/lanes/bootstrap-leapmeta.py) generates
+them locally. The second pass runs with the regular specialization cache and
+compares both modules against the reference build. Only that checked set goes
+into the release.
+
 After a change to the binding lists, build the matching support modules first.
 `LeapMeta` imports `LeapMeta.CompilerWorklists` and Lean's own modules. The
 generator `Views.lean` imports Lean and loads `LeapMeta` at run time. Both
