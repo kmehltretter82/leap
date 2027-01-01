@@ -42,7 +42,6 @@ Lean.Core.Context
 Lean.TransformStep
 Lean.Meta.Sym.AlphaShareCommon.Context as AlphaShareContext
 _private.Lean.Meta.Sym.AlphaShareCommon.0.Lean.Meta.Sym.State as AlphaShareState
-_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.ProofOrDecidableResult as ProofOrDecidableResult
 EStateM.Result as StateResult
 Lean.Meta.Match.MatcherInfo as MatcherInfo
 Lean.Meta.Match.Pattern as MatchPattern
@@ -58,7 +57,6 @@ Lean.Elab.MacroStackElem
 Lean.LBool
 Lean.NameGenerator
 Lean.Compiler.LCNF.CompilerM.State as CompilerMState
-_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.QuickResult as QuickResult
 Lean.Meta.Config as MetaConfig
 Lean.Meta.ConfigWithKey as MetaConfigWithKey
 Lean.Meta.DiscrTree.Key as DiscrKey
