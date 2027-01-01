@@ -1,5 +1,5 @@
 //! Lean's auxiliary constructions of an inductive type from its recursor (`Lean.Meta.Constructions`): `casesOn`
-//! (Lean's `mkCasesOn`, through the projections for a structure-like proposition), `recOn` (`mkRecOn`) and
+//! (Lean's `mkCasesOnImp`), `recOn` (`mkRecOn`) and
 //! `ctorIdx` (`mkCtorIdx`), `ctorElimType`, `ctorElim` and each constructor's `elim` (`mkCtorElim`), and
 //! `noConfusionType` (`mkNoConfusionType`), `noConfusion` (`mkNoConfusionCoreImp`) and each constructor's
 //! `noConfusion` (`mkNoConfusionCtors`), and `below`/`brecOn` (`mkBelow`, `mkBRecOn`).
@@ -54,53 +54,6 @@ impl<C: Core> Elab<C> {
         Ok((rec, nparams as usize, nmotives as usize, nminors as usize, nindices as usize))
     }
 
-    /// Lean's `isCasesOnViaProjs`: `ind` is a structure-like proposition (one constructor, no indices, not
-    /// recursive) that eliminates into every universe, so its fields are proofs its projections give.
-    fn is_cases_on_via_projs(&mut self, ind: Name) -> R<bool> {
-        let Some(c) = self.m.env_get(ind).cloned() else { return Ok(false) };
-        let Kind::Induct { nindices, ctors, is_rec, .. } = c.kind else { return Ok(false) };
-        if ctors.len() != 1 || nindices != 0 || is_rec {
-            return Ok(false);
-        }
-        if self.type_former_level(c.ty)? != Some(crate::level::LevelStore::ZERO) {
-            return Ok(false);
-        }
-        // Large elimination: the recursor has a universe of its own for the motive.
-        let rec_name = self.m.st().names.str(ind, "rec");
-        Ok(self.m.env_get(rec_name).is_some_and(|r| r.lparams.len() > c.lparams.len()))
-    }
-
-    /// Lean's `mkCasesOnViaProjs?`: `I.casesOn` of a structure-like proposition, its minor premise applied to the
-    /// projections of the major premise; parameters, motive, major premise, minor premise.
-    fn mk_cases_on_via_projs(&mut self, ind: Name) -> R<Const> {
-        let (rec, np, _, _, _) = self.recursor(ind)?;
-        let Some(Kind::Induct { ctors, .. }) = self.m.env_get(ind).map(|c| c.kind.clone()) else { unreachable!("an inductive type") };
-        let Some(Kind::Ctor { nfields, .. }) = self.m.env_get(ctors[0]).map(|c| c.kind.clone()) else { unreachable!("a constructor") };
-        let lctx = self.m.lctx();
-        let mut xs = Vec::new();
-        let mut t = rec.ty;
-        for _ in 0..np + 2 {
-            let E::Pi(x, bi, d, b) = self.m.st_ref().get(t) else { unreachable!("the recursor's binders") };
-            let h = self.m.push_local(x, d, None, bi, false);
-            xs.push(h);
-            t = self.m.st().instantiate1(b, h);
-        }
-        let E::Pi(mn, mbi, self_ty, _) = self.m.st_ref().get(t) else { unreachable!("the major premise") };
-        let major = self.m.push_local(mn, self_ty, None, mbi, false);
-        let motive = xs[np];
-        let minor = xs[np + 1];
-        let fields: Vec<Expr> = (0..nfields).map(|i| self.m.st().proj(ind, i, major)).collect();
-        let mut ys = xs[..np].to_vec();
-        ys.extend([motive, major, minor]);
-        let body = self.m.st().app(motive, major);
-        let ty = self.m.mk_forall(&ys, body)?;
-        let app = self.m.st().apps(minor, &fields);
-        let value = self.m.mk_lambda(&ys, app)?;
-        self.m.set_lctx(lctx);
-        let name = self.m.st().names.str(ind, "casesOn");
-        Ok(Const { name, lparams: rec.lparams.clone(), ty, kind: Kind::Def { value, hints: Hints::Abbrev, all: Block::Alone, partial: false }, unsafe_: rec.unsafe_ })
-    }
-
     /// The C++ constructions' `local_ctx::mk_pi`/`mk_lambda` over local declarations `xs`: binder types abstracted as
     /// they are, where `mkBinding` (`mk_lambda`, `mk_forall`) head-beta-reduces them.
     fn lctx_binding(&mut self, lambda: bool, xs: &[Expr], e: Expr) -> Expr {
@@ -119,9 +72,6 @@ impl<C: Core> Elab<C> {
     /// Lean's `mkCasesOn`: `I.casesOn`, the recursor of `ind` on one motive with its minor premises' inductive
     /// hypotheses dropped, its indices and major premise before the minor premises.
     pub fn mk_cases_on(&mut self, ind: Name) -> R<Const> {
-        if self.is_cases_on_via_projs(ind)? {
-            return self.mk_cases_on_via_projs(ind);
-        }
         let (rec, np, nmotives, nminors, nindices) = self.recursor(ind)?;
         let Some(Kind::Induct { ctors, .. }) = self.m.env_get(ind).map(|c| c.kind.clone()) else {
             return err("not an inductive type");
@@ -220,16 +170,8 @@ impl<C: Core> Elab<C> {
         Ok(Const { name, lparams: rec.lparams.clone(), ty, kind: Kind::Def { value, hints: Hints::Abbrev, all: Block::Alone, partial: false }, unsafe_: rec.unsafe_ })
     }
 
-    /// Lean's `mkRecOn`: `I.recOn`, the recursor of `ind` with its minor premises after its major premise; for a
-    /// structure-like proposition, its `casesOn` (`mkRecOnViaCasesOn?`).
+    /// Lean's `mkRecOn`: reorder the recursor's minor premises after its major premise.
     pub fn mk_rec_on(&mut self, ind: Name) -> R<Const> {
-        if self.is_cases_on_via_projs(ind)? {
-            let c = self.mk_cases_on_via_projs(ind)?;
-            let us: Vec<Level> = c.lparams.iter().map(|&p| self.m.st().lv.param(p)).collect();
-            let value = self.m.st().cnst(c.name, &us);
-            let name = self.m.st().names.str(ind, "recOn");
-            return Ok(Const { name, lparams: c.lparams, ty: c.ty, kind: Kind::Def { value, hints: Hints::Abbrev, all: Block::Alone, partial: false }, unsafe_: c.unsafe_ });
-        }
         let (rec, np, nmotives, nminors, nindices) = self.recursor(ind)?;
         let lctx = self.m.lctx();
         let (xs, body) = self.telescope_locals(rec.ty);
