@@ -149,15 +149,15 @@ impl Version {
             history.branches.entry(branch.writes.as_ptr()).or_insert_with(|| {
                 let mut index = Index::default();
                 for (pos, write) in branch.writes.iter().enumerate().rev() {
-                    index.add(write.variable(), pos);
+                    index.add(write.place(), pos);
                 }
                 (branch.writes.clone(), index)
             });
         }
         history.sync(m);
         for pos in (from..history.floor).rev() {
-            if let Some(var) = undo_variable(&m.trail[pos]) {
-                history.live.add(var, pos);
+            if let Some(place) = undo_place(&m.trail[pos]) {
+                history.live.add(place, pos);
             }
         }
         history.floor = history.floor.min(from);
@@ -175,15 +175,15 @@ impl Version {
         while let (Some(a), Some(b)) = (ours.last(), theirs.last()) && Rc::ptr_eq(&a.writes, &b.writes) {
             joined = true;
             let (from, to) = (a.start.min(b.start), a.start.max(b.start));
-            out.extend(a.writes[from..to].iter().map(Change::variable));
+            out.extend(a.writes[from..to].iter().map(|write| write.place().0));
             (ours.pop(), theirs.pop());
             if from != to { break; }
         }
         if !joined {
-            out.extend(m.trail[our_end.min(their_end)..our_end.max(their_end)].iter().filter_map(undo_variable));
+            out.extend(m.trail[our_end.min(their_end)..our_end.max(their_end)].iter().filter_map(undo_place).map(|place| place.0));
         }
         for branch in ours.iter().chain(&theirs) {
-            out.extend(branch.writes[branch.start..].iter().map(Change::variable));
+            out.extend(branch.writes[branch.start..].iter().map(|write| write.place().0));
         }
         out.sort_unstable();
         out.dedup();
@@ -208,25 +208,49 @@ pub(crate) enum Variable {
     Level(u32),
 }
 
-fn undo_variable(undo: &Undo) -> Option<Variable> {
+/// What a write sets of its variable. A whole declaration includes the kind and the user name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Assignment,
+    Delayed,
+    Kind,
+    UserName,
+    Declaration,
+}
+
+fn undo_place(undo: &Undo) -> Option<(Variable, Field)> {
     Some(match *undo {
-        Undo::Assign(i) | Undo::SetAssignment(i, _, _) | Undo::Reassign(i, _, _, _)
-        | Undo::Delayed(i, _) | Undo::Kind(i, _) | Undo::UserName(i, _) | Undo::Redeclare(i, _) => Variable::Expr(i),
-        Undo::LAssign(i, _) | Undo::LReassign(i, _) | Undo::LRedeclare(i, _) => Variable::Level(i),
+        Undo::Assign(i) | Undo::SetAssignment(i, _, _) | Undo::Reassign(i, _, _, _) => (Variable::Expr(i), Field::Assignment),
+        Undo::Delayed(i, _) => (Variable::Expr(i), Field::Delayed),
+        Undo::Kind(i, _) => (Variable::Expr(i), Field::Kind),
+        Undo::UserName(i, _) => (Variable::Expr(i), Field::UserName),
+        Undo::Redeclare(i, _) => (Variable::Expr(i), Field::Declaration),
+        Undo::LAssign(i, _) | Undo::LReassign(i, _) => (Variable::Level(i), Field::Assignment),
+        Undo::LRedeclare(i, _) => (Variable::Level(i), Field::Declaration),
         Undo::Zeta(..) => return None,
     })
 }
 
+/// The positions of the writes to each field of a variable, the last one first.
 #[derive(Default)]
-struct Index(FxHashMap<Variable, smallvec::SmallVec<[usize; 2]>>);
+struct Index(FxHashMap<Variable, smallvec::SmallVec<[(Field, smallvec::SmallVec<[usize; 2]>); 1]>>);
 
 impl Index {
-    fn add(&mut self, variable: Variable, pos: usize) {
-        self.0.entry(variable).or_default().push(pos);
+    fn add(&mut self, (variable, field): (Variable, Field), pos: usize) {
+        let fields = self.0.entry(variable).or_default();
+        match fields.iter_mut().find(|f| f.0 == field) {
+            Some((_, writes)) => writes.push(pos),
+            None => fields.push((field, smallvec::smallvec![pos])),
+        }
     }
 
-    fn writes(&self, variable: Variable, from: usize) -> impl Iterator<Item = usize> {
-        self.0.get(&variable).into_iter().flatten().copied().take_while(move |&pos| pos >= from)
+    /// The first write at `from` or after it to each field of `variable`, the last one first: undone in this order, they
+    /// leave what the variable was at `from`, however many writes came later.
+    fn first_writes(&self, variable: Variable, from: usize) -> smallvec::SmallVec<[usize; 4]> {
+        let mut out: smallvec::SmallVec<[usize; 4]> = self.0.get(&variable).into_iter().flatten()
+            .filter_map(|(_, writes)| writes[..writes.partition_point(|&pos| pos >= from)].last().copied()).collect();
+        out.sort_unstable_by(|a, b| b.cmp(a));
+        out
     }
 }
 
@@ -280,11 +304,12 @@ pub(super) struct Indexed<'a> {
 }
 
 impl Indexed<'_> {
-    fn changes<'a>(&'a self, m: &'a Meta, variable: Variable) -> impl Iterator<Item = Change> + 'a {
-        let live = self.history.live.writes(variable, self.from).filter_map(|pos| Change::before(&m.trail[pos]));
+    /// The changes that lead from the engine's state to the version's, at most one per field of `variable` and branch.
+    pub(super) fn changes<'a>(&'a self, m: &'a Meta, variable: Variable) -> impl Iterator<Item = Change> + 'a {
+        let live = self.history.live.first_writes(variable, self.from).into_iter().filter_map(|pos| Change::before(&m.trail[pos]));
         let branches = self.branches.iter().rev().flat_map(move |branch| {
             let (_, index) = &self.history.branches[&branch.writes.as_ptr()];
-            index.writes(variable, branch.start).map(|pos| branch.writes[pos].clone())
+            index.first_writes(variable, branch.start).into_iter().map(|pos| branch.writes[pos].clone())
         });
         live.chain(branches)
     }
@@ -329,7 +354,7 @@ impl Indexed<'_> {
 }
 
 #[derive(Clone)]
-enum Change {
+pub(super) enum Change {
     Assignment(u32, Option<Expr>),
     LevelAssignment(u32, Option<Level>),
     Delayed(u32, Option<Delayed>),
@@ -340,11 +365,15 @@ enum Change {
 }
 
 impl Change {
-    fn variable(&self) -> Variable {
+    fn place(&self) -> (Variable, Field) {
         match *self {
-            Self::Assignment(i, _) | Self::Delayed(i, _) | Self::Kind(i, _)
-            | Self::UserName(i, _) | Self::Decl(i, _) => Variable::Expr(i),
-            Self::LevelAssignment(i, _) | Self::LevelDepth(i, _) => Variable::Level(i),
+            Self::Assignment(i, _) => (Variable::Expr(i), Field::Assignment),
+            Self::Delayed(i, _) => (Variable::Expr(i), Field::Delayed),
+            Self::Kind(i, _) => (Variable::Expr(i), Field::Kind),
+            Self::UserName(i, _) => (Variable::Expr(i), Field::UserName),
+            Self::Decl(i, _) => (Variable::Expr(i), Field::Declaration),
+            Self::LevelAssignment(i, _) => (Variable::Level(i), Field::Assignment),
+            Self::LevelDepth(i, _) => (Variable::Level(i), Field::Declaration),
         }
     }
 

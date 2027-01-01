@@ -123,11 +123,15 @@ impl TacticVersion {
     /// before it reached: what a version adds to the one before is all there is to do for it.
     pub(crate) fn project(&self, m: &mut Meta, history: &mut History, roots: Vec<Expr>, locals: &[Ctx]) -> TacticVariables {
         let History { versions, dependencies, reached } = history;
-        if reached.as_ref().is_none_or(|r| r.owner != self.owner || r.root_state_id != m.root_state_id()) {
+        if reached.as_ref().is_none_or(|r| r.owner != self.owner || r.root_state_id != m.root_state_id() || r.foreign_use) {
             *reached = Some(Reached::new(m, self.owner));
         }
         let reached = reached.as_mut().expect("the reached variables");
         reached.move_to(self, m, versions, dependencies);
+        if reached.foreign_use {
+            *reached = Reached::new(m, self.owner);
+            reached.move_to(self, m, versions, dependencies);
+        }
         for e in roots {
             reached.walk.term(dependencies, m, e);
         }
@@ -180,6 +184,11 @@ pub(crate) struct History {
 }
 
 impl History {
+    /// Forget what earlier versions reached: the next one has only what its own roots reach.
+    pub(crate) fn restart(&mut self) {
+        self.reached = None;
+    }
+
     pub(crate) fn term_references(&mut self, m: &impl Core, e: Expr) -> &[Reference] {
         self.dependencies.term(m, e)
     }
@@ -204,6 +213,10 @@ struct Reached {
     /// Reached variables that the last version does not have yet.
     later: (BTreeSet<u32>, BTreeSet<u32>),
     walk: ReferenceWalk,
+    /// Whether a variable of another declaration is among them with an assignment that mentions local variables, in
+    /// which the unused-variables linter finds their uses. Only the states whose own roots reach it may have it, so the
+    /// next one starts afresh.
+    foreign_use: bool,
     /// The bindings read so far.
     #[cfg(test)]
     reads: usize,
@@ -221,12 +234,13 @@ impl Reached {
         }).collect();
         Self {
             owner, root_state_id: m.root_state_id(), version, fvar_assignments,
-            exprs: Default::default(), levels: Default::default(), later: Default::default(), walk: Default::default(),
+            exprs: Default::default(), levels: Default::default(), later: Default::default(), walk: Default::default(), foreign_use: false,
             #[cfg(test)]
             reads: 0,
         }
     }
 
+    /// Continue at version `to`.
     fn move_to(&mut self, to: &TacticVersion, m: &Meta, versions: &mut VersionHistory, dependencies: &mut Dependencies) {
         while let Some(&(i, _)) = self.exprs.get_max() && i >= to.exprs {
             self.exprs.remove(&i);
@@ -244,10 +258,9 @@ impl Reached {
             self.later.1.pop_first();
             self.walk.pending.push(Variable::Level(i));
         }
-        if self.version == to.version { return; }
         let written = self.version.written_between(&to.version, m);
         self.version = to.version.clone();
-        if written.is_empty() { return; }
+        if written.is_empty() && self.walk.pending.is_empty() { return; }
         let indexed = to.version.indexed(m, versions);
         for variable in written {
             match variable {
@@ -267,6 +280,7 @@ impl Reached {
                 Variable::Level(i) => if self.levels.contains_key(&i) { self.read_level(i, m, &indexed, dependencies); },
             }
         }
+        self.read_pending(to, m, &indexed, dependencies);
     }
 
     fn read_pending(&mut self, at: &TacticVersion, m: &Meta, indexed: &Indexed<'_>, dependencies: &mut Dependencies) {
@@ -287,6 +301,7 @@ impl Reached {
         let (decl, value, delayed) = indexed.expr(m, i);
         let binding = ExprBinding { decl, value, delayed };
         if self.exprs.get(&i).is_some_and(|known| **known == binding) { return value; }
+        self.foreign_use |= value.is_some_and(|e| m.st.ex.has_fvar(e)) && !m.tactic_owns(self.owner, i);
         if binding.decl.declared() {
             self.walk.term(dependencies, m, binding.decl.ty);
             self.walk.local(dependencies, m, binding.decl.lctx);
@@ -830,6 +845,82 @@ mod tests {
         assert!(reads[2] - reads[1] <= 4);
     }
 
+    /// The variable of a nested declaration, reached while it was unassigned, is not in a later state of the outer one
+    /// that doesn't reach it, once its assignment mentions a local variable.
+    #[test]
+    fn nested_assignments_are_only_in_states_that_reach_them() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let prop = m.st.prop();
+        let local = m.push_local_raw(crate::name::Name::ANON, prop, None, crate::expr::BI::Default);
+        let goal = m.new_mvar(prop, MKind::Natural);
+        let outer = m.enter_tactic_scope();
+        let nested = m.new_mvar(prop, MKind::Natural);
+        let E::MVar(n) = m.st.get(nested) else { unreachable!() };
+        m.leave_tactic_scope(outer);
+        let before = TacticVersion::capture(&mut m);
+        m.assign(n, local);
+        let after = TacticVersion::capture(&mut m);
+        let mut history = History::default();
+        let mut project = |v: &TacticVersion, root| v.project(&mut m, &mut history, vec![root], &[]);
+        assert_eq!(project(&before, nested).exprs[&n].value, None);
+        let unrelated = project(&after, goal);
+        assert!(!unrelated.exprs.contains_key(&n) && unrelated.fvar_assignments.is_empty());
+        assert_eq!(project(&after, nested).exprs[&n].value, Some(local));
+        // Nor does it stay for the next roots, of the same version or a later one.
+        assert!(!project(&after, goal).exprs.contains_key(&n));
+        assert_eq!(project(&after, nested).exprs[&n].value, Some(local));
+        assert!(!project(&before, goal).exprs.contains_key(&n));
+    }
+
+    /// The other way round: a state of the nested declaration that doesn't reach the outer one's variable.
+    #[test]
+    fn outer_assignments_are_only_in_nested_states_that_reach_them() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let prop = m.st.prop();
+        let local = m.push_local_raw(crate::name::Name::ANON, prop, None, crate::expr::BI::Default);
+        let outer = m.new_mvar(prop, MKind::Natural);
+        let E::MVar(o) = m.st.get(outer) else { unreachable!() };
+        m.enter_tactic_scope();
+        let goal = m.new_mvar(prop, MKind::Natural);
+        let before = TacticVersion::capture(&mut m);
+        m.assign(o, local);
+        let after = TacticVersion::capture(&mut m);
+        let mut history = History::default();
+        let mut project = |v: &TacticVersion, root| v.project(&mut m, &mut history, vec![root], &[]);
+        assert_eq!(project(&before, outer).exprs[&o].value, None);
+        assert!(!project(&after, goal).exprs.contains_key(&o));
+        assert_eq!(project(&after, outer).exprs[&o].value, Some(local));
+        let unrelated = project(&after, goal);
+        assert!(!unrelated.exprs.contains_key(&o) && unrelated.fvar_assignments.is_empty());
+    }
+
+    /// A variable that every step writes again is read by its first write after the version, not by all later ones,
+    /// also in a branch that was rolled back.
+    #[test]
+    fn a_variable_written_often_is_read_once() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let prop = m.st.prop();
+        let e = m.new_mvar(prop, MKind::Natural);
+        let E::MVar(i) = m.st.get(e) else { unreachable!() };
+        let branch = m.save();
+        let values = [prop, e];
+        let kinds = [MKind::Synthetic, MKind::Natural];
+        let versions: Vec<_> = (0..400).map(|k| {
+            m.set_assignment_opt(i, Some(values[k % 2]));
+            m.set_kind(i, kinds[k % 2]);
+            TacticVersion::capture(&mut m)
+        }).collect();
+        let mut history = History::default();
+        for rolled_back in [false, true] {
+            if rolled_back { m.restore(branch.clone()); }
+            for (k, v) in versions.iter().enumerate() {
+                assert!(v.version.indexed(&m, &mut VersionHistory::default()).changes(&m, Variable::Expr(i)).count() <= 2);
+                let binding = v.project(&mut m, &mut history, vec![e], &[]).exprs[&i].clone();
+                assert_eq!((binding.value, binding.decl.kind), (Some(values[k % 2]), kinds[k % 2]));
+            }
+        }
+    }
+
     /// Versions along many branches, projected in any order, have the bindings of their own state, and everything that
     /// a projection of its own reaches.
     #[test]
@@ -856,7 +947,7 @@ mod tests {
             if ids.len() < 3 { fresh(&mut m, &mut ids, prop); }
             let i = ids[random(ids.len())];
             let other = m.st.mvar(ids[random(ids.len())]);
-            match random(12) {
+            match random(14) {
                 0 | 1 => {
                     let u = m.new_lmvar();
                     let LNode::MVar(l) = m.st.lv.get(u) else { unreachable!() };
@@ -877,6 +968,8 @@ mod tests {
                     saved.truncate(k + 1);
                     m.restore(saved.pop().unwrap());
                 },
+                11 => { let name = m.n(["a", "b"][random(2)]); m.set_mvar_user_name(i, name); }
+                12 => { let name = m.n("c"); m.redeclare_mvar(i, prop, Ctx(0), MKind::Synthetic, random(3) as u32, name); }
                 _ => versions.push((TacticVersion::capture(&mut m), other)),
             }
             if step % 7 != 0 || versions.is_empty() { continue; }
