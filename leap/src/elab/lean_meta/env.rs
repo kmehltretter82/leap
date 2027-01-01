@@ -21591,6 +21591,7 @@ mod import_tests {
         let names = [
             (anonymous().to_owned(), ""), (of(&[""]), "«»"), (of(&["P", "f"]), "P.f"), (of(&["P.f"]), "«P.f»"), (of(&["P", "", "f"]), "P.«».f"),
             (mk_num(of(&["P"]), 3), "P.3"), (of(&["P", "3"]), "P.«3»"), (mk_num(of(&["P"]), u64::MAX), "P.18446744073709551615"),
+            (mk_num(of(&["P"]), 1 << 63), "P.9223372036854775808"),
             (of(&["«P", "f»"]), "««P».f»"), (of(&["«P.f»"]), "««P.f»»»"), (of(&["a»", "b"]), "a».b"), (of(&["a».«b"]), "«a»».«b»"), (of(&["β", "x y"]), "β.x y"),
         ];
         for (name, expected) in &names { assert_eq!(text(name), *expected); }
