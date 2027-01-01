@@ -661,7 +661,7 @@ def traceLeanCode (ws : Workspace) (mods : Array Lake.Module) (exe? : Option Lea
   while let some next := todo.back? do
     todo := todo.pop
     if all.toHashSet.contains next then continue
-    let some imports ← (← next.transImports.fetch).waitUnlessCanceled?
+    let some imports ← (← next.transImports.fetch).wait?
       | error s!"bad imports (see the '{next.name.toString}' job for details)"
     for mod in imports.push next do
       all := all.insert mod
@@ -764,7 +764,7 @@ def leanCfgJ (c : LeanConfig) : Json :=
 
 def depSrcJ : Option DependencySrc → Json
   | none => Json.null
-  | some (.path dir copy) => Json.mkObj [("kind", "path"), ("dir", toJson dir.toString), ("copy", toJson copy)]
+  | some (.path dir) => Json.mkObj [("kind", "path"), ("dir", toJson dir.toString), ("copy", toJson false)]
   | some (.git url rev? subDir?) => Json.mkObj [
       ("kind", "git"), ("url", toJson url), ("rev", toJson rev?), ("subDir", toJson (subDir?.map (·.toString)))
     ]
@@ -777,13 +777,15 @@ def globJ : Lake.Glob → Json
 def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
   let customDecls := pkg.targetDecls.filterMap fun d =>
     if d.kind.isAnonymous then some d.name.toString else none
+  -- Lake 4.34 has no independent precompileImports setting. Keep the raw
+  -- option false and use precompileModules for the effective plans below.
   let libs := pkg.leanLibs.map fun lib => Json.mkObj [
     ("name", toJson lib.name.toString),
     ("srcDir", toJson lib.config.srcDir.toString),
     ("roots", toJson (lib.config.roots.map (·.toString))),
     ("globs", Json.arr (lib.config.globs.map globJ)),
     ("precompileModules", toJson lib.config.precompileModules),
-    ("precompileImports", toJson lib.config.precompileImports),
+    ("precompileImports", toJson false),
     ("hasExtraDeps", toJson (!lib.config.needs.isEmpty || !lib.extraDepTargets.isEmpty)),
     ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.facetKind ++ `elabArts))),
     ("customNativeFacet", toJson (customNativeFacet? (lib.nativeFacets false))),
@@ -827,7 +829,7 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
       ("binDir", toJson pkg.config.binDir.toString),
       ("packagesDir", toJson pkg.config.packagesDir.toString),
       ("precompileModules", toJson pkg.precompileModules),
-      ("precompileImports", toJson pkg.precompileImports),
+      ("precompileImports", toJson false),
       ("moreGlobalServerArgs", toJson pkg.moreGlobalServerArgs),
       ("hasExtraDepTargets", toJson (!pkg.extraDepTargets.isEmpty)),
       ("mayNeedLean", toJson mayNeedLean),
@@ -904,7 +906,7 @@ def seedModJ (ws : Workspace) (frontend : OptionDecls) (mod : Lake.Module) : IO 
     ("weakLeanArgs", toJson mod.weakLeanArgs),
     ("serverOptions", serverSettingsJ frontend mod),
     ("precompile", toJson mod.shouldPrecompile),
-    ("precompileImports", toJson mod.shouldPrecompileImports),
+    ("precompileImports", toJson mod.shouldPrecompile),
     ("allowNonModules", toJson mod.allowNonModules),
     ("requiresModuleSystem", toJson mod.requiresModuleSystem),
     ("hasNatives", toJson (hasNatives mod.lib)),
@@ -1114,7 +1116,7 @@ def unmonitored (x : FetchM α) : FetchM α := .ofFn fun fetch pkg? stack store 
   x.toFn fetch pkg? stack store { ctx with registeredJobs := ← mkJobQueue } log
 
 /-- Build a `noBuild` `BuildContext` for direct per-library freshness checks without Lake's 100 ms monitor polling
-loop, matching `Lake.mkBuildContext` for `macosxDeploymentTarget?` and bootstrap `leanIncludeDirs`. -/
+loop, matching the configuration in `Lake.mkBuildContext'`. -/
 def mkNoBuildContext (ws : Workspace) (jobs : JobQueue) : BaseIO BuildContext := return {
   opaqueWs := ws
   toBuildConfig := {
@@ -1129,18 +1131,6 @@ def mkNoBuildContext (ws : Workspace) (jobs : JobQueue) : BaseIO BuildContext :=
   registeredJobs := jobs
   leanTrace := .ofHash (pureHash ws.lakeEnv.leanGithash)
     s!"Lean {Lean.versionStringCore}, commit {ws.lakeEnv.leanGithash}"
-  leanIncludeDirs := ← ws.packages.mapM fun pkg => do
-    unless pkg.bootstrap do
-      return none
-    let dir := pkg.bootstrapIncludeDir
-    let mut trace := BuildTrace.nil "Lean includes"
-    for header in #["lean.h", "config.h", "version.h", "mimalloc.h"] do
-      let leanH := TextFilePath.mk <| dir / "lean" / header
-      match ← (computeTrace (n := IO) leanH).toBaseIO with
-      | .ok fileTrace => trace := trace.mix fileTrace
-      | .error (.noFileOrDirectory ..) => continue
-      | _ => return none
-    return some (dir, trace)
 }
 
 /-- Check whether each `PACKAGE LIBRARY` spec in `lines` has all native inputs up to date under Lake's
@@ -1466,7 +1456,7 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
         ("weakLeanArgs", toJson lib.weakLeanArgs),
         ("serverOptions", libServerSettingsJ frontend lib),
         ("precompile", toJson lib.precompileModules),
-        ("precompileImports", toJson lib.precompileImports),
+        ("precompileImports", toJson lib.precompileModules),
         ("allowNonModules", toJson lib.allowNonModules),
         ("requiresModuleSystem", toJson lib.requiresModuleSystem),
         ("hasNatives", toJson (hasNatives lib)),
