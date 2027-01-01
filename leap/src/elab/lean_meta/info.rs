@@ -77,7 +77,7 @@ struct LeanLocals {
     /// that one's. They are held, so that no address is another's meanwhile.
     contexts: FxHashMap<(usize, usize), (Option<Obj<MetavarContext>>, Obj<lean::LocalContext>, Obj<lean::LocalContext>)>,
     /// The prefix that a declaration makes of the one before it, both counted from 1 in `prefixes`; 0 is the empty one.
-    /// The metavariable context is 0 for a declaration without metavariables.
+    /// The metavariable context is 0 for a declaration without metavariables, and `usize::MAX` where there is none.
     steps: FxHashMap<(u32, usize, usize), u32>,
     prefixes: Vec<LeanPrefix>,
 }
@@ -2457,7 +2457,7 @@ fn freeze_lctx_in_mctx<C: Core>(rt: &mut Rt<H<C>>, mctx: Option<Ref<'_, MetavarC
     if rt.host.info_conv.is_none() {
         return Ok(l.to_owned());
     }
-    let reader = mctx.map_or(0, |m| m.addr());
+    let reader = mctx.map_or(usize::MAX, |m| m.addr());
     for key in [(l.addr(), 0), (l.addr(), reader)] {
         if let Some((_, _, r)) = locals(rt).contexts.get(&key) { return Ok(r.clone()); }
     }
@@ -2474,7 +2474,7 @@ fn freeze_lctx_in_mctx<C: Core>(rt: &mut Rt<H<C>>, mctx: Option<Ref<'_, MetavarC
             path.push(next);
             continue;
         }
-        if reader != 0 && let Some(&next) = known.get(&(before, d.addr(), reader)) {
+        if let Some(&next) = known.get(&(before, d.addr(), reader)) {
             by_reader = true;
             path.push(next);
             continue;
@@ -2516,7 +2516,7 @@ fn freeze_lctx_in_mctx<C: Core>(rt: &mut Rt<H<C>>, mctx: Option<Ref<'_, MetavarC
 fn freeze_local_decl<C: Core>(rt: &mut Rt<H<C>>, mctx: Option<Ref<'_, MetavarContext>>, d: Ref<'_, lean::LocalDecl>, idx: usize) -> R<(Obj<lean::LocalDecl>, bool)> {
     let mut by_reader = false;
     let mut term = |rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>| {
-        by_reader |= mctx.is_some() && has_mvars(rt, e)?;
+        by_reader |= has_mvars(rt, e)?;
         freeze_expr_in_mctx(rt, mctx, e)
     };
     let decl = match d.view() {
@@ -3330,7 +3330,7 @@ mod tests {
     }
 
     /// Contexts of Lean code's trees: one that continues another shares its converted declarations, one read in another
-    /// metavariable context converts only what depends on it, and a context with a removed declaration is numbered anew.
+    /// metavariable context converts only what depends on it and what follows.
     #[test]
     #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
     fn lean_contexts_share_their_converted_prefixes() {
@@ -3358,25 +3358,29 @@ mod tests {
                 let four = add(three.clone(), name("w"), &prop);
                 let empty = empty_mctx_obj(rt).unwrap();
                 let assigned = state::assign_expr(empty.clone(), hole.borrow(), prop.clone());
-                let decls = |l: &Obj<lean::LocalContext>| {
+                fn decls(l: &Obj<lean::LocalContext>) -> Vec<Obj<lean::LocalDecl>> {
                     let mut out = Vec::new();
                     state::pa_elems(l.borrow().decls(), &mut out);
-                    out.into_iter().map(|d| d.get().unwrap().to_owned()).collect::<Vec<_>>()
-                };
-                let mut freeze = |m: &Obj<MetavarContext>, l: &Obj<lean::LocalContext>| decls(&freeze_lctx_in_mctx(rt, Some(m.borrow()), l.borrow()).unwrap());
+                    out.into_iter().map(|d| d.get().unwrap().to_owned()).collect()
+                }
+                fn freeze<C: Core>(rt: &mut Rt<H<C>>, m: &Obj<MetavarContext>, l: &Obj<lean::LocalContext>) -> Vec<Obj<lean::LocalDecl>> {
+                    decls(&freeze_lctx_in_mctx(rt, Some(m.borrow()), l.borrow()).unwrap())
+                }
                 let same = |a: &[Obj<lean::LocalDecl>], b: &[Obj<lean::LocalDecl>]| a.iter().zip(b).take_while(|(a, b)| a.borrow().same(b.borrow())).count();
-                let long = freeze(&empty, &four);
+                let long = freeze(rt, &empty, &four);
                 assert_eq!(long.len(), 4);
                 assert!(!long[0].borrow().same(decls(&one)[0].borrow()), "the engine's variable has the conversion's name");
-                assert_eq!([&one, &two, &three].map(|l| same(&freeze(&empty, l), &long)), [1, 2, 3]);
-                let other = freeze(&assigned, &four);
+                assert_eq!([&one, &two, &three].map(|l| same(&freeze(rt, &empty, l), &long)), [1, 2, 3]);
+                let other = freeze(rt, &assigned, &four);
                 assert_eq!(same(&other, &long), 2);
                 let ty = |d: &Obj<lean::LocalDecl>| match d.borrow().view() {
                     lean::LocalDeclView::Cdecl(v) => v.type_().to_owned(),
                     lean::LocalDeclView::Ldecl(v) => v.type_().to_owned(),
                 };
                 assert!(obj_eq(ty(&other[2]).borrow().erase(), prop.borrow().erase()) && !obj_eq(ty(&long[2]).borrow().erase(), prop.borrow().erase()));
-                assert_eq!(same(&freeze(&assigned, &two), &long), 2);
+                assert_eq!(same(&freeze(rt, &assigned, &two), &long), 2);
+                let raw = decls(&freeze_lctx_in_mctx(rt, None, four.borrow()).unwrap());
+                assert_eq!(same(&raw, &long), 2);
                 let index = |d: &Obj<lean::LocalDecl>| match d.borrow().view() {
                     lean::LocalDeclView::Cdecl(v) => v.index_().small(),
                     lean::LocalDeclView::Ldecl(v) => v.index_().small(),
