@@ -91,22 +91,22 @@ def named : String := run_io return ((← IO.getEnv "ELAN_TOOLCHAIN").getD "none
 def own : String := Lean.versionString.map fun c => if c.isAlphanum then c else '_'
 
 package patch
-lean_lib A where roots := #[.mkSimple s!"Of_{named}", .mkSimple s!"Own_{own}"]
+lean_lib A where roots := #[.mkSimple s!"Of_{named}_{own}"]
 LEAN
 cp -r patch/a patch/b
-# patches PATH: the roots that `lake` finds missing, for each patch in turn.
+# The root that `lake` finds missing, for each patch in turn.
 patches() {
   for dir in a b a; do
     for patch in $(awk '!/^[[:space:]]*(#|$)/ {print $1}' "$repo/leap/lean-meta/lean-patches.tsv"); do
       echo "leanprover/lean4:v$patch" > patch/$dir/lean-toolchain
       echo "$dir $patch"
       (cd patch/$dir && lake build A) > log 2>&1 || true
-      grep -oE '(Of|Own)_[A-Za-z0-9_]+' log | sort -u || cat log
+      grep -o 'Of_[A-Za-z0-9_]*' log | sort -u || cat log
     done
   done
 }
 patches > stock
-[ "$(grep -c '^O' stock)" -gt 0 ] || { cat stock; exit 1; }
+[ "$(grep -c '^Of_' stock)" = "$(grep -c '^[ab] ' stock)" ] || { cat stock; exit 1; }
 rm -rf patch/*/.lake
 (PATH=$work:$PATH; patches) > actual
 diff -u stock actual
