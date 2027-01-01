@@ -1725,7 +1725,7 @@ impl Meta {
             ("lor", [a, x]) => a | x,
             ("xor", [a, x]) => a ^ x,
             ("shiftLeft", [a, x]) => a << crate::or_none!(x.to_usize()),
-            ("shiftRight", [a, x]) => a >> crate::or_none!(x.to_usize()),
+            ("shiftRight", [a, x]) => x.to_usize().map_or_else(|| BigUint::from(0u32), |s| a >> s),
             _ => return Ok(None),
         };
         Ok(Some(self.mk_nat_big(r)))

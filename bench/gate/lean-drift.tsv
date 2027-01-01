@@ -103,7 +103,7 @@ v4.37.0	v4.36.0	port	Lean/Elab/Declaration.lean	cffeca7f3d24	f6c7266ca2cc	7d49b4
 v4.37.0	v4.36.0	port	Lean/Elab/Deriving/Basic.lean	2f8fa2673c37	f0b97fb699ed	47d7933f3b91	delta deriving names its instance as 4.36 does; the rest is 4.37's further reports of deprecated names
 v4.37.0	v4.36.0	port	Lean/Elab/MutualDef.lean	4ad35a0fdca8	87a2ce0fff42	7d2ebdc4a20f	4.37 also records whether a declaration's value is a proof (DeclValueInfo), which 4.36 does not; the passes of instantiateMVars are the same
 v4.37.0	v4.36.0	port	Lean/Elab/PatternVar.lean	a615baaa198b	e068dc72b2c8	c86e1681c6de	4.37 adds checks and contexts for reports of deprecated names and syntax, as for do elements; leap 4.36 reports them where 4.36 does
-v4.37.0	v4.36.0	port	Lean/Elab/PreDefinition/Eqns.lean	186651f3190c	69b644d3f4f8	4f73dd26f581	lean-4.36's own equation proofs; the merge brings none of 4.37's match rewriting
+v4.37.0	v4.36.0	port	Lean/Elab/PreDefinition/Eqns.lean	186651f3190c	69b644d3f4f8	4c5d081c0475	lean-4.36's own equation proofs; the merge brings none of 4.37's match rewriting
 v4.37.0	v4.36.0	port	Lean/Elab/PreDefinition/Structural/SmartUnfolding.lean	0cb7b4a8ae31	fa1fee8a05c3	9cc325094ff4	4.36 uses the function's own recursive argument; the merge leaves that as it was
 v4.37.0	v4.36.0	port	Lean/Elab/Quotation.lean	-	391d38798ba5	64b49835e281	4.36 has resolveSectionVariable in addition; addNamedQuotInfo is the same
 v4.37.0	v4.36.0	port	Lean/Elab/StructInst.lean	1c1d450b6bd3	0311986bd6af	19706465b9a8	lean-4.36's own code, which this merge leaves as it was
@@ -118,7 +118,7 @@ v4.37.0	v4.36.0	port	Lean/Environment.lean	34927517b622	0f279fd363ea	80c6e8cc58c
 v4.37.0	v4.36.0	port	Lean/Level.lean	d263f44d173c	-	8270fbc01b4f	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Meta/Basic.lean	efc434e4bca0	3af0be1aba9b	b312938f83d6	no ported function that the merge changes differs
 v4.37.0	v4.36.0	port	Lean/Meta/DiscrTree/Main.lean	aab785048426	ba50752bf5ce	4fb6d4ed1689	4.37 moves the loops into Trie with the same order; getMatchLiberal is the same
-v4.37.0	v4.36.0	port	Lean/Meta/ExprDefEq.lean	1718097895b2	48de213ae2b1	32ec8bc818c3	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Meta/ExprDefEq.lean	1718097895b2	48de213ae2b1	32ec8bc818c3	4.37 adds Float literal defeq and partial-ctor expandIfNeeded; lean-4.36 matches 4.36 (with Meta.check trace restored)
 v4.37.0	v4.36.0	port	Lean/Meta/InferType.lean	8a3b91e03a03	81b8012fafcc	1ce87ba63863	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Meta/Match/MatchEqs.lean	9a37f6903038	56179ba596e4	07c4082f3dda	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Meta/Match/SimpH.lean	bb208622fef3	0cd3875fe5f6	46bdddb2214f	4.37 also closes distinct Float literals; the merge leaves lean-4.36's version as it was
@@ -131,7 +131,7 @@ v4.37.0	v4.36.0	port	Lean/Meta/Tactic/Grind/SimpUtil.lean	e9d387e3d6c0	d488a264d
 v4.37.0	v4.36.0	port	Lean/Meta/Tactic/Simp/Main.lean	8608e48222e9	b70a2993b7e3	5384c5217b9c	the proof changes of 4.37's simpProj and arrow congruence are not in lean-4.36, and the merge does not bring them
 v4.37.0	v4.36.0	port	Lean/Meta/Tactic/Simp/Rewrite.lean	dde039cba255	815492c782f0	5384c5217b9c	4.37's skipping of match equations is not in lean-4.36, and the merge does not bring it
 v4.37.0	v4.36.0	port	Lean/Meta/Tactic/Split.lean	1cb4092fd383	553b1de67fe7	40fbb6331be7	lean-4.36's own code, which this merge leaves as it was
-v4.37.0	v4.36.0	port	Lean/Meta/WHNF.lean	567fa3d63033	1a99bcc21c82	f54692920cb5	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Meta/WHNF.lean	567fa3d63033	1a99bcc21c82	f54692920cb5	4.37 adds stringLitToCtor, isMajorProof, reduceSmartUnfoldingCond, and checkShiftLeft; lean-4.36 matches 4.36 (with Nat.shiftRight huge-shift fix)
 v4.37.0	v4.36.0	port	Lean/MetavarContext.lean	73b80c950573	36b0da55adbd	393c3e11c7fa	LocalInstances.erase gives the same for the local instances leap has, which are free variables; the memo is lean-4.36's own instance cache
 v4.37.0	v4.36.0	port	Lean/Parser/Extension.lean	67263ade860a	cadfee7ba13d	7677edab65d4	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Parser/Module.lean	357cfe5fca22	c424af5191fb	16aa0a46ad88	4.37 can parse an embedded region; for whole files both give the same syntax
@@ -155,7 +155,7 @@ v4.37.0	v4.36.0	cited	Lean.Elab.Command.elabMacroRules	3136bdfa19a5	e41bce3a4559
 v4.37.0	v4.36.0	cited	Lean.Elab.Command.elabSyntax	a0a40afbd670	6272dfcd03b8	b1973c996f5a	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	cited	Lean.Elab.Do.DoElemCont.mkBindUnlessPure	8f207b57d5bc	e1ba67575a91	986fa70e70bc	4.36 elaborates the continuation again with the value of pure, where 4.37 replaces the variable in the elaborated body; leap 4.36 does as 4.36
 v4.37.0	v4.36.0	cited	Lean.Elab.Eqns.findMatchToSplit?	d8acdf6f6f87	f37784f311ad	63344682e6f1	lean-4.36's own code, which this merge leaves as it was
-v4.37.0	v4.36.0	cited	Lean.Elab.Eqns.mkEqnProof	c8742433db87	48f9647e35b0	041c2009e6f9	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Elab.Eqns.mkEqnProof	c8742433db87	48f9647e35b0	041c2009e6f9	4.37 adds reflOrProve and rwMatcherLHS?; lean-4.36 matches 4.36's mkEqnProof (with try_urefl error/restore and unfold_eqn_for fixes)
 v4.37.0	v4.36.0	cited	Lean.Elab.Eqns.mkEqnTypes	e0a6e7498e90	86ffb79b6acb	d600e4766a1c	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	cited	Lean.Elab.Eqns.mkEqns	65437e63db3a	5bf28c31ec3c	7b4a11c136d7	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	cited	Lean.Elab.Eqns.shouldUseSimpMatch	-	e9da6ff30d66	fbceeecc1bff	lean-4.36's own code, which this merge leaves as it was
@@ -202,7 +202,7 @@ v4.37.0	v4.36.0	cited	Lean.Meta.DiscrTree.createNodes	60b7cb37169d	37317a0ac1a4	
 v4.37.0	v4.36.0	cited	Lean.Meta.DiscrTree.getUnify	9eadaf4587a2	610fe8e9f6a1	4c872024a54a	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	cited	Lean.Meta.Grind.NormSymEntry.declName?	26424f49f884	-	c198183ee02c	4.37 only; leap 4.36 leaves grind's normalizer entries to Lean
 v4.37.0	v4.36.0	cited	Lean.Meta.Match.injectionAny	f1dfc4ef7a43	d5ce9514deb0	65a4d6a7f7dd	lean-4.36's own code, which this merge leaves as it was
-v4.37.0	v4.36.0	cited	Lean.Meta.Match.processValue	c14a9b2af917	797253740720	95fe0da8f7bd	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Meta.Match.processValue	c14a9b2af917	797253740720	95fe0da8f7bd	4.37 adds unifyFloatValues; lean-4.36 matches stock 4.36 (with CaseValues tags and intro_subst_eq withContext restored)
 v4.37.0	v4.36.0	cited	Lean.Meta.Match.proveCondEqThm	e812525ca0fa	6a15d75a3e1d	f3c2d150ade6	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	cited	Lean.Meta.Match.withCleanLCtxFor	575f16a8caaa	96180b660deb	b8a066fc1171	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	cited	Lean.Meta.MatcherApp.transform	f2aea180fcbd	c6e3ba79ad4e	a88d5165e3c6	lean-4.36's own code, which this merge leaves as it was
