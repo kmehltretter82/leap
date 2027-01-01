@@ -199,7 +199,9 @@ pub fn borrow_worker_sym(name: &ExeName, summary: BorrowWorkerSummary) -> String
 /// either `lean.h` (`exe_lean_h.rs`) or `libleanrt.a`, performs no IO/blocking/non-OOM panic
 /// side effects, and cannot observe object drop timing. No prefix matching is used.
 ///
-/// Format: `(lean_name_hint, c_sym, purity_reason)`.
+/// Format: `(doc_hint, c_sym, purity_reason)`. Matching is by `c_sym` only; `doc_hint` is
+/// documentation naming the corresponding Lean `@[extern]` declaration (or `"lean.h"` for C-only
+/// helpers in `lean.h`).
 pub const PURE_TOTAL_C_EXTERNS: &[(&str, &str, &str)] = &[
     // String read-only comparisons, lengths, hashes, and UTF-8 accessors (total, no mutation/panic).
     ("String.decEq", "lean_string_dec_eq", "compares string bytes only"),
