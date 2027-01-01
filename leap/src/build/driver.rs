@@ -5991,6 +5991,7 @@ impl LintResults {
             None => Vec::new(),
         };
         stages.check += delta(crate::instr::count_with_workers(), i0);
+        let refusals = e.filter_realized_kernel_refusals(refusals);
         let DriverPendingLint { lint, target, report, recycle: _recycle } = pending;
         if refusals.is_empty() && let LintTarget::Reader(input) = target {
             self.ensure_reader(e);
@@ -6082,6 +6083,7 @@ pub(super) fn lint_command_sync<T>(
             }
             None => Vec::new(),
         };
+        let refusals = e.filter_realized_kernel_refusals(refusals);
         let (own_r, rest): (Vec<_>, Vec<_>) = refusals.into_iter().partition(|r| own.contains(&r.name(&mut e.m.st)));
         own_refusals = own_r;
         later = rest;

@@ -60,7 +60,7 @@ static void * volatile sym_table[] = {
     (void *)&lean_mk_string_unchecked, (void *)&lean_mk_ascii_string_unchecked,
     (void *)&lean_utf8_strlen, (void *)&lean_utf8_n_strlen,
     (void *)&lean_copy_string, (void *)&lean_copy_string_nonlinear,
-    (void *)&lean_string_append, (void *)&lean_string_push_cold, (void *)&lean_string_mk, (void *)&lean_string_data,
+    (void *)&lean_string_append, (void *)&lean_string_push_cold, (void *)&lean_string_mk,
     (void *)&lean_string_utf8_get, (void *)&lean_string_utf8_get_fast_cold,
     (void *)&lean_string_utf8_next, (void *)&lean_string_utf8_next_fast_cold,
     (void *)&lean_string_utf8_prev, (void *)&lean_string_utf8_set, (void *)&lean_string_utf8_extract,
@@ -260,9 +260,15 @@ LEAN_EXPORT lean_obj_res l_testContainers(lean_obj_arg u) {
     uint8_t scmp = lean_string_compare(s3, s1);
     uint64_t sh = lean_string_hash(s1);
     uint8_t mc = lean_string_memcmp(s1, s2, lean_box(0), lean_box(0), lean_box(4));
-    lean_inc(s1);
-    lean_object *s1_rt = lean_string_mk(lean_string_data(s1));
-    uint8_t rt_eq = lean_string_eq(s1, s1_rt);
+    lean_object *ch_nil = lean_box(0);
+    lean_object *ch_b = lean_alloc_ctor(1, 2, 0);
+    lean_ctor_set(ch_b, 0, lean_box('b')); lean_ctor_set(ch_b, 1, ch_nil);
+    lean_object *ch_a = lean_alloc_ctor(1, 2, 0);
+    lean_ctor_set(ch_a, 0, lean_box('a')); lean_ctor_set(ch_a, 1, ch_b);
+    lean_object *s1_rt = lean_string_mk(ch_a);
+    lean_object *s1_ab = lean_mk_string("ab");
+    uint8_t rt_eq = lean_string_eq(s1_ab, s1_rt);
+    lean_dec(s1_ab);
     lean_object *sl1 = lean_alloc_ctor(0, 3, 0);
     lean_inc(s1);
     lean_ctor_set(sl1, 0, s1); lean_ctor_set(sl1, 1, lean_box(0)); lean_ctor_set(sl1, 2, lean_box(4));
@@ -433,8 +439,18 @@ cat > "$work/TestNonlinear.lean" <<'EOF'
 #eval testNonlinear ()
 EOF
 
-"$stock_lean" --load-dynlib="$work/libtest_capi.so" "$work/TestCapi.lean" > "$work/stock.out" 2> "$work/stock.err"
-HOME="$leap_home" ELAN_HOME="${ELAN_HOME:-$HOME/.elan}" "$work/lean" --load-dynlib="$work/libtest_capi.so" "$work/TestCapi.lean" > "$work/leap.out" 2> "$work/leap.err"
+if ! "$stock_lean" --load-dynlib="$work/libtest_capi.so" "$work/TestCapi.lean" > "$work/stock.out" 2> "$work/stock.err"; then
+  echo "capi-regress: stock lean failed:" >&2
+  cat "$work/stock.out" >&2
+  cat "$work/stock.err" >&2
+  exit 1
+fi
+if ! HOME="$leap_home" ELAN_HOME="${ELAN_HOME:-$HOME/.elan}" "$work/lean" --load-dynlib="$work/libtest_capi.so" "$work/TestCapi.lean" > "$work/leap.out" 2> "$work/leap.err"; then
+  echo "capi-regress: leap failed:" >&2
+  cat "$work/leap.out" >&2
+  cat "$work/leap.err" >&2
+  exit 1
+fi
 
 if ! diff -u "$work/stock.out" "$work/leap.out"; then
   echo "capi-regress: stdout differs from stock Lean" >&2

@@ -6282,6 +6282,34 @@ lean_rt::prim! {
                 if hidden(rt, checked_env, n) { return Ok(None); }
                 super::proof_worker::Owners::demand(rt, n, false)?;
                 if rt.elab().m.find_kernel(n).is_none() { return Ok(None); }
+                if let Some(&gid) = rt.elab().realized_kernel_group_of.get(&n) {
+                    let status = rt.elab().realized_kernel_groups[gid].checked;
+                    let ok = match status {
+                        Some(ok) => ok,
+                        None => {
+                            let consts = rt.elab().realized_kernel_groups[gid].consts.clone();
+                            let mut all_ok = true;
+                            for c in consts {
+                                if rt.elab().m.find_kernel(c).is_none() {
+                                    all_ok = false;
+                                    break;
+                                }
+                                if rt.elab().m.checked_kernel_replacement(c)
+                                    .map_err(|e| lean_rt::interp::Trap(format!("{e:?}")))?
+                                    .is_some()
+                                {
+                                    all_ok = false;
+                                    break;
+                                }
+                            }
+                            rt.elab().realized_kernel_groups[gid].checked = Some(all_ok);
+                            all_ok
+                        }
+                    };
+                    if !ok {
+                        return Ok(Some(Obj::scalar(0)));
+                    }
+                }
                 let replacement = rt.elab().m.checked_kernel_replacement(n).map_err(|e| lean_rt::interp::Trap(format!("{e:?}")))?;
                 if let Some(c) = replacement {
                     return Ok(Some(match c {
@@ -18799,6 +18827,9 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     drop(env0);
     // The realization's constants and records, the metadata just taken among them, are its memo.
     if realized {
+        if is_outermost {
+            rt.elab().record_realized_kernel_group(&start);
+        }
         let fresh: Vec<Name> = if real_exts.is_some() {
             let e = rt.elab();
             e.effects.consts.get(start.consts..).unwrap_or_default().iter().map(|c| c.name)
@@ -18942,13 +18973,21 @@ pub(super) fn flush_isolated_pending<C: Core>(rt: &mut Rt<H<C>>) -> R<()> {
             .and_then(|k| k.kernel_refusals_of(&names))
             .map_err(|e| lean_rt::interp::Trap(super::messages::ex_text(rt, &e)))?;
         if !refusals.is_empty() {
-            let mut consts = std::mem::take(&mut rt.elab().effects.consts);
-            rt.elab().apply_refusal_fallbacks(&refusals, &mut consts);
-            rt.elab().effects.consts = consts;
-            for r in &refusals {
-                let name = r.name(rt.elab().m.st());
-                let reason = format!("{}: (kernel) {}", rt.elab().m.st_ref().names.display(name), r.message);
-                rt.elab().messages.push_suppressed_kernel_refusal(reason);
+            let active = rt.elab().filter_realized_kernel_refusals(refusals);
+            if !active.is_empty() {
+                let mut consts = std::mem::take(&mut rt.elab().effects.consts);
+                if !rt.host.realizing.is_empty() {
+                    let refused_names: Vec<Name> = active.iter().map(|r| r.name(rt.elab().m.st())).collect();
+                    rt.elab().omit_realized_kernel_group(&refused_names, &mut consts);
+                } else {
+                    rt.elab().apply_refusal_fallbacks(&active, &mut consts);
+                }
+                rt.elab().effects.consts = consts;
+                for r in &active {
+                    let name = r.name(rt.elab().m.st());
+                    let reason = format!("{}: (kernel) {}", rt.elab().m.st_ref().names.display(name), r.message);
+                    rt.elab().messages.push_suppressed_kernel_refusal(reason);
+                }
             }
         }
         rt.elab().isolated_flushed_consts = rt.elab().effects.consts.len();

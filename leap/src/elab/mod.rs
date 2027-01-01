@@ -857,6 +857,11 @@ pub struct Elab<C: Core> {
     pub(crate) refused_consts: Vec<Name>,
     /// Realization marks changed since the declaration began, for restoring failed branches.
     pub(in crate::elab) realized_undo: Vec<RealizationUndo>,
+    /// Atomic kernel-check groups of outermost `realizeConst` calls (each group includes all nested realizations).
+    /// A kernel refusal of any constant in a group keeps the entire group out of the kernel environment and reports
+    /// only the first refusal, matching Lean's `Environment.realizeConst`.
+    pub(in crate::elab) realized_kernel_groups: Vec<RealizedKernelGroup>,
+    pub(in crate::elab) realized_kernel_group_of: rustc_hash::FxHashMap<Name, usize>,
     /// The owners of the realizations running (`realizeConst`'s action), native and Lean code's, innermost last. A
     /// realization runs in the environment its owner's context holds ([`Elab::can_realize_for`]); its `extraModUses`
     /// and `indirectModUseExt` entries stay there, as `realizeConst` replays it into its caller without them
@@ -1202,6 +1207,8 @@ impl<C: Core> Elab<C> {
             abandoned_theorem: None,
             refused_consts: Vec::new(),
             realized_undo: Vec::new(),
+            realized_kernel_groups: Vec::new(),
+            realized_kernel_group_of: Default::default(),
             realizing: Vec::new(),
             read_selected: false,
             proof_branch_starts: Default::default(),
@@ -3505,6 +3512,33 @@ pub(in crate::elab) struct RealizationUndo {
 pub(in crate::elab) struct Realization {
     pub(in crate::elab) consts: std::sync::Arc<[Name]>,
     records: std::sync::Arc<[RealizationRecord]>,
+}
+
+/// Atomic kernel-check group of an outermost `realizeConst` call (including all nested realizations).
+#[derive(Clone)]
+pub(in crate::elab) struct RealizedKernelGroup {
+    pub(in crate::elab) consts: Vec<Name>,
+    pub(in crate::elab) checked: Option<bool>,
+    pub(in crate::elab) reported: bool,
+}
+
+impl<C: Core> Elab<C> {
+    pub(in crate::elab) fn record_realized_kernel_group(&mut self, start: &RealizationStart) {
+        let mut seen = rustc_hash::FxHashSet::default();
+        let consts: Vec<Name> = self.effects.consts.get(start.consts..).unwrap_or_default().iter()
+            .map(|c| c.name)
+            .chain(self.aux_decls.get(start.aux_decls..).unwrap_or_default().iter().map(|d| d.name))
+            .filter(|&n| seen.insert(n))
+            .collect();
+        if consts.is_empty() {
+            return;
+        }
+        let gid = self.realized_kernel_groups.len();
+        for &c in &consts {
+            self.realized_kernel_group_of.insert(c, gid);
+        }
+        self.realized_kernel_groups.push(RealizedKernelGroup { consts, checked: None, reported: false });
+    }
 }
 
 #[derive(Clone)]

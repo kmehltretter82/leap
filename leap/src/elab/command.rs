@@ -1067,6 +1067,8 @@ impl<C: Core> Elab<C> {
         self.module = module;
         self.module_file = module_file;
         self.environment_scopes = Default::default();
+        self.realized_kernel_groups.clear();
+        self.realized_kernel_group_of.clear();
         self.new_entries.clear();
         self.module_matchers.clear();
         self.task_made.clear();
