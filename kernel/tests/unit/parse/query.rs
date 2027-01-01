@@ -6,6 +6,21 @@ mod tests {
     use std::num::NonZeroUsize;
 
     #[test]
+    fn replay_rechecks_the_whole_query_in_both_orders() {
+        let export = crate::fixtures::text!("tests/leftTerm-rightTerm");
+        std::thread::Builder::new().stack_size(crate::parse::STACK_BYTES).spawn(move || {
+            let mut input = Input::new(NonZeroUsize::MIN);
+            input.read(export.as_bytes(), None).unwrap();
+            input.flush().unwrap();
+            let [a, b] = ["leftTerm", "rightTerm"]
+                .map(|name| input.t.constant(input.env.name_map()[name], &[]));
+            for (x, y) in [(a, b), (b, a)] {
+                assert!(input.is_def_eq_under(vec![], x, y, 0).unwrap());
+            }
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
     fn direct_comparison_unfolds_the_selector() {
         let export = crate::fixtures::text!("tests/probe-query");
         std::thread::Builder::new().stack_size(crate::parse::STACK_BYTES).spawn(move || {

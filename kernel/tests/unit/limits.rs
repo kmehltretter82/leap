@@ -14,17 +14,20 @@ mod tests {
     #[test]
     fn replay_is_once_and_only_for_eligible_failures() {
         let hard = exceeded(Exceeded::FrameStore);
+        let mut unchanged = Config::DEFAULT.scoped();
+        assert!(!unchanged.replay(&hard, false));
+        assert!(!unchanged.replay(&hard, true));
         let mut timed = Config::DEFAULT.scoped();
-        assert!(timed.replay(&exceeded(Exceeded::Heartbeats)));
-        assert!(!timed.replay(&hard));
+        assert!(timed.replay(&exceeded(Exceeded::Heartbeats), true));
+        assert!(!timed.replay(&hard, true));
         let mut config = Config::DEFAULT.scoped();
-        assert!(config.replay(&hard));
-        assert!(!config.replay(&hard));
+        assert!(config.replay(&hard, true));
+        assert!(!config.replay(&hard, true));
         let internal = Error::Internal(Diagnostic::resource(KernelException::ExcessiveMemory, "internal"));
         for error in [exceeded(Exceeded::Cancelled), internal] {
             let mut config = Config::DEFAULT.scoped();
-            assert!(!config.replay(&error));
-            assert!(!config.replay(&hard));
+            assert!(!config.replay(&error, true));
+            assert!(!config.replay(&hard, true));
         }
     }
 
@@ -140,6 +143,27 @@ mod tests {
             let error = declare_deep_value(1, wide_spine).unwrap_err();
             assert!(matches!(error.exception(), KernelException::DeepRecursion), "{error:?}");
         }
+    }
+
+    #[test]
+    fn nested_package_replay_preserves_the_parent_transaction() {
+        let export = crate::fixtures::text!("tests/NestedFresh");
+        std::thread::Builder::new().stack_size(crate::parse::STACK_BYTES).spawn(move || {
+            let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+            let before = input.name_count();
+            let checkpoint = input.checkpoint().unwrap();
+            input.read(export.as_bytes(), None).unwrap();
+            input.flush().unwrap();
+            let name = input.env.name_map()["NestedFresh"];
+            assert!(input.declared(name));
+            input.rollback(checkpoint).unwrap();
+            assert_eq!(input.name_count(), before);
+            assert!(!input.env.name_map().contains_key("NestedFresh"));
+            input.read(export.as_bytes(), None).unwrap();
+            input.flush().unwrap();
+            assert_eq!(input.env.name_map()["NestedFresh"], name);
+            assert!(input.declared(name));
+        }).unwrap().join().unwrap();
     }
 
     #[test]

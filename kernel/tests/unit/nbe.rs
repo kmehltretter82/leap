@@ -113,7 +113,7 @@ mod tests {
             );
             let capacity = store.size();
             let first = store.discarded_peak;
-            assert_eq!(first != 0, matches!(case, "heartbeat" | "frame" | "invalid"));
+            assert_eq!(first != 0, matches!(case, "heartbeat" | "frame"));
             assert_eq!(store.finish_job_size(), capacity.max(first));
             assert_eq!(store.finish_job_size(), capacity);
         }
@@ -1010,6 +1010,19 @@ mod tests {
     }
 
     #[test]
+    fn divergence_follows_reused_stores_only() {
+        let mut store = Store::default();
+        assert!(!store.diverged);
+        store.diverged = true;
+        store.release_values();
+        assert!(store.diverged);
+        store.reset_keeping_verdicts();
+        assert!(store.diverged);
+        let (known, verdicts) = store.into_verdicts();
+        assert!(!Store::with_verdicts(known, verdicts).diverged);
+    }
+
+    #[test]
     fn scoped_exhaustion_leaves_the_argument_undecided() {
         let env = Environment::new();
         let mut en = engine(&env);
@@ -1027,6 +1040,10 @@ mod tests {
         let x = en.neutral_apply(f, a);
         let y = en.neutral_apply(f, b);
         let key = pack(a.0.min(b.0), a.0.max(b.0));
+        en.open_region();
+        assert_eq!(en.retry_argument(a, a).ok(), Some(true));
+        assert!(en.in_region() && en.probe.is_none() && en.s.diverged);
+        assert!(matches!(en.spine_search, SpineSearch::Bounded));
         en.spine_search = SpineSearch::Scoped;
         for (left, reserve) in [(1, 1), (2, 1), (3, 2)] {
             en.probe = Some(left);
@@ -1035,6 +1052,7 @@ mod tests {
             assert!(en.aborted.is_none() && en.failure.is_none());
             assert!(!en.is_unequal(0, key) && !en.is_equal(0, key));
         }
+        assert!(en.exit_conv_region(Ok(true), &[], 0).unwrap());
         // A mandatory comparison still propagates the refused charge.
         en.probe = Some(1);
         assert!(en.conv_spines(x, y).is_err());

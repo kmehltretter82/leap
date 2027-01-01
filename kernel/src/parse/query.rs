@@ -99,7 +99,7 @@ impl Input {
                     crate::native::authorized(&mut self.t, &self.env, &crate::synthetic::Context::LIVE, store.verdicts(), op);
                 }
                 None => {
-                    if let Err(error) = &r && config.replay(error) {
+                    if let Err(error) = &r && config.replay(error, store.diverged) {
                         drop(r);
                         drop(store);
                         self.t.rewind(base);
