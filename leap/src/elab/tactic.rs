@@ -562,7 +562,7 @@ impl<C: Core> Elab<C> {
             return self.tac_apply_rfl(goals);
         }
         if k == kk.tactic_constructor {
-            return self.tac_constructor(stx, goals);
+            return self.tac_constructor(goals);
         }
         if k == kk.tactic_assumption {
             return self.tac_assumption(goals);
@@ -2157,9 +2157,8 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
-    /// Lean's `evalConstructorCore`: report ambiguity unless the user requests the first match.
-    fn tac_constructor(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
-        let first = self.constructor_first(&stx.arg(1), goals)?;
+    /// Lean 4.34 selects the first applicable constructor in declaration order.
+    fn tac_constructor(&mut self, goals: &mut Goals) -> R<()> {
         let g = self.main_goal(goals)?;
         let decl = self.m.mdecl(g);
         let (lctx, t) = (decl.lctx, decl.ty);
@@ -2175,44 +2174,20 @@ impl<C: Core> Elab<C> {
             return self.throw_tactic_ex("constructor", g, not_inductive.into());
         };
 
-        // `constructorCore` probes each application without retaining its assignments, then applies the first match.
         let initial = self.save_elab();
-        let mut matching = Vec::new();
         for c in ctors {
             let e = self.m.st().cnst_l(c, us);
-            let applies = match self.discarding(|me| me.apply_core(g, e)) {
-                Ok(_) => true,
-                Err(ex) if ex.is_runtime() => return Err(ex),
-                Err(_) => false,
-            };
-            self.restore_elab(&initial);
-            if applies {
-                matching.push(c);
-                if first {
-                    break;
+            match self.apply_core(g, e) {
+                Ok(new) => {
+                    self.synthesize(Postpone::No)?;
+                    goals.splice(0..1, new);
+                    return Ok(());
                 }
+                Err(ex) if ex.is_runtime() => return Err(ex),
+                Err(_) => self.restore_elab(&initial),
             }
         }
-        let Some((&selected, others)) = matching.split_first() else {
-            return self.throw_tactic_ex("constructor", g, "no applicable constructor found".into());
-        };
-        let e = self.m.st().cnst_l(selected, us);
-        let new = self.apply_core(g, e)?;
-        if !others.is_empty() {
-            let alternatives = MsgData::and_list(others.iter().map(|&c| crate::md!["`", MsgData::ConstName(c), "`"]).collect());
-            let matches = if others.len() == 1 { "matches" } else { "match" };
-            let message = self.msg(crate::md![
-                "Tactic `constructor` applied constructor `", MsgData::ConstName(selected), "`, but ",
-                alternatives, " also ", matches, " the goal.",
-            ]);
-            let suggestion = crate::meta::HintSuggestion::at_reference("constructor!").without_diff();
-            let message = self.with_message_hint(message, stx.arg(0),
-                "Use `constructor!` to apply the first matching constructor without this warning:".into(), vec![suggestion]);
-            self.log_at(stx, super::log::Severity::Warning, message)?;
-        }
-        self.synthesize(Postpone::No)?;
-        goals.splice(0..1, new);
-        Ok(())
+        self.throw_tactic_ex("constructor", g, "no applicable constructor found".into())
     }
 
     /// Validate the replacement in the focused initial state, then log the warning in the current state.

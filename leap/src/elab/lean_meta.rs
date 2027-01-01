@@ -10340,14 +10340,6 @@ impl<C: Core> Elab<C> {
         result
     }
 
-    pub(super) fn constructor_first(&mut self, cfg: &Stx, goals: &[u32]) -> R<bool> {
-        if cfg.kind() == self.k.opt_config && cfg.arg(0).kind() == self.k.null && cfg.arg(0).nargs() == 0 {
-            return Ok(false);
-        }
-        let value = self.eval_tactic_config(cfg, goals, lean_rt::calls::constructor_first)?;
-        Ok(value.borrow().obj_tag() != 0)
-    }
-
     pub(super) fn decide_config(&mut self, cfg: &Stx, goals: &[u32], native: bool) -> R<super::tactic_basic::DecideConfig> {
         use super::tactic_basic::DecideConfig;
         if cfg.kind() == self.k.opt_config && cfg.arg(0).kind() == self.k.null && cfg.arg(0).nargs() == 0 {

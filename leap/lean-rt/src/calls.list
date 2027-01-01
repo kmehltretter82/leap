@@ -215,7 +215,6 @@ Leap.decideConfig as decide_config
 Leap.nativeDecideConfig as native_decide_config
 Leap.omegaConfig as omega_config
 Leap.rewriteConfig as rewrite_config
-Leap.constructorFirst as constructor_first
 Leap.nativeDecideProof as native_decide_proof
 Leap.warnNativeSimpLoop as warn_native_simp_loop
 Leap.reportSimpDiag as report_simp_diag
