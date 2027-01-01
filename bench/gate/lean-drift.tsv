@@ -103,7 +103,7 @@ v4.37.0	v4.36.0	port	Lean/Elab/Declaration.lean	cffeca7f3d24	f6c7266ca2cc	7d49b4
 v4.37.0	v4.36.0	port	Lean/Elab/Deriving/Basic.lean	2f8fa2673c37	f0b97fb699ed	47d7933f3b91	delta deriving names its instance as 4.36 does; the rest is 4.37's further reports of deprecated names
 v4.37.0	v4.36.0	port	Lean/Elab/MutualDef.lean	4ad35a0fdca8	87a2ce0fff42	7d2ebdc4a20f	4.37 also records whether a declaration's value is a proof (DeclValueInfo), which 4.36 does not; the passes of instantiateMVars are the same
 v4.37.0	v4.36.0	port	Lean/Elab/PatternVar.lean	a615baaa198b	e068dc72b2c8	c86e1681c6de	4.37 adds checks and contexts for reports of deprecated names and syntax, as for do elements; leap 4.36 reports them where 4.36 does
-v4.37.0	v4.36.0	port	Lean/Elab/PreDefinition/Eqns.lean	186651f3190c	69b644d3f4f8	4c5d081c0475	lean-4.36's own equation proofs; the merge brings none of 4.37's match rewriting
+v4.37.0	v4.36.0	port	Lean/Elab/PreDefinition/Eqns.lean	186651f3190c	69b644d3f4f8	e401236ce9f0	lean-4.36 keeps 4.36 equation proofs without 4.37 match rewriting, plus main-branch export preservation on re-realized constants
 v4.37.0	v4.36.0	port	Lean/Elab/PreDefinition/Structural/SmartUnfolding.lean	0cb7b4a8ae31	fa1fee8a05c3	9cc325094ff4	4.36 uses the function's own recursive argument; the merge leaves that as it was
 v4.37.0	v4.36.0	port	Lean/Elab/Quotation.lean	-	391d38798ba5	64b49835e281	4.36 has resolveSectionVariable in addition; addNamedQuotInfo is the same
 v4.37.0	v4.36.0	port	Lean/Elab/StructInst.lean	1c1d450b6bd3	0311986bd6af	19706465b9a8	lean-4.36's own code, which this merge leaves as it was
@@ -162,7 +162,7 @@ v4.37.0	v4.36.0	cited	Lean.Elab.Eqns.shouldUseSimpMatch	-	e9da6ff30d66	fbceeecc1
 v4.37.0	v4.36.0	cited	Lean.Elab.OpenDecl.resolveNameUsingNamespaces	1a29e421b76a	7d25ec959c4c	0b4756d4f715	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	cited	Lean.Elab.Structural.addSmartUnfoldingDef	cfb2720e09cb	4950337fc637	f12afd0ce22a	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	cited	Lean.Elab.Structural.addSmartUnfoldingDefAux	f77d9d7f017c	b6fe76df6389	68028b3142d6	lean-4.36's own code, which this merge leaves as it was
-v4.37.0	v4.36.0	cited	Lean.Elab.Structural.elimMutualRecursion	17c897a18d78	99182126f5a7	78f17c0b50d2	4.37 adds a check before the fallback to well-founded recursion and passes every function to smart unfolding; the merge changes only the key leap stores heights under
+v4.37.0	v4.36.0	cited	Lean.Elab.Structural.elimMutualRecursion	17c897a18d78	99182126f5a7	5ab541c59bd5	4.37 adds ensureNoRecFn on _f in Main.lean (stock 4.36 checks it in BRecOn.lean) and passes recFns to addSmartUnfoldingDef; leap 4.36 checks ensure_no_rec_fn before add_aux_decl
 v4.37.0	v4.36.0	cited	Lean.Elab.Structural.structuralRecursion	9134afb3da32	76dd603234fe	aae72e4648dd	the merge changes only the key leap stores heights under; 4.36's single recursive argument for smart unfolding is kept
 v4.37.0	v4.36.0	cited	Lean.Elab.Tactic.elabFunTargetCall	64b22cf81b63	08064689bbbc	05d9a3693df1	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	cited	Lean.Elab.Tactic.evalOpen	81330d9e4e5d	93a0436ac810	9e33656d3a4d	4.37 adds checks and contexts for reports of deprecated names and syntax, as for do elements; leap 4.36 reports them where 4.36 does
