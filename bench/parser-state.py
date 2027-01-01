@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import struct
 
-# leap/src/parse/flat_parsers.rs. Versions 3 through 6 share this prefix of Header
+# leap/src/parse/flat_parsers.rs. Versions 3 through 7 share this prefix of Header
 # and the layouts of SEC_PS_MODULES_TABLE (FlatModSlot) and SEC_PS_DEPS_TABLE (FlatStr).
 HEADER = struct.Struct('<8s12I')
 SECTION = struct.Struct('<QQ')
@@ -19,7 +19,7 @@ def state(path):
         if len(prefix) != HEADER.size + 17 * SECTION.size:
             raise ValueError(f'{path} has a truncated header')
         magic, version, *_, modules_mask, deps_mask = HEADER.unpack_from(prefix)
-        if magic != b'LEAPPRS1' or version not in (3, 4, 5, 6):
+        if magic != b'LEAPPRS1' or version not in (3, 4, 5, 6, 7):
             raise ValueError(f'{path} has unknown parser format {magic!r} version {version}')
 
         header_bytes = HEADER.size + (28 if version <= 4 else 30) * SECTION.size

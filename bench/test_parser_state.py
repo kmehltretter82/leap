@@ -22,7 +22,7 @@ class ParserState(unittest.TestCase):
     def test_counts_occupied_slots_in_each_base(self):
         expected = []
         (self.snap / 'parser-plan-key.bin').touch()
-        for version in range(3, 7):
+        for version in range(3, 8):
             size = 56 + 16 * (28 if version < 5 else 30)
             data = bytearray(size)
             struct.pack_into('<8sI', data, 0, b'LEAPPRS1', version)
