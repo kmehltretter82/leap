@@ -870,6 +870,17 @@ impl<C: Core> Elab<C> {
         let ctor_idx = self.m.st().names.str(ind, "ctorIdx");
         let ci = self.m.st().cnst(ctor_idx, &us);
         let one = ctors.len() == 1;
+        // Before Lean 4.35 the helpers quantify over the index type and its DecidableEq instance.
+        // The constructor index is Nat, in Sort 1.
+        let level_one = self.m.st().lv.succ(crate::level::LevelStore::ZERO);
+        let nat = self.cnst_named("Nat", &[]);
+        let index_eq = if one {
+            None
+        } else {
+            let cls = self.mk_const_app("DecidableEq", &[level_one], &[nat]);
+            let Some(inst) = self.m.synth_instance(cls)? else { return err("failed to synthesize DecidableEq Nat") };
+            Some(inst)
+        };
         let lctx = self.m.lctx();
         let (pn, xn, yn) = (self.m.n("P"), self.m.n("x"), self.m.n("y"));
         // `noConfusionType`.
@@ -877,12 +888,12 @@ impl<C: Core> Elab<C> {
         let x = self.m.push_local(xn, enum_ty, None, crate::expr::BI::Default, false);
         let y = self.m.push_local(yn, enum_ty, None, crate::expr::BI::Default, false);
         let ty = self.m.mk_forall(&[p, x, y], sort_v)?;
-        let body = if one {
+        let body = if let Some(inst) = index_eq {
+            let f = self.cnst_named("noConfusionTypeEnum", &[u, level_one, v]);
+            self.m.st().apps(f, &[enum_ty, nat, inst, ci, p, x, y])
+        } else {
             let an = self.macro_scoped("x");
             self.m.st().pi(an, crate::expr::BI::Default, p, p)
-        } else {
-            let f = self.cnst_named("noConfusionTypeEnum", &[u, v]);
-            self.m.st().apps(f, &[enum_ty, ci, p, x, y])
         };
         let value = self.m.mk_lambda(&[p, x, y], body)?;
         self.m.set_lctx(lctx);
@@ -905,13 +916,13 @@ impl<C: Core> Elab<C> {
         let nf = self.m.st().cnst(nct, &lv);
         let target = self.m.st().apps(nf, &[p, x, y]);
         let ty = self.m.mk_forall(&[p, x, y, h], target)?;
-        let body = if one {
+        let body = if let Some(inst) = index_eq {
+            let f = self.cnst_named("noConfusionEnum", &[u, level_one, v]);
+            self.m.st().apps(f, &[enum_ty, nat, inst, ci, p, x, y, h])
+        } else {
             let qn = self.m.n("p");
             let q = self.m.push_local(qn, p, None, crate::expr::BI::Default, false);
             self.m.mk_lambda(&[q], q)?
-        } else {
-            let f = self.cnst_named("noConfusionEnum", &[u, v]);
-            self.m.st().apps(f, &[enum_ty, ci, p, x, y, h])
         };
         let value = self.m.mk_lambda(&[p, x, y, h], body)?;
         self.m.set_lctx(lctx);
