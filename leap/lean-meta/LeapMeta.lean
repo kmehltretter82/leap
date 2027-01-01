@@ -1013,7 +1013,7 @@ def metaConfigOfKey (key : UInt64) : Meta.Config :=
     iota := b 12, beta := b 13, zeta := b 14, zetaDelta := b 15, univApprox := b 16,
     etaStruct := match (key >>> 17) &&& 3 with | 0 => .all | 1 => .notClasses | _ => .none
     proj := match (key >>> 19) &&& 3 with | 0 => .no | 1 => .yes | 2 => .yesWithDelta | _ => .yesWithDeltaI
-    zetaHave := b 21, zetaUnused := b 22, canUnfoldPredicateConfig := ⟨b 23⟩ }
+    zetaHave := b 21, zetaUnused := b 22 }
 
 /-- What the native elaborator has where it runs Lean code, from which the run's contexts and states are made. -/
 structure FrameSpec where
@@ -1180,8 +1180,21 @@ def keyedConfigOf (key : UInt64) : ConfigWithKey :=
 /-- `keyedConfigOf`, which the host keeps for each key. -/
 @[extern "leap_keyed_config"] opaque keptKeyedConfig (key : UInt64) : ConfigWithKey
 
+/-- In 4.33 only the context has a transparency setter. Repack the changed configuration
+with Lean's own key calculation. -/
+def configSetTransparency (transparency : TransparencyMode) (c : ConfigWithKey) : ConfigWithKey :=
+  let config := { c.config with transparency }
+  config.toConfigWithKey
+
+/-- Leap carries matcher reduction in bit 23 of its native key. Lean 4.33's
+`Config.toKey` ends at bit 22 and its matcher installs a context predicate. -/
+private def nativeMetaContext (key : UInt64) (lctx : LocalContext) (localInstances : LocalInstances) :
+    Meta.Context :=
+  { keyedConfig := keptKeyedConfig (key &&& 0x7fffff), lctx, localInstances
+    canUnfold? := if (key >>> 23) &&& 1 == 1 then some canUnfoldAtMatcher else none }
+
 def FrameSpec.metaContext (s : FrameSpec) : Meta.Context :=
-  { keyedConfig := keptKeyedConfig s.configKey, lctx := s.lctx, localInstances := s.localInstances }
+  nativeMetaContext s.configKey s.lctx s.localInstances
 
 /-- The term context: section variables as `runTermElabM` gives them (`sectionVars` from each local's user name to
 the variable's unique name, `sectionFVars` from the unique name to the local), the rest the native elaborator's. -/
@@ -1475,7 +1488,7 @@ def forceDiagnostic (file : String × FileMap) (env : Environment) (opts : Optio
     maxHeartbeats := fo.maxHeartbeats
     initHeartbeats := ← initHeartbeats
   }
-  let metaCtx : Meta.Context := { lctx, localInstances := insts, keyedConfig := keptKeyedConfig configKey }
+  let metaCtx := nativeMetaContext configKey lctx insts
   let make : MetaM MessageData := do
     let ex ← tryCatchRuntimeEx (do action; pure none) (fun ex => pure (some ex))
     match ex with

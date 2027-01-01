@@ -1881,7 +1881,7 @@ pub struct Meta {
     pub(crate) reduction_diagnostics: diagnostics::Reduction,
     /// Inside match reduction below default transparency (Lean's `canUnfoldAtMatcher`).
     pub at_matcher: bool,
-    /// Lean's `Meta.Context.customCanUnfoldPredicate?`: whether a definition may be unfolded, in place of the
+    /// Lean's `Meta.Context.canUnfold?`: whether a definition may be unfolded, in place of the
     /// transparency's answer.
     pub can_unfold_custom: Option<CanUnfold>,
     /// Identity of `can_unfold_custom` for intra-command TC cache keying (closure address, or 0 for none).

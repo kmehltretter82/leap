@@ -163,7 +163,6 @@ pub struct HostFns {
     parser_entries_command: u32,
     original_kind: u32,
     io_error_to_string: u32,
-    /// `ConfigWithKey.setTransparency`.
     /// `Leap.compileDeclsInPlace`, which `Lean.compileDecls` runs.
     compile_decls_in_place: u32,
     /// `Leap.realizationState` and `Leap.endRealizationState`, around a realization Lean code runs.
@@ -374,7 +373,7 @@ pub struct MetaHost<C: Core> {
     /// The Lean macro stacks of the native expansions, shared by the frames that have them.
     macro_stacks: term_reader::MacroStacks,
     term_states: boundary::TermStates,
-    /// The exception a custom unfolding predicate of Lean code's (`customCanUnfoldPredicate?`) threw in the running
+    /// The exception a custom unfolding predicate of Lean code's (`canUnfold?`) threw in the running
     /// engine call.
     unfold_failure: Option<String>,
     /// For each running engine call from Lean code: the engine's `lean_fresh` at its start, the caller's Core state

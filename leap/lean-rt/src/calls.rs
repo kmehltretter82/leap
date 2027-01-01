@@ -393,7 +393,7 @@ pub fn can_unfold<H: Host>(rt: &mut Rt<H>, info: Obj<ConstantInfo>, a: Ref<'_, M
     rt.call_stub(63, (info, a, a2, a3, a4, field5, ))
 }
 
-/// `Lean.Meta.ConfigWithKey.setTransparency : Lean.Meta.TransparencyMode → Lean.Meta.ConfigWithKey → Lean.Meta.ConfigWithKey`
+/// `Leap.configSetTransparency : Lean.Meta.TransparencyMode → Lean.Meta.ConfigWithKey → Lean.Meta.ConfigWithKey`
 #[inline(always)]
 pub fn config_set_transparency<H: Host>(rt: &mut Rt<H>, transparency: u8, c: Obj<MetaConfigWithKey>) -> R<Obj<MetaConfigWithKey>> {
     rt.call_stub(64, (transparency, c, ))
@@ -3573,7 +3573,7 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("Lean.Core.checkSystem", Sig { params: &[<Obj<Str> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Param>::PASS }),
     ("Lean.Level.normalize", Sig { params: &[<Ref<'static, Level> as Param>::PASS], result: <Obj<Level> as Param>::PASS }),
     ("Lean.Meta.canUnfold", Sig { params: &[<Obj<ConstantInfo> as Param>::PASS, <Ref<'static, MetaContext> as Param>::PASS, <Ref<'static, StRef<MetaState>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Param>::PASS }),
-    ("Lean.Meta.ConfigWithKey.setTransparency", Sig { params: &[<u8 as Param>::PASS, <Obj<MetaConfigWithKey> as Param>::PASS], result: <Obj<MetaConfigWithKey> as Param>::PASS }),
+    ("Leap.configSetTransparency", Sig { params: &[<u8 as Param>::PASS, <Obj<MetaConfigWithKey> as Param>::PASS], result: <Obj<MetaConfigWithKey> as Param>::PASS }),
     ("Leap.logKernelException", Sig { params: &[<Ref<'static, Syntax> as Param>::PASS, <Obj<Any> as Param>::PASS, <Obj<LocalContext> as Param>::PASS, <Ref<'static, Nat> as Param>::PASS, <Ref<'static, Array<Name>> as Param>::PASS, <Ref<'static, Array<Expr>> as Param>::PASS, <Obj<Str> as Param>::PASS, <Ref<'static, CommandContext> as Param>::PASS, <Ref<'static, StRef<CommandState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Param>::PASS }),
     ("Leap.takePending", Sig { params: &[<Ref<'static, TermContext> as Param>::PASS, <Ref<'static, StRef<TermState>> as Param>::PASS, <Ref<'static, MetaContext> as Param>::PASS, <Ref<'static, StRef<MetaState>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Array<PendingOut>>> as Param>::PASS }),
     ("Leap.compileDeclsInPlace", Sig { params: &[<Obj<Array<Name>> as Param>::PASS, <bool as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Param>::PASS }),

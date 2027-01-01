@@ -4820,9 +4820,9 @@ impl<'a> Ref<'a, MetaContext> {
     /// `synth_pending_depth : Nat`
     #[inline(always)]
     pub fn synth_pending_depth(self) -> Ref<'a, Nat> { unsafe { self.obj_field(0, 7, 5) } }
-    /// `custom_can_unfold_predicate : Option (Lean.Meta.Config → Lean.ConstantInfo → Lean.Core.CoreM Bool)`
+    /// `can_unfold : Option (Lean.Meta.Config → Lean.ConstantInfo → Lean.Core.CoreM Bool)`
     #[inline(always)]
-    pub fn custom_can_unfold_predicate(self) -> Ref<'a, Opt<Any>> { unsafe { self.obj_field(0, 7, 6) } }
+    pub fn can_unfold(self) -> Ref<'a, Opt<Any>> { unsafe { self.obj_field(0, 7, 6) } }
     /// `univ_approx : Bool`
     #[inline(always)]
     pub fn univ_approx(self) -> bool { self.scalar_at(0, 7, 7, 1) }
@@ -4836,8 +4836,8 @@ impl<'a> Ref<'a, MetaContext> {
 
 impl Obj<MetaContext> {
     /// `Lean.Meta.Context.mk`
-    pub fn new(keyed_config: Obj<MetaConfigWithKey>, track_zeta_delta: bool, zeta_delta_set: Obj<TreeImpl<FVarId, Any>>, lctx: Obj<LocalContext>, local_instances: Obj<Array<LocalInstance>>, def_eq_ctx: Obj<Opt<DefEqContext>>, synth_pending_depth: Obj<Nat>, custom_can_unfold_predicate: Obj<Opt<Any>>, univ_approx: bool, in_type_class_resolution: bool, cache_infer_type: bool) -> Self {
-        let mut o = Obj::ctor::<7>(0, [keyed_config.erase_any(), zeta_delta_set.erase_any(), lctx.erase_any(), local_instances.erase_any(), def_eq_ctx.erase_any(), synth_pending_depth.erase_any(), custom_can_unfold_predicate.erase_any()], 4);
+    pub fn new(keyed_config: Obj<MetaConfigWithKey>, track_zeta_delta: bool, zeta_delta_set: Obj<TreeImpl<FVarId, Any>>, lctx: Obj<LocalContext>, local_instances: Obj<Array<LocalInstance>>, def_eq_ctx: Obj<Opt<DefEqContext>>, synth_pending_depth: Obj<Nat>, can_unfold: Obj<Opt<Any>>, univ_approx: bool, in_type_class_resolution: bool, cache_infer_type: bool) -> Self {
+        let mut o = Obj::ctor::<7>(0, [keyed_config.erase_any(), zeta_delta_set.erase_any(), lctx.erase_any(), local_instances.erase_any(), def_eq_ctx.erase_any(), synth_pending_depth.erase_any(), can_unfold.erase_any()], 4);
         o.set_scalar_field(7, 0, track_zeta_delta);
         o.set_scalar_field(7, 1, univ_approx);
         o.set_scalar_field(7, 2, in_type_class_resolution);
@@ -4923,17 +4923,17 @@ impl MetaContextMut {
     pub fn try_update_synth_pending_depth<E>(mut self, f: impl FnOnce(Obj<Nat>) -> Result<Obj<Nat>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(5, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
     #[inline(always)]
     pub fn set_synth_pending_depth(&mut self, v: Obj<Nat>) { self.0.set_field(5, v.erase_any()) }
-    /// `custom_can_unfold_predicate : Option (Lean.Meta.Config → Lean.ConstantInfo → Lean.Core.CoreM Bool)`, replaced by `v`: the old value.
+    /// `can_unfold : Option (Lean.Meta.Config → Lean.ConstantInfo → Lean.Core.CoreM Bool)`, replaced by `v`: the old value.
     #[inline(always)]
-    pub fn replace_custom_can_unfold_predicate(&mut self, v: Obj<Opt<Any>>) -> Obj<Opt<Any>> { unsafe { self.0.replace_field(6, v.erase_any()).cast() } }
-    /// `custom_can_unfold_predicate : Option (Lean.Meta.Config → Lean.ConstantInfo → Lean.Core.CoreM Bool)`, given to `f`, which gives the new value.
+    pub fn replace_can_unfold(&mut self, v: Obj<Opt<Any>>) -> Obj<Opt<Any>> { unsafe { self.0.replace_field(6, v.erase_any()).cast() } }
+    /// `can_unfold : Option (Lean.Meta.Config → Lean.ConstantInfo → Lean.Core.CoreM Bool)`, given to `f`, which gives the new value.
     #[inline(always)]
-    pub fn update_custom_can_unfold_predicate(&mut self, f: impl FnOnce(Obj<Opt<Any>>) -> Obj<Opt<Any>>) { unsafe { self.0.update_field(6, |old| f(old.cast()).erase_any()) } }
-    /// `custom_can_unfold_predicate : Option (Lean.Meta.Config → Lean.ConstantInfo → Lean.Core.CoreM Bool)`, given to `f`, which gives the new value or an error, which drops the whole value.
+    pub fn update_can_unfold(&mut self, f: impl FnOnce(Obj<Opt<Any>>) -> Obj<Opt<Any>>) { unsafe { self.0.update_field(6, |old| f(old.cast()).erase_any()) } }
+    /// `can_unfold : Option (Lean.Meta.Config → Lean.ConstantInfo → Lean.Core.CoreM Bool)`, given to `f`, which gives the new value or an error, which drops the whole value.
     #[inline(always)]
-    pub fn try_update_custom_can_unfold_predicate<E>(mut self, f: impl FnOnce(Obj<Opt<Any>>) -> Result<Obj<Opt<Any>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(6, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    pub fn try_update_can_unfold<E>(mut self, f: impl FnOnce(Obj<Opt<Any>>) -> Result<Obj<Opt<Any>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(6, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
     #[inline(always)]
-    pub fn set_custom_can_unfold_predicate(&mut self, v: Obj<Opt<Any>>) { self.0.set_field(6, v.erase_any()) }
+    pub fn set_can_unfold(&mut self, v: Obj<Opt<Any>>) { self.0.set_field(6, v.erase_any()) }
     #[inline(always)]
     pub fn set_univ_approx(&mut self, v: bool) { self.0.set_scalar_at(7, 1, v) }
     #[inline(always)]
@@ -8096,7 +8096,7 @@ impl Shape for MetaConfig {
     #[inline]
     fn shape<'a>(o: Ref<'a>, _todo: &mut Shapes<'a>) -> Result<(), String> {
         match Ctor::of(o) {
-            Ctor::Heap { tag: 0, objs: 0, size } if size >= 28 => { Ok(()) }
+            Ctor::Heap { tag: 0, objs: 0, size } if size >= 27 => { Ok(()) }
             c => Err(crate::verified::bad_shape("a Lean.Meta.Config", c)),
         }
     }
@@ -8162,15 +8162,12 @@ impl<'a> Ref<'a, MetaConfig> {
     /// `zeta_have : Bool`
     #[inline(always)]
     pub fn zeta_have(self) -> bool { self.scalar_at(0, 0, 0, 18) }
-    /// `can_unfold_predicate_config : Lean.Meta.CanUnfoldPredicateConfig`
-    #[inline(always)]
-    pub fn can_unfold_predicate_config(self) -> u8 { self.scalar_at(0, 0, 0, 19) }
 }
 
 impl Obj<MetaConfig> {
     /// `Lean.Meta.Config.mk`
-    pub fn new(fo_approx: bool, ctx_approx: bool, quasi_pattern_approx: bool, const_approx: bool, is_def_eq_stuck_ex: bool, unification_hints: bool, proof_irrelevance: bool, assign_synthetic_opaque: bool, offset_cnstrs: bool, transparency: u8, eta_struct: u8, univ_approx: bool, iota: bool, beta: bool, proj: u8, zeta: bool, zeta_delta: bool, zeta_unused: bool, zeta_have: bool, can_unfold_predicate_config: u8) -> Self {
-        let mut o = Obj::ctor::<0>(0, [], 20);
+    pub fn new(fo_approx: bool, ctx_approx: bool, quasi_pattern_approx: bool, const_approx: bool, is_def_eq_stuck_ex: bool, unification_hints: bool, proof_irrelevance: bool, assign_synthetic_opaque: bool, offset_cnstrs: bool, transparency: u8, eta_struct: u8, univ_approx: bool, iota: bool, beta: bool, proj: u8, zeta: bool, zeta_delta: bool, zeta_unused: bool, zeta_have: bool) -> Self {
+        let mut o = Obj::ctor::<0>(0, [], 19);
         o.set_scalar_field(0, 0, fo_approx);
         o.set_scalar_field(0, 1, ctx_approx);
         o.set_scalar_field(0, 2, quasi_pattern_approx);
@@ -8190,7 +8187,6 @@ impl Obj<MetaConfig> {
         o.set_scalar_field(0, 16, zeta_delta);
         o.set_scalar_field(0, 17, zeta_unused);
         o.set_scalar_field(0, 18, zeta_have);
-        o.set_scalar_field(0, 19, can_unfold_predicate_config);
         unsafe { o.cast() }
     }
 }
@@ -8242,8 +8238,6 @@ impl MetaConfigMut {
     pub fn set_zeta_unused(&mut self, v: bool) { self.0.set_scalar_at(0, 17, v) }
     #[inline(always)]
     pub fn set_zeta_have(&mut self, v: bool) { self.0.set_scalar_at(0, 18, v) }
-    #[inline(always)]
-    pub fn set_can_unfold_predicate_config(&mut self, v: u8) { self.0.set_scalar_at(0, 19, v) }
 }
 
 impl Obj<MetaConfig> {
@@ -41212,7 +41206,7 @@ pub const LAYOUTS: &[Layout] = &[
     Layout { name: "_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.QuickResult.proof", cidx: 1, size: 0, usize: 0, ssize: 0 },
     Layout { name: "_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.QuickResult.decidable", cidx: 2, size: 0, usize: 0, ssize: 0 },
     Layout { name: "_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.QuickResult.undef", cidx: 3, size: 0, usize: 0, ssize: 0 },
-    Layout { name: "Lean.Meta.Config.mk", cidx: 0, size: 0, usize: 0, ssize: 20 },
+    Layout { name: "Lean.Meta.Config.mk", cidx: 0, size: 0, usize: 0, ssize: 19 },
     Layout { name: "_private.Lean.Meta.Basic.0.Lean.Meta.ConfigWithKey.mk", cidx: 0, size: 1, usize: 0, ssize: 8 },
     Layout { name: "Lean.Meta.DiscrTree.Key.star", cidx: 0, size: 0, usize: 0, ssize: 0 },
     Layout { name: "Lean.Meta.DiscrTree.Key.other", cidx: 1, size: 0, usize: 0, ssize: 0 },

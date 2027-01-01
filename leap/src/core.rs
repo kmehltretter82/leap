@@ -737,11 +737,11 @@ pub trait Core: 'static {
     fn default_instances(&self, class: Name) -> Vec<(Name, u32)>;
     fn transparency(&self) -> Transparency;
     fn set_transparency(&mut self, t: Transparency);
-    /// The engine's `Meta.Config` as Lean's `Config.toKey` packs it, the fields the engine has no setting for at
-    /// Lean's defaults.
+    /// Lean 4.33's `Config.toKey` in bits 0 through 22, with the native matcher's
+    /// flag in bit 23. `Leap.nativeMetaContext` turns that flag into `canUnfold?`.
     fn meta_config_key(&self) -> u64;
     /// Take up the Meta settings of Lean code calling the engine: the `Meta.Config` its key packs, `zetaDeltaSet`,
-    /// `univApprox`, `inTypeClassResolution`, `trackZetaDelta` and `customCanUnfoldPredicate?`, until
+    /// `univApprox`, `inTypeClassResolution`, `trackZetaDelta` and `canUnfold?`, until
     /// `exit_meta_config` brings the engine's back.
     fn enter_meta_config(&mut self, key: u64, zeta_set: rustc_hash::FxHashSet<u32>, univ_approx: bool, in_tc: bool, track_zeta: bool, can_unfold: Option<(crate::meta::CanUnfold, u64)>) -> MetaConfigSaved;
     /// Bring back the engine's settings; the let variables `whnf` unfolded under `trackZetaDelta`.

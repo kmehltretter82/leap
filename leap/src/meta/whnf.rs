@@ -36,7 +36,7 @@ impl Meta {
     }
 
     /// Lean's `canUnfold`: whether a constant may be unfolded at the current transparency. Match reduction
-    /// (`withCanUnfoldAtMatcherPred`) uses `canUnfoldAtMatcher` in place of any custom predicate.
+    /// uses `withCanUnfoldPred canUnfoldAtMatcher` in place of any custom predicate.
     pub fn can_unfold_name(&mut self, n: Name) -> bool {
         match self.can_unfold_settled(n) {
             Some(b) => b,

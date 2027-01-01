@@ -508,7 +508,7 @@ fn enter_caller_view<'a, C: Core>(rt: &mut Rt<H<C>>, m: MetaRefs<'a>, exported: 
         }
     }
     let (track, univ_approx, in_tc) = (mctx.track_zeta_delta(), mctx.univ_approx(), mctx.in_type_class_resolution());
-    let can_unfold: Option<(crate::meta::CanUnfold, u64)> = mctx.custom_can_unfold_predicate().get().map(|custom| {
+    let can_unfold: Option<(crate::meta::CanUnfold, u64)> = mctx.can_unfold().get().map(|custom| {
         let id = custom.addr() as u64;
         // The predicate and configuration, and the caller's Core context and state, held by the closure.
         let (p, cfg) = (custom.to_owned(), mctx.keyed_config().config().to_owned());
@@ -976,8 +976,7 @@ fn whnf_unchanged<C: Core>(rt: &mut Rt<H<C>>, term: Ref<'_, lean::Expr>, m: Meta
     if m.cctx.diag() {
         return Ok(None);
     }
-    let custom_unfold = m.ctx.custom_can_unfold_predicate().get().is_some()
-        || m.ctx.keyed_config().config().can_unfold_predicate_config() != 0;
+    let custom_unfold = m.ctx.can_unfold().get().is_some();
     let (is_app, head) = whnf_head(rt, term)?;
     let (native_hint, name_owned, name_ref);
     let unchanged = match head {
@@ -1069,7 +1068,7 @@ fn whnf_unchanged<C: Core>(rt: &mut Rt<H<C>>, term: Ref<'_, lean::Expr>, m: Meta
 fn whnf_enter<C: Core>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, m: MetaRefs<'_>) -> R<Obj<IoResult<lean::Expr>>> {
     let cfg = m.ctx.keyed_config().config();
     let old = if cfg.transparency() == 2 && !m.ctx.track_zeta_delta() && m.ctx.zeta_delta_set().is_scalar()
-        && m.ctx.custom_can_unfold_predicate().get().is_none() && cfg.can_unfold_predicate_config() == 0
+        && m.ctx.can_unfold().get().is_none()
         && !m.cctx.diag()
     {
         let exported = m.csref.with_value(rt, |st| super::env::Env::lean(st.env()).exporting());
@@ -1330,8 +1329,7 @@ pub(super) fn discr_step_unchanged<C: Core>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::
     match e.view(rt)? {
         ExprView::Sort(_) | ExprView::Lam(_) | ExprView::ForallE(_) | ExprView::Lit(_) => Ok(true),
         ExprView::Const(_) | ExprView::App(_) if !m.core_ctx.diag() => {
-            let custom_unfold = m.ctx.custom_can_unfold_predicate().get().is_some()
-                || m.ctx.keyed_config().config().can_unfold_predicate_config() != 0;
+            let custom_unfold = m.ctx.can_unfold().get().is_some();
             let mode = m.ctx.keyed_config().config().transparency();
             if !matches!(mode, 1 | 2 | 4) {
                 return Ok(false);
@@ -5926,7 +5924,7 @@ mod expression_tests {
             let mut st = crate::env::Store::empty();
             let prop = st.prop();
             let zero_name = st.names.of("Zero.zero");
-            let pat_name = st.names.of("Test.matchPatDef");
+            let one_name = st.names.of("One.one");
             let red_name = st.names.of("Test.redTargetDef");
             let def = |name| crate::env::Const {
                 name,
@@ -5941,12 +5939,11 @@ mod expression_tests {
                 },
             };
             // Imported definitions (index < imported_len), matching the `whnf_unchanged` fast path.
-            let native_env = crate::env::Env::new(vec![def(zero_name), def(pat_name), def(red_name)]);
-            let mut info = crate::info::Info::default();
-            info.match_patterns.insert(pat_name);
+            let native_env = crate::env::Env::new(vec![def(zero_name), def(one_name), def(red_name)]);
+            let info = crate::info::Info::default();
             let mut elab = crate::elab::Elab::new(Native::new(st, native_env, info));
             let zero_expr = elab.m.st().cnst(zero_name, &[]);
-            let pat_expr = elab.m.st().cnst(pat_name, &[]);
+            let one_expr = elab.m.st().cnst(one_name, &[]);
             let red_expr = elab.m.st().cnst(red_name, &[]);
             let prop_expr = elab.m.st().prop();
             let module = elab.module;
@@ -5959,33 +5956,28 @@ mod expression_tests {
                 let core_state = testing::core_state(rt, env.clone());
                 let prop_lean = lean_expr(&mut rt.host, prop_expr);
 
-                // 1. `canUnfoldPredicateConfig == .atMatcher` must bypass `whnf_unchanged` and unfold
-                //    `Zero.zero` and `@[match_pattern]` definitions even at `.reducible`/`.instances`/`.none`.
-                for mode in [2u8, 3u8, 4u8] {
+                // 1. The 4.33 matcher predicate lives in the context. Reuse exactly the
+                // same configuration key to exercise the bypass of transparency-only caches.
+                let f = super::super::fun(rt, "Lean.Meta.canUnfoldAtMatcher");
+                let matcher = super::super::closure(rt, f).unwrap();
+                for mode in [2u8, 3u8, 4u8, 5u8] {
                     let keyed_default = lean_rt::calls::config_set_transparency(rt, mode, context.borrow().keyed_config().to_owned()).unwrap();
-                    let mut cfg_at = keyed_default.borrow().config().to_owned().into_mut();
-                    cfg_at.set_can_unfold_predicate_config(1);
-                    let mut keyed_at = keyed_default.clone().into_mut();
-                    keyed_at.set_config(cfg_at.into_obj());
-                    keyed_at.set_key(keyed_default.borrow().key() | (1u64 << 23));
-                    let keyed_at = keyed_at.into_obj();
-
                     let mut ctx_default = context.clone().into_mut();
                     ctx_default.set_keyed_config(keyed_default);
                     let ctx_default = ctx_default.into_obj();
 
-                    let mut ctx_at = context.clone().into_mut();
-                    ctx_at.set_keyed_config(keyed_at);
+                    let mut ctx_at = ctx_default.clone().into_mut();
+                    ctx_at.set_can_unfold(Obj::some(matcher.clone()));
                     let ctx_at = ctx_at.into_obj();
 
                     let m_default = MetaRefs::of(&ctx_default, &reference, &core_ctx, &core_state);
                     let m_at = MetaRefs::of(&ctx_at, &reference, &core_ctx, &core_state);
-                    for term in [zero_expr, pat_expr] {
+                    for term in [zero_expr, one_expr] {
                         let term_lean = lean_expr(&mut rt.host, term);
-                        // Without `.atMatcher`, semireducible defs stay unreduced.
+                        // Without the matcher predicate, semireducible defs stay unreduced.
                         let unreduced = whnf_of(rt, term_lean.clone(), m_default, mode).unwrap().ok().expect("small context").into_result().ok().expect("whnf ok");
                         assert!(terms::eq(rt, unreduced.borrow(), term_lean.borrow(), false).unwrap(), "default mode {mode}");
-                        // With `.atMatcher`, `whnf_unchanged` must return `None` and `whnf_of` must unfold.
+                        // With the matcher predicate, `whnf_unchanged` must return `None` and `whnf_of` must unfold.
                         assert!(whnf_unchanged(rt, term_lean.borrow(), m_at, mode).unwrap().is_none(), "atMatcher whnf_unchanged mode {mode}");
                         let meta_args = super::super::metam::MetaArgs {
                             ctx: ctx_at.borrow(), state: reference.borrow(), core_ctx: core_ctx.borrow(), core_state: core_state.borrow(),

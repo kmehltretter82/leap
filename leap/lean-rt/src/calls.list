@@ -62,7 +62,7 @@ Lean.Core.instantiateTypeLevelParams._redArg as core_type_inst
 Lean.Core.checkSystem as check_system
 Lean.Level.normalize as normalize_level
 Lean.Meta.canUnfold as can_unfold
-Lean.Meta.ConfigWithKey.setTransparency as config_set_transparency
+Leap.configSetTransparency as config_set_transparency
 Leap.logKernelException as log_kernel_exception
 Leap.takePending as take_pending
 Leap.compileDeclsInPlace as compile_decls_in_place
