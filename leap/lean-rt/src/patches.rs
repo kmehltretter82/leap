@@ -128,6 +128,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn release_openssl_version_matches_target() {
+        for p in PATCHES {
+            if matches!(p.version, "4.33.1" | "4.34.1" | "4.35.0") {
+                let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+                assert_eq!(p.openssl_version, if apple { 0x3060_0010 } else { 0x3060_0000 });
+            }
+        }
+    }
+
+    #[test]
     fn patches_table_is_well_formed() {
         assert!(!PATCHES.is_empty());
         assert_eq!(base().version, env!("LEAN_VERSION"));
