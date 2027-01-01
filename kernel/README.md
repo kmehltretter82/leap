@@ -1,5 +1,11 @@
 # leap-kernel
 
+> **Maintenance branch scope**
+> This port adds [equation checks for inductive `Decidable`](src/native_inductive.rs)
+> as used by Lean 4.33 and 4.34. The machine-checked proof described below
+> covers the upstream kernel. Its refinement proof has yet to cover these
+> additional equations. See the [schema notes](../lab/ideas/kernel-soundness/native-equations.md).
+
 `leap-kernel` is Leap's kernel: a fast Lean 4 kernel in safe Rust, with a [machine-checked proof](verification/README.md) that it is sound and consistent. Leap uses it to check every declaration it builds and every `.olean` it converts.
 
 - **Sound:** every safe declaration it accepts follows Lean's typing rules, as formalized in [metalean](https://github.com/intgrah/metalean).

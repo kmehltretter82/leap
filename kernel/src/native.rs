@@ -2,9 +2,9 @@
 //! checked to satisfy a fixed set of equation schemas, from which its value on every pair of numerals follows by
 //! induction (`ideas/kernel-soundness/native-equations.md`). A schema `Γ ⊢ lhs ≡ rhs : T` holds when `Π Γ, T` is a type,
 //! `fun Γ => lhs` and `fun Γ => rhs` have that type and the two convert, all decided by this kernel's own inference
-//! and conversion on closed terms, with native arithmetic off. The schemas are those of Lean 4.35's definitions: the
+//! and conversion on closed terms, with native arithmetic off. The schemas check the
 //! structural recursions, the fuel recursions of `Nat.div` and `Nat.mod`, and the `WellFounded.Nat.fix` recursions of
-//! `Nat.gcd` and `Nat.bitwise`, through the structure `Decidable`.
+//! `Nat.gcd` and `Nat.bitwise`, with either encoding of `Decidable`.
 //!
 //! The constants a schema names besides the operation and the builtins (`nbe::Known`) are found among those its
 //! definition reaches through definition bodies, by spelling: a helper operation, an auxiliary recursion, a
@@ -348,8 +348,19 @@ fn table(op: Op) -> [bool; 4] {
 struct Logic {
     dite: Name,
     decidable: Name,
-    intro: Name,
     false_: Name,
+    decision: Decision,
+}
+
+#[derive(Clone, Copy)]
+enum Decision {
+    Structure(Reflection),
+    Inductive(Constructors),
+}
+
+#[derive(Clone, Copy)]
+struct Reflection {
+    intro: Name,
     reflects: Name,
     reflects_decide: Name,
 }
@@ -721,10 +732,16 @@ impl Verifier<'_> {
         Some(Logic {
             dite: c.get("dite")?,
             decidable: c.get("Decidable")?,
-            intro: c.get("Decidable.intro")?,
             false_: c.get("False")?,
-            reflects: c.get("Bool.Reflects")?,
-            reflects_decide: c.get("Decidable.reflects_decide")?,
+            decision: if let Some(intro) = c.get("Decidable.intro") {
+                Decision::Structure(Reflection {
+                    intro,
+                    reflects: c.get("Bool.Reflects")?,
+                    reflects_decide: c.get("Decidable.reflects_decide")?,
+                })
+            } else {
+                Decision::Inductive(Constructors::resolve(c)?)
+            },
         })
     }
     fn not(&mut self, l: Logic, p: Expr) -> Expr {
@@ -748,18 +765,18 @@ impl Verifier<'_> {
         let e = self.konst(np, y);
         self.dite(l, p, d, t, e)
     }
-    fn intro(&mut self, l: Logic, p: Expr, b: Expr, r: Expr) -> Expr {
+    fn intro(&mut self, l: Reflection, p: Expr, b: Expr, r: Expr) -> Expr {
         let f = self.c(l.intro);
         self.app(f, &[p, b, r])
     }
-    fn reflects(&mut self, l: Logic, b: Expr, p: Expr) -> Expr {
+    fn reflects(&mut self, l: Reflection, b: Expr, p: Expr) -> Expr {
         self.app2(l.reflects, b, p)
     }
-    fn reflects_decide(&mut self, l: Logic, p: Expr, d: Expr) -> Expr {
+    fn reflects_decide(&mut self, l: Reflection, p: Expr, d: Expr) -> Expr {
         self.app2(l.reflects_decide, p, d)
     }
 
-    /// `dite` at `Nat` reduces by the boolean of a structure `Decidable`.
+    /// Check how `dite` reduces on each form of evidence.
     fn dite_schemas(&mut self, l: Logic) -> Option<()> {
         let nat = self.nat();
         let prop = self.prop();
@@ -776,23 +793,27 @@ impl Verifier<'_> {
         let et = self.arrow(np, nat);
         let x = self.dite(l, p, d, t, e);
         self.typed(&[(pp, prop), (pd, dp), (pt, tt), (pe, et)], nat, x)?;
+        let schema = match l.decision {
+            Decision::Inductive(k) => return self.inductive_dite(l, k),
+            Decision::Structure(schema) => schema,
+        };
         // (P : Prop) (β : Bool) (r : Reflects β P) (t) (e) ⊢ dite P (intro P β r) t e : Nat
         let (pp, p) = self.hole();
         let (pb, beta) = self.hole();
         let (pr, r) = self.hole();
         let (pt, t) = self.hole();
         let (pe, e) = self.hole();
-        let rt = self.reflects(l, beta, p);
+        let rt = self.reflects(schema, beta, p);
         let tt = self.arrow(p, nat);
         let np = self.not(l, p);
         let et = self.arrow(np, nat);
-        let d = self.intro(l, p, beta, r);
+        let d = self.intro(schema, p, beta, r);
         let x = self.dite(l, p, d, t, e);
         self.typed(&[(pp, prop), (pb, b), (pr, rt), (pt, tt), (pe, et)], nat, x)?;
         // (P : Prop) (β : Bool) ⊢ Reflects β P : Prop
         let (pp, p) = self.hole();
         let (pb, beta) = self.hole();
-        let x = self.reflects(l, beta, p);
+        let x = self.reflects(schema, beta, p);
         self.typed(&[(pp, prop), (pb, b)], prop, x)?;
         let mut i = 0;
         while i < 2 {
@@ -803,17 +824,17 @@ impl Verifier<'_> {
             let (pr, r) = self.hole();
             let (pt, t) = self.hole();
             let (pe, e) = self.hole();
-            let rt = self.reflects(l, lit, p);
+            let rt = self.reflects(schema, lit, p);
             let tt = self.arrow(p, nat);
             let np = self.not(l, p);
             let et = self.arrow(np, nat);
-            let d = self.intro(l, p, lit, r);
+            let d = self.intro(schema, p, lit, r);
             let lhs = self.dite(l, p, d, t, e);
             let rhs = self.app(if v { t } else { e }, &[r]);
             self.holds(&[(pp, prop), (pr, rt), (pt, tt), (pe, et)], nat, lhs, rhs)?;
             // (P : Prop) ⊢ Reflects v P ≡ (if v then P else ¬P) : Prop
             let (pp, p) = self.hole();
-            let lhs = self.reflects(l, lit, p);
+            let lhs = self.reflects(schema, lit, p);
             let rhs = if v { p } else { self.not(l, p) };
             self.holds(&[(pp, prop)], prop, lhs, rhs)?;
             i += 1;
@@ -821,22 +842,26 @@ impl Verifier<'_> {
         Some(())
     }
 
-    /// `decide` of `p x y` by instance `d x y` is `Decidable.intro` of `op x y`, for `(x y : α)`: `≤` by `Nat.decLe`
+    /// The instance `d x y` selects its branch by `op x y`: `≤` by `Nat.decLe`
     /// and `Nat.ble`, or `=` by `instDecidableEqNat` and `Nat.beq`. The variables are `y` then `x`.
-    fn decides(&mut self, l: Logic, rel: Relation, d: Name, op: Name) -> Option<()> {
+    fn decides(&mut self, l: Logic, rel: Relation, d: Name, op: Name, c: &Closure) -> Option<()> {
         let nat = self.nat();
         let prop = self.prop();
         let (py, y) = self.hole();
         let (px, x) = self.hole();
         let e = self.relation(rel, y, x);
         self.typed(&[(py, nat), (px, nat)], prop, e)?;
+        let schema = match l.decision {
+            Decision::Inductive(k) => return self.inductive_decides(l, k, rel, d, op, c),
+            Decision::Structure(schema) => schema,
+        };
         let (py, y) = self.hole();
         let (px, x) = self.hole();
         let prop_yx = self.relation(rel, y, x);
         let dyx = self.app2(d, y, x);
         let b = self.app2(op, y, x);
-        let r = self.reflects_decide(l, prop_yx, dyx);
-        let rhs = self.intro(l, prop_yx, b, r);
+        let r = self.reflects_decide(schema, prop_yx, dyx);
+        let rhs = self.intro(schema, prop_yx, b, r);
         let ty = self.decidable(l, prop_yx);
         self.holds(&[(py, nat), (px, nat)], ty, dyx, rhs)?;
         let (py, y) = self.hole();
@@ -844,8 +869,8 @@ impl Verifier<'_> {
         let prop_yx = self.relation(rel, y, x);
         let dyx = self.app2(d, y, x);
         let b = self.app2(op, y, x);
-        let r = self.reflects_decide(l, prop_yx, dyx);
-        let ty = self.reflects(l, b, prop_yx);
+        let r = self.reflects_decide(schema, prop_yx, dyx);
+        let ty = self.reflects(schema, b, prop_yx);
         self.typed(&[(py, nat), (px, nat)], ty, r)
     }
 
@@ -862,8 +887,12 @@ impl Verifier<'_> {
         self.app(f, &[alpha, x, y])
     }
 
-    /// `instDecidableEqBool β γ` is `Decidable.intro` of `β == γ`, for each pair of literals.
+    /// `instDecidableEqBool β γ` decides equality correctly for all four pairs of literals.
     fn decides_bool(&mut self, l: Logic, eq: Name, dec_eq_bool: Name) -> Option<()> {
+        let schema = match l.decision {
+            Decision::Inductive(k) => return self.inductive_bool(l, k),
+            Decision::Structure(schema) => schema,
+        };
         let prop = self.prop();
         let b = self.bool_type()?;
         let b = self.c(b);
@@ -874,11 +903,11 @@ impl Verifier<'_> {
             let p = self.eq(eq, b, lu, lv);
             self.typed(&[], prop, p)?;
             let d = self.app2(dec_eq_bool, lu, lv);
-            let r = self.reflects_decide(l, p, d);
-            let rhs = self.intro(l, p, lw, r);
+            let r = self.reflects_decide(schema, p, d);
+            let rhs = self.intro(schema, p, lw, r);
             let ty = self.decidable(l, p);
             self.holds(&[], ty, d, rhs)?;
-            let ty = self.reflects(l, lw, p);
+            let ty = self.reflects(schema, lw, p);
             self.typed(&[], ty, r)?;
             i += 1;
         }
@@ -956,7 +985,7 @@ impl Verifier<'_> {
     /// `≤` is decided by `Nat.decLe`, whose boolean is `Nat.ble`.
     fn decides_le(&mut self, l: Logic, f: Fuel, c: &Closure) -> Option<()> {
         let ble = c.get("Nat.ble")?;
-        self.decides(l, Relation::Le(f), f.dec_le, ble)?;
+        self.decides(l, Relation::Le(f), f.dec_le, ble, c)?;
         self.dite_schemas(l)
     }
 
@@ -1695,7 +1724,7 @@ impl Verifier<'_> {
         self.fix_schemas(l, f, x)?;
         let beq = x.beq;
         let eq = x.eq;
-        self.decides(l, Relation::Eq(x), x.dec_eq_nat, beq)?;
+        self.decides(l, Relation::Eq(x), x.dec_eq_nat, beq, c)?;
         self.dite_schemas(l)?;
         self.decides_bool(l, eq, x.dec_eq_bool)?;
         Some((l, f, x))
@@ -1949,14 +1978,18 @@ impl Verifier<'_> {
         let d = self.app2(x.dec_eq_nat, a, cc);
         let e = self.app2(b.decide, p, d);
         self.typed(&[(pa, nat), (pc, nat)], boolean, e)?;
-        // (y z) ⊢ decide (y = z) ≡ beq y z : Bool
-        let (py, y) = self.hole();
-        let (pz, z) = self.hole();
-        let p = self.eq_nat(x, y, z);
-        let d = self.app2(x.dec_eq_nat, y, z);
-        let lhs = self.app2(b.decide, p, d);
-        let rhs = self.app2(x.beq, y, z);
-        self.holds(&[(py, nat), (pz, nat)], boolean, lhs, rhs)?;
+        if let Decision::Inductive(k) = b.l.decision {
+            self.inductive_decide(b.l, k, b.decide)?;
+        } else {
+            // (y z) ⊢ decide (y = z) ≡ beq y z : Bool
+            let (py, y) = self.hole();
+            let (pz, z) = self.hole();
+            let p = self.eq_nat(x, y, z);
+            let d = self.app2(x.dec_eq_nat, y, z);
+            let lhs = self.app2(b.decide, p, d);
+            let rhs = self.app2(x.beq, y, z);
+            self.holds(&[(py, nat), (pz, nat)], boolean, lhs, rhs)?;
+        }
         self.congruence(b.add, nat)?;
         // ⊢ f : Bool → Bool → Bool, and f's truth table
         self.typed(&[], arrow2, function)?;
@@ -2033,6 +2066,8 @@ fn bitwise_function(t: &Terms, env: &Environment, op: Name, bitwise: Name) -> Op
         _ => None,
     }
 }
+
+include!("native_inductive.rs");
 
 #[cfg(test)]
 include!("../tests/unit/native.rs");

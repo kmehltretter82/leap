@@ -152,15 +152,3 @@ crate::prim! {
         Ok(Obj::replicate(n.borrow().index(), v))
     }
 }
-crate::prim! {
-    /// `Array.propagateMark (xs : @& Array α) (ys : Array β)`: `ys`, marked linear when `xs` is.
-    pub(crate) fn a_propagate_mark(rt, _a: Erased, _b: Erased, xs: Ref<Array<Any>>, ys: Obj<Array<Any>>) -> Obj<Array<Any>> {
-        Ok(ys.propagate_mark(xs))
-    }
-}
-crate::prim! {
-    /// `Array.markLinear (xs : Array α)`.
-    pub(crate) fn a_mark_linear(rt, _a: Erased, xs: Obj<Array<Any>>) -> Obj<Array<Any>> {
-        Ok(xs.mark_linear())
-    }
-}

@@ -104,6 +104,35 @@ mod tests {
         assert_eq!(native(&mut input), ["sub", "beq", "ble"]);
     }
 
+    #[test]
+    fn a_constant_decide_invalidates_bitwise_low_bits() {
+        let mut input = init();
+        let no = input.env.name_map()["Bool.false"];
+        replace(&mut input, "Decidable.decide", |t, d| {
+            let no = t.constant(no, &[]);
+            constant_body(t, d, no)
+        });
+        if input.env.name_map().contains_key("Decidable.intro") {
+            // Structure Decidable also uses the decide projection to branch in dite.
+            assert_eq!(native(&mut input), except(&["div", "mod", "gcd", "land", "lor", "xor", "shiftRight"]));
+        } else {
+            assert_eq!(native(&mut input), except(&["land", "lor", "xor"]));
+        }
+    }
+
+    #[test]
+    fn reversing_dec_le_invalidates_fuel_and_its_dependents() {
+        let mut input = init();
+        replace(&mut input, "Nat.decLe", |t, d| {
+            let Kind::Definition { value, .. } = d.kind else { panic!() };
+            let y = t.node(Node::Bound(0));
+            let x = t.node(Node::Bound(1));
+            let swapped = t.apps(value, &[y, x]);
+            constant_body(t, d, swapped)
+        });
+        assert_eq!(native(&mut input), except(&["div", "mod", "gcd", "land", "lor", "xor", "shiftRight"]));
+    }
+
     /// A `Nat.div.go` that always gives `0` fails `Nat.div`'s schemas; `Nat.mod`'s recursion is its own.
     #[test]
     fn a_tampered_fuel_recursion_is_not_native() {

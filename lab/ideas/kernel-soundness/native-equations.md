@@ -19,6 +19,19 @@ A single generic lemma recovers an open metalean `Rule Γ lhs rhs T` from that c
 | **`WellFounded.Nat.fix`** | `land`, `lor`, `xor` (via `Nat.bitwise`) | Functional `G` and `fix.go` unfolding as above, plus `Nat.bitwise`'s zero tests, halving call with its private `_proof_1`, low-bit test, and four truth-table schemas, building on `mod`, `beq`, `div`, and `add` |
 | **Decidability** | `Decidable`, `Bool.Reflects`, `dite`, `Nat.decLe`, `instDecidableEqNat`, `instDecidableEqBool` | `dite` reduction on `Decidable.intro` in both branches and unfolding of decidability instances to `ble`, `beq`, and literal comparison |
 
+### Inductive decisions in Lean 4.33 and 4.34
+
+The maintenance branch also checks the equations in [native_inductive.rs](../../../kernel/src/native_inductive.rs).
+Lean 4.33 and 4.34 compute a decision by selecting `Decidable.isTrue` or `Decidable.isFalse`.
+The change affects how a Boolean comparison supplies the evidence passed to a branch.
+The upstream refinement proof for structure `Decidable` does not cover this extension.
+
+* For `Nat.decLe x y`, check the open definition that tests `Nat.ble x y = true`. Check the four literal cases of Boolean equality with their evidence. Check both reductions of `dite` at result types `Decidable Q` and `Nat` with arbitrary branches.
+* For `instDecidableEqNat x y`, check the open definition that matches `Nat.beq x y`. Check that the matcher on either Boolean literal applies the corresponding branch to reflexivity.
+* In both cases check the proof passed to each decision constructor under the branch hypothesis. For the low bits of `Nat.bitwise`, check that `Decidable.decide` returns the correct Boolean on both constructors.
+
+After substituting numerals, the previously checked comparison equations give a Boolean literal. The checked literal cases then select a decision constructor with typed evidence. The two eliminator equations give the chosen branch or bit. This supplies the decision steps of the same fuel and well-founded recursions as above. All checks use the definition closure and the kernel with native arithmetic disabled.
+
 ## Helpers and witnesses
 
 Besides the operation and builtins (`Nat`, `Nat.zero`, `Nat.succ`, `Bool.true`, `Bool.false`), schemas resolve helper constants from the operation's definition closure (reachable through definition values, never theorem bodies). Constants are indexed by spelling with copy suffixes (`._leap_copy.k`) and private prefixes stripped, failing closed on missing or ambiguous spellings.

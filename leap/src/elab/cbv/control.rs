@@ -1,14 +1,14 @@
 //! Cbv's control-flow simprocs (`Cbv/ControlFlow`, `Sym/Simp/ControlFlow`'s `simpCond`) and its other built-in cbv
 //! simprocs (`BuiltinCbvSimprocs`): `ite`, `dite`, `decide` and `cond` take a branch once the condition evaluates (by
-//! the `Decidable` instance's `decide` field when it does not reduce to `True` or `False`); `Or` and `And`
+//! matching the `Decidable` constructor when it does not reduce to `True` or `False`); `Or` and `And`
 //! short-circuit; literal arrays and strings compute.
-use super::{Builtin, Cbv};
+use super::Builtin;
 use crate::core::Core;
 use crate::elab::Elab;
 use crate::elab::sym::simp::{SimpCx, SymRes};
 use crate::expr::{BI, E, Expr};
 use crate::level::Level;
-use crate::meta::{R, Transparency as T};
+use crate::meta::R;
 use crate::name::Name;
 
 /// Which control-flow construct a shared helper handles.
@@ -82,24 +82,21 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    /// The `Decidable.intro _ b h` fields `(b, h)` of an instance.
-    fn decidable_intro(&mut self, ns_intro: Name, inst: Expr) -> Option<(Expr, Expr)> {
-        let a = self.match_app(inst, ns_intro, 3)?;
-        Some((a[1], a[2]))
+    /// The selected branch and its evidence in Lean's inductive Decidable.
+    fn decision(&mut self, yes: Name, no: Name, inst: Expr) -> Option<(bool, Expr)> {
+        if let Some(args) = self.match_app(inst, yes, 2) {
+            Some((true, args[1]))
+        } else {
+            self.match_app(inst, no, 2).map(|args| (false, args[1]))
+        }
     }
 
-    /// Lean's `matchIteDecidable`/`matchDIteDecidable`: the branch of an instance `Decidable.intro _ b h` with `b` a
-    /// literal.
+    /// Lean's `matchIteDecidable` and `matchDIteDecidable`.
     fn match_ite_decidable(&mut self, cx: &mut SimpCx<'_, C>, which: Ite, f: Expr, args: [Expr; 5], inst_to_match: Expr) -> R<Option<SymRes>> {
         let [alpha, c, inst, a, b] = args;
         let ns = cx.sym.ns.clone();
-        let Some((bv, hp)) = self.decidable_intro(ns.decidable_intro, inst_to_match) else { return Ok(None) };
+        let Some((is_true, hp)) = self.decision(ns.decidable_true, ns.decidable_false, inst_to_match) else { return Ok(None) };
         let us = self.levels_of(f);
-        let is_true = self.match_app(bv, ns.bool_true, 0).is_some();
-        let is_false = self.match_app(bv, ns.bool_false, 0).is_some();
-        if !is_true && !is_false {
-            return Ok(None);
-        }
         Ok(Some(match (which, is_true) {
             (Ite::Ite, true) => SymRes::step(a, self.cnst_app("Lean.Sym.ite_true", &us, &[alpha, c, inst, a, b, hp])),
             (Ite::Ite, false) => SymRes::step(b, self.cnst_app("Lean.Sym.ite_false", &us, &[alpha, c, inst, a, b, hp])),
@@ -122,13 +119,8 @@ impl<C: Core> Elab<C> {
     fn match_ite_decidable_congr(&mut self, cx: &mut SimpCx<'_, C>, which: Ite, f: Expr, args: [Expr; 5], c2: Expr, h: Expr, inst2: Expr) -> R<Option<SymRes>> {
         let [alpha, c, inst, a, b] = args;
         let ns = cx.sym.ns.clone();
-        let Some((bv, hp)) = self.decidable_intro(ns.decidable_intro, inst2) else { return Ok(None) };
+        let Some((is_true, hp)) = self.decision(ns.decidable_true, ns.decidable_false, inst2) else { return Ok(None) };
         let us = self.levels_of(f);
-        let is_true = self.match_app(bv, ns.bool_true, 0).is_some();
-        let is_false = self.match_app(bv, ns.bool_false, 0).is_some();
-        if !is_true && !is_false {
-            return Ok(None);
-        }
         Ok(Some(match (which, is_true) {
             (Ite::Ite, true) => SymRes::step(a, self.cnst_app("Lean.Sym.ite_true_congr", &us, &[alpha, c, inst, a, b, c2, h, hp])),
             (Ite::Ite, false) => SymRes::step(b, self.cnst_app("Lean.Sym.ite_false_congr", &us, &[alpha, c, inst, a, b, c2, h, hp])),
@@ -147,60 +139,9 @@ impl<C: Core> Elab<C> {
         }))
     }
 
-    /// `decide c` evaluated through the instance's `decide` field (Lean's `project? inst 0` under the opaque guard at
-    /// implicit transparency): the result's Boolean and its proof, `None` when the instance does not reduce to a
-    /// constructor.
-    fn decide_by_field(&mut self, cbv: &Cbv, cx: &mut SimpCx<'_, C>, c: Expr, inst: Expr) -> R<Option<(Expr, Expr, bool)>> {
-        let reduced = self.with_cbv_guard(cbv, T::Implicit, |me| {
-            let w = me.m.whnf(inst)?;
-            me.m.project_core(w, 0)
-        })?;
-        let Some(reduced) = reduced else { return Ok(None) };
-        let ns = cx.sym.ns.clone();
-        let decide = self.m.st().cnst(ns.decide, &[]);
-        let decide = self.m.st().apps(decide, &[c, inst]);
-        let reduced = self.sym_share_inc(cx.sym, reduced)?;
-        let one = self.m.st().lv.one();
-        let bool_t = self.m.st().cnst(ns.bool, &[]);
-        let er = self.m.st().cnst(ns.eq_refl, &[one]);
-        let refl = self.m.st().apps(er, &[bool_t, reduced]);
-        let r = self.sym_simp(cx, reduced)?;
-        let r = self.sym_eq_trans_result(cx.sym, decide, reduced, refl, r, false)?;
-        let SymRes::Step { e: bv, proof: hb, cd, .. } = r else { unreachable!("an `Eq.trans` result is a step") };
-        Ok(Some((bv, hb, cd)))
-    }
-
     /// Lean's `simpAndMatchIteDecidable`/`simpAndMatchDIteDecidable`.
-    fn simp_and_match_ite(&mut self, cbv: &Cbv, cx: &mut SimpCx<'_, C>, which: Ite, f: Expr, args: [Expr; 5], fallback: SymRes) -> R<SymRes> {
-        let [alpha, c, inst, a, b] = args;
-        let us = self.levels_of(f);
-        if let Some((bv, hb, cd)) = self.decide_by_field(cbv, cx, c, inst)? {
-            if cx.sym.is_btrue(bv) {
-                return Ok(match which {
-                    Ite::Ite => SymRes::step_cd(a, self.cnst_app("Lean.Sym.ite_of_decide_eq_true", &us, &[alpha, c, inst, a, b, hb]), cd),
-                    Ite::DIte => {
-                        let h = self.cnst_app("of_decide_eq_true", &[], &[c, inst, hb]);
-                        let h = self.sym_share(cx.sym, h)?;
-                        let a2 = self.m.st().beta(a, &[h]);
-                        let a2 = self.sym_share_inc(cx.sym, a2)?;
-                        SymRes::step_cd(a2, self.cnst_app("Lean.Sym.dite_true", &us, &[alpha, c, inst, a, b, h]), cd)
-                    }
-                });
-            }
-            if cx.sym.is_bfalse(bv) {
-                return Ok(match which {
-                    Ite::Ite => SymRes::step_cd(b, self.cnst_app("Lean.Sym.ite_of_decide_eq_false", &us, &[alpha, c, inst, a, b, hb]), cd),
-                    Ite::DIte => {
-                        let h = self.cnst_app("of_decide_eq_false", &[], &[c, inst, hb]);
-                        let h = self.sym_share(cx.sym, h)?;
-                        let b2 = self.m.st().beta(b, &[h]);
-                        let b2 = self.sym_share_inc(cx.sym, b2)?;
-                        SymRes::step_cd(b2, self.cnst_app("Lean.Sym.dite_false", &us, &[alpha, c, inst, a, b, h]), cd)
-                    }
-                });
-            }
-            return Ok(fallback);
-        }
+    fn simp_and_match_ite(&mut self, cx: &mut SimpCx<'_, C>, which: Ite, f: Expr, args: [Expr; 5], fallback: SymRes) -> R<SymRes> {
+        let inst = args[2];
         let ri = self.sym_simp(cx, inst)?;
         let (target, cd) = match ri {
             SymRes::Rfl { cd, .. } => (inst, cd),
@@ -212,38 +153,7 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `simpAndMatchIteDecidableCongr`/`simpAndMatchDIteDecidableCongr`.
     #[allow(clippy::too_many_arguments)]
-    fn simp_and_match_ite_congr(&mut self, cbv: &Cbv, cx: &mut SimpCx<'_, C>, which: Ite, f: Expr, args: [Expr; 5], c2: Expr, h: Expr, inst2: Expr, fallback: &mut dyn FnMut(&mut Self, &mut SimpCx<'_, C>) -> R<SymRes>) -> R<SymRes> {
-        let [alpha, c, inst, a, b] = args;
-        let us = self.levels_of(f);
-        if let Some((bv, hb, cd)) = self.decide_by_field(cbv, cx, c2, inst2)? {
-            if cx.sym.is_btrue(bv) {
-                return Ok(match which {
-                    Ite::Ite => SymRes::step_cd(a, self.cnst_app("Lean.Sym.ite_of_decide_eq_true_congr", &us, &[alpha, c, inst, a, b, c2, h, inst2, hb]), cd),
-                    Ite::DIte => {
-                        let hc2 = self.cnst_app("of_decide_eq_true", &[], &[c2, inst2, hb]);
-                        let hc2 = self.sym_share(cx.sym, hc2)?;
-                        let hc = self.cnst_app("Eq.mpr_prop", &[], &[c, c2, h, hc2]);
-                        let a2 = self.m.st().beta(a, &[hc]);
-                        let a2 = self.sym_share_inc(cx.sym, a2)?;
-                        SymRes::step_cd(a2, self.cnst_app("Lean.Sym.dite_true_congr", &us, &[alpha, c, inst, a, b, c2, h, hc2]), cd)
-                    }
-                });
-            }
-            if cx.sym.is_bfalse(bv) {
-                return Ok(match which {
-                    Ite::Ite => SymRes::step_cd(b, self.cnst_app("Lean.Sym.ite_of_decide_eq_false_congr", &us, &[alpha, c, inst, a, b, c2, h, inst2, hb]), cd),
-                    Ite::DIte => {
-                        let hc2 = self.cnst_app("of_decide_eq_false", &[], &[c2, inst2, hb]);
-                        let hc2 = self.sym_share(cx.sym, hc2)?;
-                        let hc = self.cnst_app("Eq.mpr_not", &[], &[c, c2, h, hc2]);
-                        let b2 = self.m.st().beta(b, &[hc]);
-                        let b2 = self.sym_share_inc(cx.sym, b2)?;
-                        SymRes::step_cd(b2, self.cnst_app("Lean.Sym.dite_false_congr", &us, &[alpha, c, inst, a, b, c2, h, hc2]), cd)
-                    }
-                });
-            }
-            return fallback(self, cx);
-        }
+    fn simp_and_match_ite_congr(&mut self, cx: &mut SimpCx<'_, C>, which: Ite, f: Expr, args: [Expr; 5], c2: Expr, h: Expr, inst2: Expr, fallback: &mut dyn FnMut(&mut Self, &mut SimpCx<'_, C>) -> R<SymRes>) -> R<SymRes> {
         let ri = self.sym_simp(cx, inst2)?;
         let (target, cd) = match ri {
             SymRes::Rfl { cd, .. } => (inst2, cd),
@@ -257,15 +167,15 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `simpIteCbv` and `simpDIteCbv`.
-    fn cbv_simp_ite_core(&mut self, cbv: &Cbv, cx: &mut SimpCx<'_, C>, which: Ite, e: Expr) -> R<SymRes> {
+    fn cbv_simp_ite_core(&mut self, cx: &mut SimpCx<'_, C>, which: Ite, e: Expr) -> R<SymRes> {
         let n = self.m.st_ref().app_nargs(e);
         if n < 5 {
             return Ok(SymRes::rfl(true, false));
         }
-        self.sym_propagate_over_applied(cx, e, n - 5, &mut |me, cx, e| me.cbv_simp_ite_go(cbv, cx, which, e))
+        self.sym_propagate_over_applied(cx, e, n - 5, &mut |me, cx, e| me.cbv_simp_ite_go(cx, which, e))
     }
 
-    fn cbv_simp_ite_go(&mut self, cbv: &Cbv, cx: &mut SimpCx<'_, C>, which: Ite, e: Expr) -> R<SymRes> {
+    fn cbv_simp_ite_go(&mut self, cx: &mut SimpCx<'_, C>, which: Ite, e: Expr) -> R<SymRes> {
         let ns = cx.sym.ns.clone();
         let head = if which == Ite::Ite { ns.ite } else { ns.dite };
         let e = self.sym_cleanup_annotations(e);
@@ -298,7 +208,7 @@ impl<C: Core> Elab<C> {
                         }
                     });
                 }
-                self.simp_and_match_ite(cbv, cx, which, f, args, SymRes::rfl(true, cd))
+                self.simp_and_match_ite(cx, which, f, args, SymRes::rfl(true, cd))
             }
             SymRes::Step { e: c2, proof: h, cd, .. } => {
                 if cx.sym.is_true(c2) {
@@ -335,7 +245,7 @@ impl<C: Core> Elab<C> {
                 }
                 let (cond_res, inst2) = self.rewrite_decidable_instance(cx, inst)?;
                 match cond_res {
-                    SymRes::Rfl { cd, .. } => self.simp_and_match_ite(cbv, cx, which, f, args, SymRes::rfl(true, cd)),
+                    SymRes::Rfl { cd, .. } => self.simp_and_match_ite(cx, which, f, args, SymRes::rfl(true, cd)),
                     SymRes::Step { e: c2, proof: h, cd, .. } => {
                         let mut fallback = |me: &mut Self, cx: &mut SimpCx<'_, C>| -> R<SymRes> {
                             let e2 = me.bounded_app_fn(e, 4);
@@ -366,7 +276,7 @@ impl<C: Core> Elab<C> {
                                 }
                             }
                         };
-                        self.simp_and_match_ite_congr(cbv, cx, which, f, args, c2, h, inst2, &mut fallback)
+                        self.simp_and_match_ite_congr(cx, which, f, args, c2, h, inst2, &mut fallback)
                     }
                 }
             }
@@ -382,24 +292,24 @@ impl<C: Core> Elab<C> {
         self.m.st().apps(f, &[c, h])
     }
 
-    pub(super) fn cbv_simp_ite(&mut self, cbv: &Cbv, cx: &mut SimpCx<'_, C>, e: Expr) -> R<SymRes> {
-        self.cbv_simp_ite_core(cbv, cx, Ite::Ite, e)
+    pub(super) fn cbv_simp_ite(&mut self, cx: &mut SimpCx<'_, C>, e: Expr) -> R<SymRes> {
+        self.cbv_simp_ite_core(cx, Ite::Ite, e)
     }
 
-    pub(super) fn cbv_simp_dite(&mut self, cbv: &Cbv, cx: &mut SimpCx<'_, C>, e: Expr) -> R<SymRes> {
-        self.cbv_simp_ite_core(cbv, cx, Ite::DIte, e)
+    pub(super) fn cbv_simp_dite(&mut self, cx: &mut SimpCx<'_, C>, e: Expr) -> R<SymRes> {
+        self.cbv_simp_ite_core(cx, Ite::DIte, e)
     }
 
     /// Lean's `simpDecideCbv`.
-    pub(super) fn cbv_simp_decide(&mut self, cbv: &Cbv, cx: &mut SimpCx<'_, C>, e: Expr) -> R<SymRes> {
+    pub(super) fn cbv_simp_decide(&mut self, cx: &mut SimpCx<'_, C>, e: Expr) -> R<SymRes> {
         let n = self.m.st_ref().app_nargs(e);
         if n < 2 {
             return Ok(SymRes::rfl(true, false));
         }
-        self.sym_propagate_over_applied(cx, e, n - 2, &mut |me, cx, e| me.cbv_simp_decide_go(cbv, cx, e))
+        self.sym_propagate_over_applied(cx, e, n - 2, &mut |me, cx, e| me.cbv_simp_decide_go(cx, e))
     }
 
-    fn cbv_simp_decide_go(&mut self, cbv: &Cbv, cx: &mut SimpCx<'_, C>, e: Expr) -> R<SymRes> {
+    fn cbv_simp_decide_go(&mut self, cx: &mut SimpCx<'_, C>, e: Expr) -> R<SymRes> {
         let ns = cx.sym.ns.clone();
         let Some(xs) = self.match_app(e, ns.decide, 2) else { return Ok(SymRes::RFL) };
         let (p, inst) = (xs[0], xs[1]);
@@ -412,7 +322,7 @@ impl<C: Core> Elab<C> {
                 if cx.sym.is_false(p) {
                     return Ok(SymRes::step_cd(bf, self.cnst_app("decide_false", &[], &[inst]), cd));
                 }
-                self.simp_and_match_decide(cbv, cx, p, inst, SymRes::rfl(true, cd))
+                self.simp_and_match_decide(cx, p, inst, SymRes::rfl(true, cd))
             }
             SymRes::Step { e: p2, proof: hp, cd, .. } => {
                 if cx.sym.is_true(p2) {
@@ -423,8 +333,8 @@ impl<C: Core> Elab<C> {
                 }
                 let (cond_res, inst2) = self.rewrite_decidable_instance(cx, inst)?;
                 match cond_res {
-                    SymRes::Rfl { cd, .. } => self.simp_and_match_decide(cbv, cx, p, inst, SymRes::rfl(true, cd)),
-                    SymRes::Step { e: p2, proof: hp, cd, .. } => self.simp_and_match_decide_congr(cbv, cx, p, p2, hp, inst, inst2, cd),
+                    SymRes::Rfl { cd, .. } => self.simp_and_match_decide(cx, p, inst, SymRes::rfl(true, cd)),
+                    SymRes::Step { e: p2, proof: hp, cd, .. } => self.simp_and_match_decide_congr(cx, p, p2, hp, inst, inst2, cd),
                 }
             }
         }
@@ -433,33 +343,18 @@ impl<C: Core> Elab<C> {
     /// Lean's `matchDecideDecidable` (with `simp`'s result of the instance as `inst_to_match`).
     fn match_decide(&mut self, cx: &mut SimpCx<'_, C>, p: Expr, inst: Expr, inst_to_match: Expr, congr: Option<(Expr, Expr)>) -> Option<SymRes> {
         let ns = cx.sym.ns.clone();
-        let (bv, hp) = self.decidable_intro(ns.decidable_intro, inst_to_match)?;
+        let (is_true, hp) = self.decision(ns.decidable_true, ns.decidable_false, inst_to_match)?;
         let (bt, bf) = (cx.sym.shared.btrue, cx.sym.shared.bfalse);
-        let is_true = self.match_app(bv, ns.bool_true, 0).is_some();
-        let is_false = self.match_app(bv, ns.bool_false, 0).is_some();
-        match (is_true, is_false, congr) {
-            (true, _, None) => Some(SymRes::step(bt, self.cnst_app("Lean.Sym.decide_isTrue", &[], &[p, inst, hp]))),
-            (_, true, None) => Some(SymRes::step(bf, self.cnst_app("Lean.Sym.decide_isFalse", &[], &[p, inst, hp]))),
-            (true, _, Some((p2, h))) => Some(SymRes::step(bt, self.cnst_app("Lean.Sym.decide_isTrue_congr", &[], &[p, p2, h, inst, hp]))),
-            (_, true, Some((p2, h))) => Some(SymRes::step(bf, self.cnst_app("Lean.Sym.decide_isFalse_congr", &[], &[p, p2, h, inst, hp]))),
-            _ => None,
+        match (is_true, congr) {
+            (true, None) => Some(SymRes::step(bt, self.cnst_app("Lean.Sym.decide_isTrue", &[], &[p, inst, hp]))),
+            (false, None) => Some(SymRes::step(bf, self.cnst_app("Lean.Sym.decide_isFalse", &[], &[p, inst, hp]))),
+            (true, Some((p2, h))) => Some(SymRes::step(bt, self.cnst_app("Lean.Sym.decide_isTrue_congr", &[], &[p, p2, h, inst, hp]))),
+            (false, Some((p2, h))) => Some(SymRes::step(bf, self.cnst_app("Lean.Sym.decide_isFalse_congr", &[], &[p, p2, h, inst, hp]))),
         }
     }
 
     /// Lean's `simpAndMatchDecideDecidable`.
-    fn simp_and_match_decide(&mut self, cbv: &Cbv, cx: &mut SimpCx<'_, C>, p: Expr, inst: Expr, fallback: SymRes) -> R<SymRes> {
-        let reduced = self.with_cbv_guard(cbv, T::Implicit, |me| {
-            let w = me.m.whnf(inst)?;
-            me.m.project_core(w, 0)
-        })?;
-        if let Some(r) = reduced {
-            let r = self.sym_share_inc(cx.sym, r)?;
-            let one = self.m.st().lv.one();
-            let bool_t = self.m.st().cnst(cx.sym.ns.bool, &[]);
-            let er = self.m.st().cnst(cx.sym.ns.eq_refl, &[one]);
-            let refl = self.m.st().apps(er, &[bool_t, r]);
-            return Ok(SymRes::step(r, refl));
-        }
+    fn simp_and_match_decide(&mut self, cx: &mut SimpCx<'_, C>, p: Expr, inst: Expr, fallback: SymRes) -> R<SymRes> {
         let ri = self.sym_simp(cx, inst)?;
         let (target, cd) = match ri {
             SymRes::Rfl { cd, .. } => (inst, cd),
@@ -471,20 +366,7 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `simpAndMatchDecideDecidableCongr` with its fallback (`decide p'` rebuilt).
     #[allow(clippy::too_many_arguments)]
-    fn simp_and_match_decide_congr(&mut self, cbv: &Cbv, cx: &mut SimpCx<'_, C>, p: Expr, p2: Expr, h: Expr, inst: Expr, inst2: Expr, cd0: bool) -> R<SymRes> {
-        let reduced = self.with_cbv_guard(cbv, T::Implicit, |me| {
-            let w = me.m.whnf(inst2)?;
-            me.m.project_core(w, 0)
-        })?;
-        if let Some(r) = reduced {
-            let r = self.sym_share_inc(cx.sym, r)?;
-            let one = self.m.st().lv.one();
-            let bool_t = self.m.st().cnst(cx.sym.ns.bool, &[]);
-            let er = self.m.st().cnst(cx.sym.ns.eq_refl, &[one]);
-            let refl = self.m.st().apps(er, &[bool_t, r]);
-            let pr = self.cnst_app("Lean.Sym.decide_eq_congr", &[], &[p, p2, h, inst, inst2, r, refl]);
-            return Ok(SymRes::step(r, pr));
-        }
+    fn simp_and_match_decide_congr(&mut self, cx: &mut SimpCx<'_, C>, p: Expr, p2: Expr, h: Expr, inst: Expr, inst2: Expr, cd0: bool) -> R<SymRes> {
         let ri = self.sym_simp(cx, inst2)?;
         let (target, cd) = match ri {
             SymRes::Rfl { cd, .. } => (inst2, cd),
