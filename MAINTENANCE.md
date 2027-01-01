@@ -47,6 +47,15 @@ checkout of Mathlib with those dependencies already present.
 python3 bench/check-mathlib.py /path/to/mathlib
 ```
 
+## Checks on GitHub
+
+[The port workflow](.github/workflows/port.yml) runs at each push to this branch, on
+a hosted macOS arm64 runner. It makes the Rust checks above, compares the generated
+bindings, then builds Lean core and LeapMeta from source and compares each module with
+stock Lean's. Its summary counts the modules that passed in each part. The `set` artifact
+of a run that passed is the verified toolchain set, and `logs` has a failed build's reports.
+It does not build Mathlib.
+
 ## Bootstrapping the support code
 
 After a change to the binding lists, build the matching support modules first.
