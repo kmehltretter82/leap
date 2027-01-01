@@ -1167,10 +1167,10 @@ pub fn term_elab_attribute<H: Host>(rt: &mut Rt<H>) -> R<Obj<KeyedDeclsAttribute
     rt.call_stub(192, ())
 }
 
-/// `Leap.checkTermDeprecation : Leap.FrameSpec → Lean.Name → Option (Prod Nat (Option Nat)) → Bool → IO (Leap.Out Unit)`
+/// `Leap.checkTermDeprecation : Leap.FrameSpec → Lean.Name → Option (Prod Nat (Option Nat)) → IO (Leap.Out Unit)`
 #[inline(always)]
-pub fn check_term_deprecation<H: Host>(rt: &mut Rt<H>, s: Obj<FrameSpec>, name: Obj<Name>, component: Obj<Opt<Prod<Nat, Opt<Nat>>>>, allow_suggestion: bool, field4: Erased) -> R<Obj<EstOut<Any, Any, FrameOut<Any>>>> {
-    rt.call_stub(193, (s, name, component, allow_suggestion, field4, ))
+pub fn check_term_deprecation<H: Host>(rt: &mut Rt<H>, s: Obj<FrameSpec>, name: Obj<Name>, component: Obj<Opt<Prod<Nat, Opt<Nat>>>>, field3: Erased) -> R<Obj<EstOut<Any, Any, FrameOut<Any>>>> {
+    rt.call_stub(193, (s, name, component, field3, ))
 }
 
 /// `Leap.reportNativeDiagnostics : Leap.FrameSpec → Leap.NativeDiagnostics → IO (Leap.Out Unit)`
@@ -3702,7 +3702,7 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("Lean.Elab.Tactic.tacticElabAttribute", Sig { params: &[], result: <Obj<KeyedDeclsAttribute<Any>> as Param>::PASS }),
     ("Lean.Elab.Command.commandElabAttribute", Sig { params: &[], result: <Obj<KeyedDeclsAttribute<Any>> as Param>::PASS }),
     ("Lean.Elab.Term.termElabAttribute", Sig { params: &[], result: <Obj<KeyedDeclsAttribute<Any>> as Param>::PASS }),
-    ("Leap.checkTermDeprecation", Sig { params: &[<Obj<FrameSpec> as Param>::PASS, <Obj<Name> as Param>::PASS, <Obj<Opt<Prod<Nat, Opt<Nat>>>> as Param>::PASS, <bool as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, FrameOut<Any>>> as Param>::PASS }),
+    ("Leap.checkTermDeprecation", Sig { params: &[<Obj<FrameSpec> as Param>::PASS, <Obj<Name> as Param>::PASS, <Obj<Opt<Prod<Nat, Opt<Nat>>>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, FrameOut<Any>>> as Param>::PASS }),
     ("Leap.reportNativeDiagnostics", Sig { params: &[<Obj<FrameSpec> as Param>::PASS, <Obj<LeapNativeDiagnostics> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, FrameOut<Any>>> as Param>::PASS }),
     ("Leap.nativeKernelMessage", Sig { params: &[<Obj<FrameSpec> as Param>::PASS, <Obj<Any> as Param>::PASS, <Obj<LocalContext> as Param>::PASS, <Obj<Nat> as Param>::PASS, <Obj<Array<Name>> as Param>::PASS, <Obj<Array<Expr>> as Param>::PASS, <Obj<Str> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, FrameOut<Any>>> as Param>::PASS }),
     ("Leap.structureTrace", Sig { params: &[<Obj<FrameSpec> as Param>::PASS, <Obj<Name> as Param>::PASS, <Obj<Array<LeapStructureTracePart>> as Param>::PASS, <Obj<Opt<LeapNativeTraceNode>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, FrameOut<TraceElem>>> as Param>::PASS }),

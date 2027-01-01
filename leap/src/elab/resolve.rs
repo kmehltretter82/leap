@@ -312,7 +312,7 @@ impl<C: Core> Elab<C> {
                     if with_info {
                         me.add_term_info(id, *e, None, None, super::info_tree::Elaborator::Anonymous, false);
                     }
-                    me.check_term_deprecation(id, *e, None, true)?;
+                    me.check_term_deprecation(id, *e, None)?;
                     Ok(Some(*e))
                 }
                 _ => me.throw_msg(crate::md![

@@ -1791,12 +1791,11 @@ def simplifyOrSplitMatcherIf : Tactic.Tactic := fun _ => Tactic.liftMetaTactic f
 def isDeprecatedDecl (env : Environment) (name : Name) : Bool :=
   Linter.isDeprecated env name
 
-def checkTermDeprecation (s : FrameSpec) (name : Name) (component : Option (Nat × Option Nat))
-    (allowSuggestion : Bool) : IO (Out Unit) := runFrame s do
+def checkTermDeprecation (s : FrameSpec) (name : Name) (component : Option (Nat × Option Nat)) : IO (Out Unit) := runFrame s do
   let ref := match component with
     | none => s.ref
     | some (i, nFields) => (s.ref.identComponents nFields)[i]?.getD s.ref
-  withRef ref <| Term.checkDeprecatedCore name allowSuggestion
+  withRef ref <| Term.checkDeprecatedCore name
 
 def termChecksDeprecation (ctx : Term.Context) : Bool :=
   ctx.checkDeprecated

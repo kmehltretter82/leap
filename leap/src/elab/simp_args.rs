@@ -270,7 +270,7 @@ impl<C: Core> Elab<C> {
             Ok(cs) if cs.len() == 1 && cs[0].1.is_empty() => {
                 let e = cs[0].0;
                 self.add_term_info(term, e, None, None, super::info_tree::Elaborator::Anonymous, false);
-                self.check_term_deprecation(term, e, None, true)?;
+                self.check_term_deprecation(term, e, None)?;
                 if let Some(c) = self.m.st_ref().const_name(e)
                     && self.is_simproc_decl(c)?
                 {
