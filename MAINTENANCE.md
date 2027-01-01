@@ -12,9 +12,8 @@ The branch changes the LeapMeta and benchmark fixture pins. In
 the fields are stored directly in a single object. In
 [Command.State](https://github.com/leanprover/lean4/blob/v4.34.1/src/Lean/Elab/Command.lean#L24-L36),
 the final field is `prevLinterStates`. Recheck the hand-adapted views with the LeapMeta
-generator before using this branch. The C runtime header still includes 4.35 array
-operations. Review the differences against the 4.34.1 header while preserving
-Leap's changes for cooperative tasks.
+generator before using this branch. The C header starts with [Lean 4.34.1's header](https://github.com/leanprover/lean4/blob/v4.34.1/src/include/lean/lean.h)
+and keeps the same changes for cooperative tasks as the 4.35 branch.
 No support for 4.34.0 is implied.
 
 ## Checks
