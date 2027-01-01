@@ -1126,20 +1126,7 @@ fn parse_toolchain_patch(tc: &str) -> Result<Option<&'static lean_rt::patches::L
     if tc == "leap" || tc.starts_with("leap-") || tc.starts_with("leap:") {
         return Ok(None);
     }
-    for patch in lean_rt::patches::PATCHES {
-        let v = patch.version;
-        let matches = tc == v
-            || tc.strip_prefix("leanprover/lean4:v") == Some(v)
-            || tc.strip_prefix("leanprover/lean4:") == Some(v)
-            || tc.strip_prefix("leanprover/lean4:v").and_then(|s| s.strip_suffix("-leap")) == Some(v)
-            || tc.strip_prefix('v') == Some(v)
-            || tc.strip_prefix('v').and_then(|s| s.strip_suffix("-leap")) == Some(v)
-            || tc.strip_suffix("-leap") == Some(v);
-        if matches {
-            return Ok(Some(patch));
-        }
-    }
-    Err(format!(
+    crate::lean_version::named(tc).and_then(lean_rt::patches::find).map(Some).ok_or_else(|| format!(
         "unsupported lean-toolchain '{tc}': leap builds Lean {}",
         lean_rt::patches::supported_list()
     ))
@@ -2496,7 +2483,8 @@ fn run_toolchain(args: &[String], leading: &CliOptions) -> i32 {
             let site = fetch_versions(&url).unwrap_or_else(|e| fail(&e));
             let Some(line) = site.iter().find(|l| l.lean == lean) else {
                 let supported: Vec<&str> = site.iter().map(|l| l.lean.as_str()).collect();
-                fail(&format!("leap has no release for Lean {lean}: it supports Lean {}", supported.join(", ")));
+                eprintln!("error: leap has no release for Lean {lean}: it supports Lean {}", supported.join(", "));
+                return crate::lean_version::NO_RELEASE;
             };
             let installed = installed_toolchains(&home);
             if installed.iter().any(|(l, tags)| *l == lean && tags.last() == Some(&line.tag)) {

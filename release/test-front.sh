@@ -211,6 +211,7 @@ case $out in *"leap has no release for Lean 4.30.0: it supports Lean 4.35.0, "*"
 named() { (cd "$tmp/$2" && ELAN_TOOLCHAIN=$1 "$HOME/.leap/front/bin/lean" --run X 2> /dev/null); }
 expect "$(named "leanprover/lean4:v$active" p30)" "lean $active_series-0.6 --run X" "ELAN_TOOLCHAIN over an unsupported lean-toolchain"
 expect "$(named leanprover/lean4:v4.35.0 p_active)" "lean 4.35-0.6 --run X" "ELAN_TOOLCHAIN over another lean-toolchain"
+for same in 4.35.0 v4.35.0 4.35.0-leap leanprover/lean4:v4.35.0-leap; do expect "$(named "$same" p_active)" "lean 4.35-0.6 --run X" "ELAN_TOOLCHAIN=$same"; done
 for other in leanprover/lean4:v4.30.0 leap ''; do expect "$(named "$other" p35)" "lean 4.35-0.6 --run X" "ELAN_TOOLCHAIN=$other"; done
 if out=$(named leanprover/lean4:v4.30.0 p30); then fail "Lean 4.30.0 was not refused: $out"; fi
 (
@@ -218,6 +219,13 @@ if out=$(named leanprover/lean4:v4.30.0 p30); then fail "Lean 4.30.0 was not ref
   export HOME=$tmp/named
   mkdir "$HOME"
   sh "$site/install.sh" "$active_series-0.6" > /dev/null
+  # A release that can't be had is no reason to run the directory's version.
+  for file in "download/4.35-0.6/SHA256SUMS" release/versions.txt; do
+    mv "$site/$file" "$site/$file.good"
+    if out=$(named leanprover/lean4:v4.35.0 p_active); then fail "a failed install of ELAN_TOOLCHAIN's Lean 4.35.0 was ignored: $out"; fi
+    expect "$out" "" "a failed install of ELAN_TOOLCHAIN's Lean 4.35.0"
+    mv "$site/$file.good" "$site/$file"
+  done
   expect "$(named leanprover/lean4:v4.35.0 p30)" "lean 4.35-0.6 --run X" "first use of ELAN_TOOLCHAIN's Lean 4.35.0"
 )
 

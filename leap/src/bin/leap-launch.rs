@@ -11,6 +11,8 @@
 mod commands;
 #[path = "../launch/format.rs"]
 mod format;
+#[path = "../lean_version.rs"]
+mod lean_version;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
@@ -137,23 +139,6 @@ fn parse_front_args(name: &str, args: &[OsString]) -> FrontAction {
     FrontAction::Resolve { dir }
 }
 
-fn parse_toolchain_line(line: &str) -> Option<String> {
-    let cleaned: String = line.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    let after_colon = match cleaned.split_once(':') {
-        Some((_, rhs)) => rhs,
-        None => cleaned.as_str(),
-    };
-    let ver = after_colon.strip_prefix('v').unwrap_or(after_colon);
-    let (major, rest) = ver.split_once('.')?;
-    if major.is_empty()
-        || !major.bytes().all(|b| b.is_ascii_digit())
-        || !rest.bytes().next().is_some_and(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    Some(ver.to_owned())
-}
-
 /// Read the Lean version from the nearest `lean-toolchain` at or above `dir`.
 /// Returns `None` if no `lean-toolchain` exists or the nearest one names no numeric Lean version (such as `leap`).
 fn read_toolchain_version(dir: &Path) -> Option<String> {
@@ -163,7 +148,7 @@ fn read_toolchain_version(dir: &Path) -> Option<String> {
         if candidate.is_file() {
             let text = fs::read_to_string(&candidate).ok()?;
             let first_line = text.lines().next().unwrap_or("");
-            return parse_toolchain_line(first_line);
+            return lean_version::named(first_line).map(str::to_owned);
         }
         if !cur.pop() {
             return None;
@@ -307,9 +292,11 @@ fn run_front() -> ! {
     };
 
     // elan's override, which the jobs of a build have: a dependency's own `lean-toolchain` does not count there.
-    let named = std::env::var("ELAN_TOOLCHAIN").ok().and_then(|toolchain| parse_toolchain_line(&toolchain));
-    if let Some(target) = named.and_then(|version| release_for(&home, &version, name, "ELAN_TOOLCHAIN names").ok()) {
-        exec_target(&target, rest);
+    let named = std::env::var("ELAN_TOOLCHAIN").ok().and_then(|toolchain| lean_version::named(&toolchain).map(str::to_owned));
+    match named.map(|version| release_for(&home, &version, name, "ELAN_TOOLCHAIN names")) {
+        Some(Ok(target)) => exec_target(&target, rest),
+        None | Some(Err(lean_version::NO_RELEASE)) => {}
+        Some(Err(status)) => std::process::exit(status),
     }
 
     let Some(version) = read_toolchain_version(&dir) else {
@@ -360,15 +347,6 @@ mod tests {
         assert_eq!(parse_front_args("lake", &os(&["--dir", "p35", "serve"])), FrontAction::Resolve { dir: PathBuf::from("p35") });
         assert_eq!(parse_front_args("lean", &os(&["-d", "p35", "--version"])), FrontAction::Resolve { dir: PathBuf::from(".") });
         assert_eq!(parse_front_args("leanchecker", &os(&["-d", "p35", "--fresh", "Foo"])), FrontAction::Resolve { dir: PathBuf::from(".") });
-    }
-
-    #[test]
-    fn parse_toolchain_line_variants() {
-        assert_eq!(parse_toolchain_line("leanprover/lean4:v4.36.0\r\n"), Some("4.36.0".into()));
-        assert_eq!(parse_toolchain_line("v4.35.0"), Some("4.35.0".into()));
-        assert_eq!(parse_toolchain_line(" 4.36.0-rc1 "), Some("4.36.0-rc1".into()));
-        assert_eq!(parse_toolchain_line("leap"), None);
-        assert_eq!(parse_toolchain_line(""), None);
     }
 
     #[test]
