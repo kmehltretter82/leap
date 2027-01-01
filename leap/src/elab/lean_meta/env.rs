@@ -457,7 +457,6 @@ pub(crate) fn ignores_imported_entries(name: &str) -> bool {
             | "Lean.Linter.deprecatedAttr"
             | "envLinterSnapshotExt"
             | "Lean.Linter.lintLogExt"
-            | "Lean.Linter.codeQualityLogExt"
             | "Lean.IR.declMapExt"
             | "Lean.Compiler.LCNF.baseExt"
             | "Lean.Compiler.LCNF.monoExt"
@@ -18059,7 +18058,7 @@ fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, 
             return super::kernel_exception::kernel_error(rt, Some(&report), "", opts);
         }
         // addAsAxiom checks both fallback types under the original addDecl options.
-        let cancel = call.ctx.erase().field(0).field(10);
+        let cancel = call.ctx.cancel_tk().erase();
         let cancelled = || cancel_token_set(cancel);
         let limits = crate::kernel::worker::Limits { heartbeats, max_rec_depth, cancelled: &cancelled };
         let header_error = mutual.then(|| mutual_header_error(rt.elab(), &aux)).flatten();
@@ -18652,13 +18651,9 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     let hb = rt.elab().m.enter_realization_heartbeats();
     let init_hb = rt.elab().m.hb_core_init();
     let mut realize_ctx = call.core_context.to_owned().into_mut();
-    realize_ctx.update_to_cold(|cold| {
-        let mut cold = cold.into_mut();
-        cold.set_quot_context(Obj::<lean::Name>::anonymous_impl());
-        cold.set_curr_macro_scope(Obj::<lean_rt::view::Nat>::small(hygiene::FRONTEND_SCOPE as usize));
-        cold.set_init_heartbeats(Obj::<lean_rt::view::Nat>::of_u64(init_hb));
-        cold.into_obj()
-    });
+    realize_ctx.set_quot_context(Obj::<lean::Name>::anonymous_impl());
+    realize_ctx.set_curr_macro_scope(Obj::<lean_rt::view::Nat>::small(hygiene::FRONTEND_SCOPE as usize));
+    realize_ctx.set_init_heartbeats(Obj::<lean_rt::view::Nat>::of_u64(init_hb));
     let realize_ctx = realize_ctx.into_obj();
     let args = [meta_ctx.erase(), call.meta_state.to_owned().erase(), realize_ctx.clone().erase(), core_state.to_owned().erase(), Obj::scalar(0)];
     let start = rt.elab().realization_start();
@@ -20080,7 +20075,7 @@ mod import_tests {
         assert!(exts.artifacts.module_cold_entries.get(&m1).is_some());
     }
 
-/// The 22 Lean 4.36 core extensions verified to ignore `importedEntries` with no direct readers;
+/// Core extensions expected to ignore `importedEntries` with no direct readers,
 /// kept as a constant so both unit tests and the live-toolchain registration test check the exact same list.
 #[cfg(test)]
 pub(super) const VERIFIED_IGNORED_IMPORT_EXTS: &[&str] = &[
@@ -20090,7 +20085,6 @@ pub(super) const VERIFIED_IGNORED_IMPORT_EXTS: &[&str] = &[
     "Lean.Linter.deprecatedAttr",
     "envLinterSnapshotExt",
     "Lean.Linter.lintLogExt",
-    "Lean.Linter.codeQualityLogExt",
     "Lean.Doc.deferredCheckExt",
     "Lean.Meta.eqnOptionsExt",
     "_private.Lean.Meta.MethodSpecs.0.Lean.methodSpecsAttr",

@@ -287,7 +287,7 @@ pub(super) fn end_command<C: Core>(rt: &mut Rt<H<C>>) {
 pub(super) type Names = (Name, std::sync::Arc<Vec<OpenDecl>>);
 
 /// Resolve names as the Core reader `ctx` does: what they resolved in before, for `set_names` after.
-pub(super) fn enter_names<C: Core>(rt: &mut Rt<H<C>>, ctx: Ref<'_, lean::CoreColdContext>) -> Names {
+pub(super) fn enter_names<C: Core>(rt: &mut Rt<H<C>>, ctx: Ref<'_, lean::CoreContext>) -> Names {
     let ns = syntax::native_name_ref(&mut rt.host, ctx.curr_namespace());
     let opens = match &rt.host.open_decls_cache {
         Some((native, lean)) if lean.borrow().same(ctx.open_decls()) => native.clone(),

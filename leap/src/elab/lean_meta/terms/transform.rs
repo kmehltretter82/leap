@@ -158,13 +158,7 @@ struct UnfoldReducible<'a> {
 
 impl UnfoldReducible<'_> {
     fn next_cctx(&self, next_depth: usize) -> Obj<lean::CoreContext> {
-        Obj::<lean::CoreContext>::new(
-            self.cctx.to_cold().to_owned(),
-            Obj::small(next_depth),
-            self.cctx.ref_().to_owned(),
-            self.cctx.diag(),
-            self.cctx.suppress_elab_errors(),
-        )
+        super::super::boundary::core_at_depth(self.cctx, next_depth as u64)
     }
 
     fn visit<C: Core>(&mut self, rt: &mut Rt<H<C>>, e: E, depth: usize, max_depth: usize) -> R<UnfoldStep> {
@@ -394,7 +388,7 @@ lean_rt::prim! {
             return Ok(io_ok(value.to_owned()));
         }
         drop(table);
-        let (depth, max_depth) = (cctx.curr_rec_depth(), cctx.to_cold().max_rec_depth());
+        let (depth, max_depth) = (cctx.curr_rec_depth(), cctx.max_rec_depth());
         if let Some(unfold_step) = is_unfold_reducible_call(rt, pre.borrow(), post.borrow(), f1, f2, f3)
             && let (Some(d), Some(max)) = (depth.small(), max_depth.small())
         {
@@ -449,7 +443,7 @@ lean_rt::prim! {
         if d == usize::MAX / 2 || (max != 0 && d == max) { return rt.fallback_fn(args) }
         let (pre, post, f1, f2, f3, e, cache, mctx, ms, cctx, cs, w) = args;
         // The context one level deeper.
-        let next = Obj::<lean::CoreContext>::new(cctx.to_cold().to_owned(), Obj::small(d + 1), cctx.ref_().to_owned(), cctx.diag(), cctx.suppress_elab_errors());
+        let next = super::super::boundary::core_at_depth(cctx, (d + 1) as u64);
         let v = &fns(rt).transform_visit;
         let (component, body, save) = (v.component, v.body, v.save);
         let component = rt.call_fn(component, ())?;

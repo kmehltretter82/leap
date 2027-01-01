@@ -1932,7 +1932,7 @@ impl<'a> SpecializeRunner<'a> {
 
         // Step 1: compute `(key_obj, level_params_new)` natively when possible, else via Lean IR.
         let curr_rec_depth = self.core_ctx.curr_rec_depth().to_machine::<u64>();
-        let max_rec_depth = self.core_ctx.to_cold().max_rec_depth().to_machine::<u64>();
+        let max_rec_depth = self.core_ctx.max_rec_depth().to_machine::<u64>();
         let native_key = match (curr_rec_depth, max_rec_depth) {
             (Some(cur_d), Some(max_d)) => mk_key_native(
                 rt,
@@ -2815,7 +2815,7 @@ impl<'a> SpecializeRunner<'a> {
 
 lean_rt::prim! {
     fn lcnf_specialize_main[C: Core](rt: H<C>) for lean_rt::overrides::LcnfSpecializeMain => (decls, compiler_ctx, compiler_st, core_ctx, core_st, w) -> Obj<EstOut<Any, Any, Array<LcnfDecl>>> {
-        if core_ctx.to_cold().options().has_trace() {
+        if core_ctx.options().has_trace() {
             return rt.fallback_fn((decls, compiler_ctx, compiler_st, core_ctx, core_st, w));
         }
         let env_obj = core_st.with_value(rt, |st| st.env().to_owned());

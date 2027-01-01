@@ -2545,7 +2545,7 @@ lean_rt::prim! {
         if c_ctx.phase() != 0 {
             return rt.fallback_fn((e, e_type, c_ctx, c_st, core_ctx, core_st, w));
         }
-        let Some(max_rec_depth) = core_ctx.to_cold().max_rec_depth().to_machine::<u64>() else {
+        let Some(max_rec_depth) = core_ctx.max_rec_depth().to_machine::<u64>() else {
             return rt.fallback_fn((e, e_type, c_ctx, c_st, core_ctx, core_st, w));
         };
         let Some(rec_depth) = core_ctx.curr_rec_depth().to_machine::<u64>() else {
@@ -2701,7 +2701,7 @@ lean_rt::prim! {
         if c_ctx.phase() != 0 || options::ignore_borrow_annotation(core_ctx) {
             return rt.fallback_fn((decl_name_arg, c_ctx, c_st, core_ctx, core_st, w));
         }
-        let Some(max_rec_depth) = core_ctx.to_cold().max_rec_depth().to_machine::<u64>() else {
+        let Some(max_rec_depth) = core_ctx.max_rec_depth().to_machine::<u64>() else {
             return rt.fallback_fn((decl_name_arg, c_ctx, c_st, core_ctx, core_st, w));
         };
         let Some(rec_depth) = core_ctx.curr_rec_depth().to_machine::<u64>() else {

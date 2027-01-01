@@ -161,7 +161,7 @@ lean_rt::prim! {
     /// the first pattern is necessarily new and later candidates cannot replace it.
     fn save_pattern[C: Core](rt: H<C>) for lean_rt::overrides::GrindSave =>
         (syntax, thm, is_param, min_indexable, state, mctx, ms, core, cs, world) -> Obj<IoResult<Prod<Any, lean::GrindSelectState>>> {
-        if !is_param || PARAM_CODE_ACTION.with(|key| super::options::bool_in(core.to_cold().options(), key.borrow(), false)) {
+        if !is_param || PARAM_CODE_ACTION.with(|key| super::options::bool_in(core.options(), key.borrow(), false)) {
             return rt.fallback_fn((syntax, thm, is_param, min_indexable, state, mctx, ms, core, cs, world));
         }
         let state = if state.borrow().thms().is_empty() {

@@ -1,15 +1,21 @@
-# Lean 4.35 maintenance
+# Lean 4.34 maintenance
 
-This branch keeps Lean and Mathlib at **v4.35.0**. Its starting point is
-[upstream's last 4.35 change](https://github.com/zksecurity/leap/commit/7ef48377e136ea28ce37573fcd66adc63f0d79b4).
-The first merge brings in [the 4.36 line through Leap 0.20](https://github.com/zksecurity/leap/commit/c9aeede5ffbbd620d0ccdb1fea21786965770370),
-including its Apple Silicon work. Use that line for subsequent shared fixes while it is maintained.
-The upstream release catalog and the kernel verification project's own pins stay independent of the target.
+This experimental branch starts from this fork's 4.35 merge `013887e4f4`
+and targets [Lean 4.34.1](https://lean-lang.org/doc/reference/latest/releases/v4.34.1/)
+with Mathlib v4.34.1. The patch release includes runtime fixes. Merge shared fixes
+from the 4.35 line, reviewing the target version, generated bindings, native runtime and
+cache format each time. The upstream release catalog and the kernel verification
+project's own pins stay independent of the target.
 
-Merge changes into this branch in one direction. Review changes to generated bindings, the
-environment and IR object layouts, version-specific primitives, and the cache format before
-accepting a merge. For example, Lean 4.35 has a single discrimination tree node constructor,
-and IR declaration information is an optional name. A clean textual merge can still break both.
+The branch changes the LeapMeta and benchmark fixture pins. In
+[Core.Context](https://github.com/leanprover/lean4/blob/v4.34.1/src/Lean/CoreM.lean#L201-L230),
+the fields are stored directly in a single object. In
+[Command.State](https://github.com/leanprover/lean4/blob/v4.34.1/src/Lean/Elab/Command.lean#L24-L36),
+the final field is `prevLinterStates`. Recheck the hand-adapted views with the LeapMeta
+generator before using this branch. The C runtime header still includes 4.35 array
+operations. Review the differences against the 4.34.1 header while preserving
+Leap's changes for cooperative tasks.
+No support for 4.34.0 is implied.
 
 ## Checks
 
@@ -17,12 +23,14 @@ From the repository root, with the trusted matching release data under
 `ELAN_HOME/toolchains` (default `~/.elan/toolchains`), run the Rust checks.
 The build reads the version and revision from the header of `Init.olean` and
 checks the revision against [the patch table](leap/lean-meta/lean-patches.tsv).
-The IR test reads the declarations in the core libraries.
+The IR test checks the core library call signatures and decodes function bodies
+to check constructor layouts.
 
 ```sh
 cargo check --locked --manifest-path leap/Cargo.toml --all-targets
 cargo test --locked --manifest-path leap/Cargo.toml -p lean-rt --test toolchain_ir -- --include-ignored
-cargo test --locked --manifest-path leap/Cargo.toml --bin leap-elab -- format_fixtures:: kernel_section_format the_format_digest_is_recorded
+cargo test --locked --manifest-path leap/Cargo.toml --bin leap-elab -- format_fixtures:: kernel_section_format core_context_434_preserves_fields_at_depth
+cargo test --locked --manifest-path leap/Cargo.toml --lib -- the_format_digest_is_recorded toolchain_key_preserves_linux_values_and_separates_platforms
 ```
 
 [The Mathlib check](bench/check-mathlib.py) checks the exact Git revisions, the two
@@ -33,12 +41,40 @@ checkout of Mathlib with those dependencies already present.
 python3 bench/check-mathlib.py /path/to/mathlib
 ```
 
-Once a working Leap built from the current commit is on the path, check the Lean
-support code and run the complete Mathlib build. The second command checks the
-launcher's commit and target first. Neither command updates a project's dependencies.
+## Bootstrapping the support code
+
+A maintainer building Leap itself can use the matching Lake installation to
+check the Lean support code and generate bindings before there is a working
+Leap distribution. The following commands run in `leap/lean-meta`. They
+build modules without linking executables. Check `LeapServer.lean` separately
+because the package does not declare a target for it.
 
 ```sh
-(cd leap/lean-meta && leap build +LeapMeta +LakeOptions +Views +LeapServer && leap lean LeapMeta.lean)
+lake build +LeapMeta +LakeOptions +Views
+lake env lean LeapServer.lean
+rt=../lean-rt/src
+lake env lean --run Views.lean "$rt/views.list" | cmp "$rt/views.rs" -
+lake env lean --run Views.lean calls "$rt/views.list" "$rt/calls.list" | cmp "$rt/calls.rs" -
+lake env lean --run Views.lean overrides "$rt/views.list" "$rt/overrides.list" | cmp "$rt/overrides.rs" -
+```
+
+## Running Leap
+
+A working Leap needs a base dependency set containing Lean core and LeapMeta
+for this target, platform and artifact format. A Rust build alone cannot create
+that set. Point `LEAP_TOOLCHAIN` at a matching set if the release does not already
+bundle one. A `no base dependency set` error occurs before project elaboration.
+See [how Leap locates the set](leap/src/cli.rs#L15523) and
+[the release packaging inputs](release/build.sh#L2-L6). The upstream
+[seed process](bench/lanes/leap-seed.sh#L16) requires an existing core build and
+[calls external compilers](bench/file-build/dependencies.py#L224-L244).
+
+With Leap from the current commit on the path, check the support code and run
+the complete Mathlib build. The second command checks the launcher's commit
+and target first. Both commands leave dependency revisions unchanged.
+
+```sh
+(cd leap/lean-meta && leap build --offline --no-olean +LeapMeta +LakeOptions +Views && leap lean LeapMeta.lean && leap lean LeapServer.lean)
 python3 bench/check-mathlib.py /path/to/mathlib --build
 ```
 

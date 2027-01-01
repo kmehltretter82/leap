@@ -434,7 +434,7 @@ fn run_native_pp<C: Core>(
 ) -> R<Option<(PrettyOut, PpLargePositions)>> {
     let need_par = matches!(mode, PrettyMode::All | PrettyMode::Parenthesize);
     let need_fmt = matches!(mode, PrettyMode::All | PrettyMode::Format);
-    let Some(pp_opts) = read_pp_opts(core_ctx.to_cold().options(), need_fmt) else {
+    let Some(pp_opts) = read_pp_opts(core_ctx.options(), need_fmt) else {
         return Ok(None);
     };
     if !rt.host.has_elab() || rt.elab().parser_frontend.is_none() {
@@ -506,7 +506,7 @@ fn run_native_pp<C: Core>(
         None
     };
 
-    let file_source = core_ctx.to_cold().file_map().source().to_owned();
+    let file_source = core_ctx.file_map().source().to_owned();
     let orig_addr = if matches!(mode, PrettyMode::Parenthesize) {
         rt.host.source.borrow().addr()
     } else {

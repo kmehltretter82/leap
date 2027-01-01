@@ -6319,7 +6319,7 @@ fn jp_collect_used_let_value<C: Core>(
 
 lean_rt::prim! {
     fn lcnf_decl_simp[C: Core](rt: MetaHost<C>) for lean_rt::overrides::LcnfDeclSimp => (decl, config, c_ctx, c_st, core_ctx, core_st, w) -> Obj<EstOut<Any, Any, LcnfDecl>> {
-        if core_ctx.to_cold().options().has_trace() || c_ctx.phase() > 1 {
+        if core_ctx.options().has_trace() || c_ctx.phase() > 1 {
             return rt.fallback_fn((decl, config, c_ctx, c_st, core_ctx, core_st, w));
         }
         if matches!(decl.borrow().value().view(), LcnfDeclValueView::Extern(_)) {
@@ -6331,7 +6331,7 @@ lean_rt::prim! {
         let Some(max_rec_inline_if_reduce) = c_ctx.config().max_rec_inline_if_reduce().to_machine::<u64>() else {
             return rt.fallback_fn((decl, config, c_ctx, c_st, core_ctx, core_st, w));
         };
-        let Some(max_rec_depth) = core_ctx.to_cold().max_rec_depth().to_machine::<u64>() else {
+        let Some(max_rec_depth) = core_ctx.max_rec_depth().to_machine::<u64>() else {
             return rt.fallback_fn((decl, config, c_ctx, c_st, core_ctx, core_st, w));
         };
         let Some(rec_depth) = core_ctx.curr_rec_depth().to_machine::<u64>() else {

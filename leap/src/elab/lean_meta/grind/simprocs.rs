@@ -90,7 +90,7 @@ fn get_simprocs_in<C: Core>(
     };
     let builtin_ref = lean_rt::calls::builtin_simproc_decls_ref(rt)?;
     let builtin = builtin_ref.borrow().get_owned();
-    let options = ctx.to_cold().options();
+    let options = ctx.options();
     if let Some(table) = rt.host.grind_simprocs.last.take() {
         let mut same = table.matches(
             seval_value,

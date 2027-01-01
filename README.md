@@ -1,8 +1,8 @@
 # leap <img src="assets/leap-frog.gif" width="48" align="absmiddle" alt="">
 
-> **Fork maintenance branch for Lean 4.35.0.** The compatibility target is
-> [Lean v4.35.0](https://github.com/leanprover/lean4/commit/eb6cafb7290e8bd5f2937522d8d804f58f02bafc)
-> with [Mathlib v4.35.0](https://github.com/leanprover-community/mathlib4/commit/56a005855ea17e0b0958f73ec801ae140b0a1679).
+> **Fork maintenance branch for Lean 4.34.1.** The compatibility target is
+> [Lean v4.34.1](https://github.com/leanprover/lean4/commit/5045d0056413266e57c625dcd7c365b10e377c52)
+> with [Mathlib v4.34.1](https://github.com/leanprover-community/mathlib4/commit/d13f23b723b8a846827a245b89c10fc7d3f11612).
 > This port is under development. The installer, release numbers and benchmarks below describe upstream.
 > See [maintenance checks](MAINTENANCE.md) before using this branch.
 

@@ -35,20 +35,20 @@ fn inherited() -> Option<(Obj<lean::Options>, usize, u64)> {
 }
 
 pub(super) fn ignore_borrow_annotation(core: Ref<'_, lean::CoreContext>) -> bool {
-    IGNORE_BORROW_ANNOTATION.with(|key| bool_in(core.to_cold().options(), key.borrow(), false))
+    IGNORE_BORROW_ANNOTATION.with(|key| bool_in(core.options(), key.borrow(), false))
 }
 
 pub(super) fn check_cache_hits(core: Ref<'_, lean::CoreContext>) -> bool {
-    CHECK_CACHE_HITS.with(|key| bool_in(core.to_cold().options(), key.borrow(), false))
+    CHECK_CACHE_HITS.with(|key| bool_in(core.options(), key.borrow(), false))
 }
 
 /// The direct reader matters for commands such as `#reduce` that set this option via `withTheReader`.
 pub(super) fn smart_unfolding(core: Ref<'_, lean::CoreContext>) -> bool {
-    SMART_UNFOLDING.with(|key| bool_in(core.to_cold().options(), key.borrow(), true))
+    SMART_UNFOLDING.with(|key| bool_in(core.options(), key.borrow(), true))
 }
 
 pub(super) fn smart_unfolding_cached<C: Core>(rt: &mut Rt<MetaHost<C>>, core: Ref<'_, lean::CoreContext>) -> bool {
-    let opts = core.to_cold().options();
+    let opts = core.options();
     if let Some((cached, val)) = &rt.host.smart_unfolding_cache && cached.borrow().same(opts) {
         return *val;
     }
@@ -770,7 +770,7 @@ pub(super) fn with_core_rt<C: Core, T>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, le
     // The native elaborator names auxiliary declarations with the caller's generator, and gives it back advanced.
     let reader = super::boundary::enter_core(rt, ctx, csref)?;
     let outer = rt.host.replace_core_state(Some(csref.to_owned()));
-    let names = super::scopes::enter_names(rt, ctx.to_cold());
+    let names = super::scopes::enter_names(rt, ctx);
     if engine {
         env::select_constants_epoch(rt, checked);
     }

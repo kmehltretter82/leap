@@ -154,8 +154,7 @@ fn transform<C: Core, const BETA: bool>(rt: &mut Rt<H<C>>, e: Obj<lean::Expr>, c
     if !BETA && super::queries::levels_normalized(rt, e.borrow())? {
         return Ok(io_ok(e));
     }
-    let cold = core.ctx.to_cold();
-    let (max, depth) = (cold.max_rec_depth(), core.ctx.curr_rec_depth());
+    let (max, depth) = (core.ctx.max_rec_depth(), core.ctx.curr_rec_depth());
     let budget = match (max.small(), depth.small()) {
         (Some(max), Some(depth)) => if max != 0 && depth <= max { max - depth } else { usize::MAX },
         _ => 0,
@@ -452,8 +451,7 @@ fn delta_expand_of<C: Core>(
     allow_opaque: bool,
     core: CoreArgs,
 ) -> R<Obj<IoResult<lean::Expr>>> {
-    let cold = core.ctx.to_cold();
-    let (max, depth) = (cold.max_rec_depth(), core.ctx.curr_rec_depth());
+    let (max, depth) = (core.ctx.max_rec_depth(), core.ctx.curr_rec_depth());
     let budget = match (max.small(), depth.small()) {
         (Some(0), Some(_)) => None,
         (Some(max), Some(depth)) if depth <= max => Some(max - depth),
@@ -521,9 +519,38 @@ mod tests {
         let anonymous = Obj::<lean::Name>::anonymous_impl;
         let traces = Obj::<lean::HashMapRaw<lean::Name, Any>>::new(Obj::small(0), Obj::array_of(std::iter::once(Obj::<lean::AssocList<lean::Name, Any>>::nil())));
         let options = Obj::<lean::Options>::new(Obj::<lean::TreeImpl<lean::Name, lean::DataValue>>::leaf(), false);
-        let cold = Obj::<lean::CoreColdContext>::new(Obj::<Str>::string_of(""), Obj::<lean::FileMap>::new(Obj::<Str>::string_of(""), Obj::array_of(std::iter::once(Obj::small(0)))), options, Obj::small(limit), anonymous(), Obj::list_of(std::iter::empty()),
-            Obj::small(0), Obj::small(0), anonymous(), Obj::small(0), cancel_tk, traces);
-        Obj::<lean::CoreContext>::new(cold, Obj::small(depth), Obj::<lean::Syntax>::missing(), false, false)
+        Obj::<lean::CoreContext>::new(
+            Obj::<Str>::string_of(""),
+            Obj::<lean::FileMap>::new(Obj::<Str>::string_of(""), Obj::array_of(std::iter::once(Obj::small(0)))),
+            options, Obj::small(depth), Obj::small(limit), Obj::<lean::Syntax>::missing(),
+            anonymous(), Obj::list_of(std::iter::empty()), Obj::small(0), Obj::small(0),
+            anonymous(), Obj::small(0), false, cancel_tk, false, traces,
+        )
+    }
+
+    #[test]
+    fn core_context_434_preserves_fields_at_depth() {
+        let mut ctx = core_context_full(123, 8, Obj::none()).into_mut();
+        ctx.set_diag(true);
+        ctx.set_init_heartbeats(Obj::small(35));
+        ctx.set_max_heartbeats(Obj::small(500));
+        let ctx = ctx.into_obj();
+        let raw = ctx.borrow().erase();
+        assert_eq!(raw.num_objs(), 14);
+        assert_eq!(raw.field(3).unbox(), 8);
+        assert_eq!(raw.field(4).unbox(), 123);
+        assert_eq!(raw.field(8).unbox(), 35);
+        assert_eq!(raw.field(9).unbox(), 500);
+        assert_eq!(raw.field(12).addr(), ctx.borrow().cancel_tk().erase().addr());
+        let next = crate::elab::lean_meta::boundary::core_at_depth(ctx.borrow(), 9);
+        let next = next.borrow();
+        assert_eq!(ctx.borrow().curr_rec_depth().small(), Some(8));
+        assert_eq!(next.curr_rec_depth().small(), Some(9));
+        assert!(next.diag());
+        assert!(!next.suppress_elab_errors());
+        for i in (0..14).filter(|i| *i != 3) {
+            assert_eq!(raw.field(i).addr(), next.erase().field(i).addr());
+        }
     }
 
     fn name_str(n: Ref<'_>) -> String {

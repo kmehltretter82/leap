@@ -4350,7 +4350,7 @@ lean_rt::prim! {
 
 lean_rt::prim! {
     fn lcnf_checkpoint[C: Core](rt: MetaHost<C>) for lean_rt::overrides::LcnfCheckpoint => (pu, step_name, decls, should_check, c_ctx, c_st, core_ctx, core_st, w) -> Obj<EstOut<Any, Any, Any>> {
-        if core_ctx.to_cold().options().has_trace() {
+        if core_ctx.options().has_trace() {
             return rt.fallback_fn((pu, step_name, decls, should_check, c_ctx, c_st, core_ctx, core_st, w));
         }
         if !should_check {
@@ -5241,7 +5241,7 @@ fn is_est_or_st_out(name: Ref<'_, Name>) -> bool {
 
 #[inline]
 fn has_float_trace_option(core_ctx: Ref<'_, lean_rt::views::CoreContext>) -> bool {
-    core_ctx.to_cold().options().has_trace()
+    core_ctx.options().has_trace()
 }
 
 struct FloatLetInCtx {

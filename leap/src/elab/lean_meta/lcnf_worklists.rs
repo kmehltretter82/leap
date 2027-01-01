@@ -109,17 +109,13 @@ fn raw_param_borrow(p: Ref<'_>) -> bool {
     p.scalar_field(3, 0)
 }
 
-/// Read `core_ctx.to_cold().options().has_trace()` without walking `CoreContext.ref: Syntax` or `FileMap`.
+/// Read `core_ctx.options().has_trace()` without walking `CoreContext.ref: Syntax` or `FileMap`.
 #[inline]
 fn raw_core_ctx_has_trace(core_ctx: Ref<'_>) -> Option<bool> {
-    if core_ctx.is_scalar() || core_ctx.tag() != 0 {
+    if core_ctx.is_scalar() || core_ctx.tag() != 0 || core_ctx.num_objs() != 14 {
         return None;
     }
-    let cold = core_ctx.field(0);
-    if cold.is_scalar() || cold.tag() != 0 {
-        return None;
-    }
-    let opts = cold.field(2).downcast::<Options>().ok()?;
+    let opts = core_ctx.field(2).downcast::<Options>().ok()?;
     Some(opts.has_trace())
 }
 

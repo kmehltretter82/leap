@@ -7,9 +7,9 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 META = ROOT / "leap/lean-meta"
-VERSION = "4.35.0"
-LEAN = "eb6cafb7290e8bd5f2937522d8d804f58f02bafc"
-MATHLIB = "56a005855ea17e0b0958f73ec801ae140b0a1679"
+VERSION = "4.34.1"
+LEAN = "5045d0056413266e57c625dcd7c365b10e377c52"
+MATHLIB = "d13f23b723b8a846827a245b89c10fc7d3f11612"
 
 
 def git(path, *args):
@@ -51,4 +51,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except subprocess.CalledProcessError as e:
+        raise SystemExit(e.returncode) from None
+    except OSError as e:
+        raise SystemExit(str(e)) from None

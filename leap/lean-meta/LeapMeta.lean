@@ -2347,11 +2347,8 @@ private initialize commandPosRef : IO.Ref String.Pos.Raw ← IO.mkRef 0
 def setCommandPos (pos : Nat) : BaseIO Unit :=
   commandPosRef.set ⟨pos⟩
 
-/-- The module's stateful linters' states after its last command (`Command.State.prevLinterStates`) and its code quality
-entry tasks so far (`Command.State.codeQualityEntryTasks`), which its linters update and its commands read, a guarded
-command's own linters among them: the file's command state keeps them across commands, as Lean's frontend does. -/
+/-- Preserve the stateful linters' results across commands, including a guarded command's linters. -/
 private initialize frontendLinterStates : IO.Ref (Option (Task (Array Command.LinterState))) ← IO.mkRef none
-private initialize frontendCodeQualityEntryTasks : IO.Ref (Array (Task (Array Linter.CodeQualityLogEntry))) ← IO.mkRef #[]
 
 /-- The frame's command context and state: one scope with the frame's namespace, open declarations, options,
 universe names and visibility (`public section`, `meta section`, `noncomputable section`). -/
@@ -2368,7 +2365,6 @@ def FrameSpec.command (s : FrameSpec) : IO (Command.Context × Command.State) :=
     messages := ← currentMessages
     snapshotTasks := ← currentSnapshotTasks
     prevLinterStates := ← frontendLinterStates.get
-    codeQualityEntryTasks := ← frontendCodeQualityEntryTasks.get
     scopes := mkScope s.scopeHeader opts s.currNamespace s.openDecls s.levelNames s.varDecls s.varUIds s.includedVars s.omittedVars
       s.isNoncomputableSection s.isPublic s.isMetaSection s.expose :: s.outerScopes
     nextMacroScope := s.nextMacroScope, usedQuotCtxts := s.usedQuotCtxts
@@ -2431,7 +2427,6 @@ private def runCommandWith {α : Type} (s : FrameSpec) (cmd : Command.CommandEla
     commitMessages initial st.messages
     commitSnapshotTasks initialTasks st.snapshotTasks
     frontendLinterStates.set st.prevLinterStates
-    frontendCodeQualityEntryTasks.set st.codeQualityEntryTasks
     -- The scopes the command leaves, when it changed them (`modifyScope`, scope commands it ran).
     let scopes := if sameObject st.scopes scopes0 then none else some st.scopes
     forwardedLazyInfo.set <| st.infoState.lazyAssignment.toList.toArray.map fun (m, t) => (m, t.get)
@@ -4546,7 +4541,7 @@ private def resetScopedForLeanIR {α σ : Type} [Inhabited σ]
   let s := ext.ext.toEnvExtension.getState env
   let newState ← ext.ext.addImportedFn s.importedEntries { env := env, opts := {} }
   let newState := s.state.newEntries.toArray.reverse.foldl ext.ext.addEntryFn newState
-  return ext.ext.toEnvExtension.setState (asyncMode := .sync) (log := .unlogged) env { s with state := newState }
+  return ext.ext.toEnvExtension.setState (asyncMode := .sync) env { s with state := newState }
 
 /-- Resume declarations postponed by `compiler.postponeCompile` in the current module, matching
 `LeanIR.lean`'s compilation loop under `baseOpts` (`compiler.inLeanIR := true`,
@@ -4584,9 +4579,9 @@ def resumePostponedCommand (baseOpts : Options) : Command.CommandElab := fun _ =
   finally
     if fullReset then
       modifyEnv fun env =>
-        let env := Compiler.CSimp.ext.ext.toEnvExtension.setState (asyncMode := .sync) (log := .unlogged) env csimpSaved
-        let env := Meta.instanceExtension.ext.toEnvExtension.setState (asyncMode := .sync) (log := .unlogged) env instSaved
-        extraModUses.toEnvExtension.setState (asyncMode := .sync) (log := .unlogged) env extraUsesSaved
+        let env := Compiler.CSimp.ext.ext.toEnvExtension.setState (asyncMode := .sync) env csimpSaved
+        let env := Meta.instanceExtension.ext.toEnvExtension.setState (asyncMode := .sync) env instSaved
+        extraModUses.toEnvExtension.setState (asyncMode := .sync) env extraUsesSaved
 
 /-- Lean's parser extension takes up the entries a command of the native elaborator registered (`scope`: 0 global, 1
 scoped to `ns`, 2 local), as `addSyntaxNodeKind`, `addToken`, `registerParserCategory` and the parser attributes add them;
@@ -4645,9 +4640,7 @@ unsafe def registerPersistentExtension {α β σ : Type} (descr : PersistentEnvE
       throw (IO.userError s!"invalid environment extension, '{descr.name}' has already been used")
   let replay? := descr.replay?.map fun replay =>
     fun oldState newState newConsts s => { s with state := replay oldState.state newState.state newConsts s.state }
-  let ext ← registerEnvExtension (asyncMode := descr.asyncMode) (replay? := replay?)
-      (name := descr.name) (trackGen := descr.trackGen)
-      (logWrites := descr.logWrites) do
+  let ext ← registerEnvExtension (asyncMode := descr.asyncMode) (replay? := replay?) do
     let initial ← descr.mkInitial
     let s : PersistentEnvExtensionState α σ := {
       importedEntries := #[],
@@ -5087,10 +5080,6 @@ def runFrontendLinters (s : FrameSpec) (stx : Syntax) (guarded : Bool) (trees : 
     if Elab.inServer.get (← getOptions) then
       let resolved := linted.substituteLazy.get
       modifyInfoState fun _ => { old with trees := resolved.trees }
-    -- In 4.35 the command state already carries the accumulated linter tasks.
-    if Parser.isTerminalCommand stx then
-      for task in (← get).codeQualityEntryTasks do
-        modifyEnv fun env => Linter.codeQualityLogExt.modifyState env (· ++ task.get)
     -- `Language.Lean`'s report of the command's info tree under `trace.Elab.info`, after its messages, once the
     -- linters' trees are in it.
     if checkTraceOption (← inheritedTraceOptions.get) (← getOptions) `Elab.info then
@@ -5125,7 +5114,6 @@ def runHeaderChecks (env : Environment) (opts : Options) (header : Syntax) : IO 
 def resetFrontendLinters (_ : Unit) : IO Unit := do
   frontendLintCommands.set #[]
   frontendLinterStates.set none
-  frontendCodeQualityEntryTasks.set #[]
 
 /-- The trees of `s`'s info state and `s` with them replaced by `ts`. -/
 def commandInfoTrees (s : Command.State) : Array Elab.InfoTree := s.infoState.trees.toArray

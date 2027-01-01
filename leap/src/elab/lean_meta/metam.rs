@@ -104,26 +104,23 @@ pub(in crate::elab::lean_meta) fn core_context<C: crate::core::Core>(
         Obj::small(0),
         Obj::array_of(std::iter::once(Obj::<lean::AssocList<lean::Name, Any>>::nil())),
     );
-    let cold = Obj::<lean::CoreColdContext>::new(
+    Obj::<lean::CoreContext>::new(
         Obj::<Str>::string_of(""),
         Obj::<lean::FileMap>::new(Obj::<Str>::string_of(""), Obj::array_of(std::iter::once(Obj::small(0)))),
         options,
+        Obj::small(0),
         Obj::small(limit),
+        Obj::<lean::Syntax>::missing(),
         anonymous(),
         Obj::list_of(std::iter::empty()),
         Obj::small(0),
         Obj::small(0),
         anonymous(),
         Obj::small(0),
+        false,
         Obj::none(),
+        false,
         traces,
-    );
-    Obj::<lean::CoreContext>::new(
-        cold,
-        Obj::small(0),
-        Obj::<lean::Syntax>::missing(),
-        false,
-        false,
     )
 }
 

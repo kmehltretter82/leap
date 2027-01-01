@@ -581,15 +581,14 @@ fn enter_caller_view<'a, C: Core>(rt: &mut Rt<H<C>>, m: MetaRefs<'a>, exported: 
 /// The recursion reader of a Lean call, including changes made directly to `Core.Context`.
 pub(super) fn core_recursion_depth(ctx: Ref<'_, lean::CoreContext>) -> crate::core::RecursionDepth {
     let nat = |n: Ref<'_, Nat>| n.to_machine().unwrap_or(u64::MAX);
-    crate::core::RecursionDepth { current: nat(ctx.curr_rec_depth()), limit: Some(nat(ctx.to_cold().max_rec_depth())) }
+    crate::core::RecursionDepth { current: nat(ctx.curr_rec_depth()), limit: Some(nat(ctx.max_rec_depth())) }
 }
 
-/// The heartbeat budget of a Lean call (`Core.Context.Cold.initHeartbeats` and `maxHeartbeats`), which
+/// The heartbeat budget of a Lean call (`Core.Context.initHeartbeats` and `maxHeartbeats`), which
 /// `withCurrHeartbeats` restarts, as [`crate::core::Core::replace_core_budget`] takes it.
 pub(super) fn core_heartbeat_budget(ctx: Ref<'_, lean::CoreContext>) -> (u64, u64) {
-    let cold = ctx.to_cold();
     let nat = |n: Ref<'_, Nat>| n.to_machine().unwrap_or(u64::MAX);
-    (nat(cold.init_heartbeats()), nat(cold.max_heartbeats()))
+    (nat(ctx.init_heartbeats()), nat(ctx.max_heartbeats()))
 }
 
 /// Continue in an existing Core reader at the native caller's current recursion depth.
@@ -1114,8 +1113,7 @@ pub(super) fn check_interrupted_of<C: Core>(
     cctx: Ref<'_, lean::CoreContext>,
     csref: Ref<'_, StRef<lean::CoreState>>,
 ) -> R<Option<Obj<IoResult<Any>>>> {
-    let cold = cctx.to_cold();
-    if let Some(token) = cold.cancel_tk().get() && token.set_ref().with_value(rt, |set| set.obj_tag() != 0) {
+    if let Some(token) = cctx.cancel_tk().get() && token.set_ref().with_value(rt, |set| set.obj_tag() != 0) {
         return lean_rt::calls::throw_interrupt(rt, cctx, csref, Erased).map(Some);
     }
     Ok(None)
@@ -1130,9 +1128,8 @@ pub(super) fn check_system_of<C: Core>(
     if let Some(err) = check_interrupted_of(rt, cctx, csref)? {
         return Ok(Some(err));
     }
-    let cold = cctx.to_cold();
     // `checkMaxHeartbeats`.
-    let (limit, init) = (cold.max_heartbeats(), cold.init_heartbeats());
+    let (limit, init) = (cctx.max_heartbeats(), cctx.init_heartbeats());
     let max = match limit.small() {
         Some(v) => v as u64,
         None => limit.to_machine::<u64>().unwrap_or(0),
@@ -1803,7 +1800,7 @@ fn is_level_def_eq_of<C: Core>(rt: &mut Rt<H<C>>, u: Ref<'_, lean::Level>, v: Re
 }
 /// Direct Meta callbacks see their Core reader's trace options and append their events to its trace state.
 fn traced_meta<C: Core, T>(rt: &mut Rt<H<C>>, core: Ref<'_, lean::CoreContext>, action: impl FnOnce(&mut Rt<H<C>>) -> R<T>) -> R<T> {
-    let opts = core.to_cold().options().to_owned();
+    let opts = core.options().to_owned();
     super::options::with_native(rt, opts, |rt| {
         let result = action(rt);
         emit_meta_traces(rt, core)?;
@@ -2150,9 +2147,9 @@ pub(super) fn counters_to_core<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<
 /// Go on for Lean code in `CoreM` that calls the native elaborator: in its reader's quotation context and macro scope
 /// (`cctx`), from the counters of its state `csref`. For `leave_core`.
 pub(super) fn enter_core<C: Core>(rt: &mut Rt<H<C>>, cctx: Ref<'_, lean::CoreContext>, csref: Ref<'_, StRef<lean::CoreState>>) -> R<crate::elab::hygiene::NativeReader> {
-    let scope = super::macro_scope(cctx.to_cold().curr_macro_scope())?;
+    let scope = super::macro_scope(cctx.curr_macro_scope())?;
     counters_from_core(&mut rt.host, csref)?;
-    let context = super::syntax::native_name_ref(&mut rt.host, cctx.to_cold().quot_context());
+    let context = super::syntax::native_name_ref(&mut rt.host, cctx.quot_context());
     Ok(rt.elab().enter_lean_reader(Some(context), scope))
 }
 /// `f` between `enter_core` and `leave_core`, whatever it returns.
@@ -2195,7 +2192,7 @@ impl<'a> MetaRefs<'a> {
         elaborates_in(rt, self.csref)
     }
     fn scalar_depth(self) -> Option<(usize, usize)> {
-        Some((self.cctx.curr_rec_depth().small()?, self.cctx.to_cold().max_rec_depth().small()?))
+        Some((self.cctx.curr_rec_depth().small()?, self.cctx.max_rec_depth().small()?))
     }
     /// `inferTypeImp` and `whnfImp` enter one level even for immediate results.
     /// Let Lean report the limit at the caller's reference.
@@ -5749,13 +5746,9 @@ mod expression_tests {
                 let tk = if cancel == 0 { Obj::none() } else { Obj::some(token.clone()) };
                 for (init, max, now) in [(0, 0, 1000), (0, 100, 99), (0, 100, 100), (0, 100, 101), (100, 100, 200), (100, 100, 201), (1000, 1, 1)] {
                     let mut ctx = base.clone().into_mut();
-                    ctx.update_to_cold(|cold| {
-                        let mut cold = cold.into_mut();
-                        cold.set_init_heartbeats(Obj::<Nat>::small(init));
-                        cold.set_max_heartbeats(Obj::<Nat>::small(max));
-                        cold.set_cancel_tk(tk.clone());
-                        cold.into_obj()
-                    });
+                    ctx.set_init_heartbeats(Obj::<Nat>::small(init));
+                    ctx.set_max_heartbeats(Obj::<Nat>::small(max));
+                    ctx.set_cancel_tk(tk.clone());
                     let ctx = ctx.into_obj();
                     lean_rt::obj::set_heartbeats(now);
                     let expected = rt.call_ir_sig(ir, (module.clone(), ctx.borrow(), core_state.borrow(), Erased)).unwrap();

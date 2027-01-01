@@ -1419,9 +1419,7 @@ mod tests {
                     let mut core = cctx.clone().into_mut();
                     core.set_ref(Obj::<lean::Syntax>::atom(Obj::<lean::SourceInfo>::none_(), Obj::string_of("call-site")));
                     core.set_curr_rec_depth(Obj::<Nat>::of_u64(depth));
-                    let mut cold = cctx.borrow().to_cold().to_owned().into_mut();
-                    cold.set_max_rec_depth(Obj::<Nat>::of_u64(limit));
-                    core.set_to_cold(cold.into_obj());
+                    core.set_max_rec_depth(Obj::<Nat>::of_u64(limit));
                     let core = core.into_obj();
                     let ctx = MetaArgs { ctx: context.borrow(), state: ms.borrow(), core_ctx: core.borrow(), core_state: cs.borrow() };
                     for (classifier, e) in [(is_prop, &p), (is_proof, &h)] {

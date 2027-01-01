@@ -1498,7 +1498,7 @@ lean_rt::prim! {
 
 lean_rt::prim! {
     fn of_file[C: Core](rt: MetaHost<C>) for lean_rt::overrides::LratCertOfFile => (lrat_path, trim_proofs, core_ctx, core_st, w) -> Obj<EstOut<Any, Any, Str>> {
-        if sat_trace_enabled(core_ctx.to_cold().options()) {
+        if sat_trace_enabled(core_ctx.options()) {
             return rt.fallback_fn((lrat_path, trim_proofs, core_ctx, core_st, w));
         }
         let read_res = lean_rt::calls::io_fs_read_bin_file(rt, lrat_path, Erased)?;

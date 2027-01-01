@@ -5025,17 +5025,16 @@ fn install_source_file<C: Core>(
 }
 
 /// Checkpoint of `LeapMeta`'s cross-command frontend linter `IO.Ref`s
-/// (`frontendLintCommands`, `frontendLinterStates`, `frontendCodeQualityEntryTasks`).
+/// (`frontendLintCommands`, `frontendLinterStates`).
 #[derive(Clone)]
 pub(crate) struct FrontendLinterCheckpoint {
     refs: Vec<(Obj<lean_rt::view::StRef<Any>>, env::State)>,
     declared_realizations: Option<env::State>,
 }
 
-const FRONTEND_LINTER_REFS: [&str; 3] = [
+const FRONTEND_LINTER_REFS: [&str; 2] = [
     "_private.LeapMeta.0.Leap.frontendLintCommands",
     "_private.LeapMeta.0.Leap.frontendLinterStates",
-    "_private.LeapMeta.0.Leap.frontendCodeQualityEntryTasks",
 ];
 
 const COMMAND_POS_REF: &str = "_private.LeapMeta.0.Leap.commandPosRef";
