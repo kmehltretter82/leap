@@ -17,7 +17,8 @@ From the repository root, with the trusted matching release data under
 `ELAN_HOME/toolchains` (default `~/.elan/toolchains`), run the Rust checks.
 The build reads the version and revision from the header of `Init.olean` and
 checks the revision against [the patch table](leap/lean-meta/lean-patches.tsv).
-The IR test reads the declarations in the core libraries.
+The IR test checks the core library call signatures and decodes function bodies
+to check constructor layouts.
 
 ```sh
 cargo check --locked --manifest-path leap/Cargo.toml --all-targets
@@ -34,19 +35,40 @@ checkout of Mathlib with those dependencies already present.
 python3 bench/check-mathlib.py /path/to/mathlib
 ```
 
+## Bootstrapping the support code
+
+A maintainer building Leap itself can use the matching Lake installation to
+check the Lean support code and generate bindings before there is a working
+Leap distribution. The following commands run in `leap/lean-meta`. They
+build modules without linking executables. Check `LeapServer.lean` separately
+because the package does not declare a target for it.
+
+```sh
+lake build +LeapMeta +LakeOptions +Views
+lake env lean LeapServer.lean
+rt=../lean-rt/src
+lake env lean --run Views.lean "$rt/views.list" | cmp "$rt/views.rs" -
+lake env lean --run Views.lean calls "$rt/views.list" "$rt/calls.list" | cmp "$rt/calls.rs" -
+lake env lean --run Views.lean overrides "$rt/views.list" "$rt/overrides.list" | cmp "$rt/overrides.rs" -
+```
+
 ## Running Leap
 
 A working Leap needs a base dependency set containing Lean core and LeapMeta
 for this target, platform and artifact format. A Rust build alone cannot create
 that set. Point `LEAP_TOOLCHAIN` at a matching set if the release does not already
 bundle one. A `no base dependency set` error occurs before project elaboration.
+See [how Leap locates the set](leap/src/cli.rs#L15523) and
+[the release packaging inputs](release/build.sh#L2-L6). The upstream
+[seed process](bench/lanes/leap-seed.sh#L16) requires an existing core build and
+[calls external compilers](bench/file-build/dependencies.py#L224-L244).
 
 With Leap from the current commit on the path, check the support code and run
 the complete Mathlib build. The second command checks the launcher's commit
 and target first. Both commands leave dependency revisions unchanged.
 
 ```sh
-(cd leap/lean-meta && leap build --offline --no-olean +LeapMeta +LakeOptions +Views +LeapServer && leap lean LeapMeta.lean)
+(cd leap/lean-meta && leap build --offline --no-olean +LeapMeta +LakeOptions +Views && leap lean LeapMeta.lean && leap lean LeapServer.lean)
 python3 bench/check-mathlib.py /path/to/mathlib --build
 ```
 

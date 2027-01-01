@@ -1,7 +1,7 @@
-//! Check the host's calling convention directly against the pinned toolchain's IR.
+//! Check the host's calling conventions and constructor layouts against the pinned toolchain's IR.
 //! Reading these files needs neither a compiled LeapMeta module nor an executable compiler.
 #![forbid(unsafe_code)]
-use lean_rt::{calls::CALLS, images::Images, ir, name, obj::Obj, views::Name};
+use lean_rt::{calls::CALLS, images::Images, ir, name, obj::{Obj, Ref}, views::Name};
 use std::{collections::BTreeMap, path::PathBuf};
 
 #[test]
@@ -11,9 +11,17 @@ fn call_table_matches_source_order() {
     assert!(source.eq(CALLS.iter().map(|(name, _)| *name)));
 }
 
+// The decoder checks constructor layouts before returning the code. We discard it
+// without executing or linking it, so the function IDs are immaterial.
+struct Unlinked;
+
+impl ir::Resolve for Unlinked {
+    fn fun(&mut self, _: Ref<'_, Name>) -> u32 { 0 }
+}
+
 #[test]
 #[ignore = "requires the trusted toolchain's lib/lean images in ELAN_HOME"]
-fn core_call_signatures() {
+fn core_call_signatures_and_layouts() {
     let home = std::env::var_os("ELAN_HOME").map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap()).join(".elan"));
     let dir = home.join("toolchains").join(env!("LEAN_ELAN")).join("lib/lean");
@@ -28,10 +36,15 @@ fn core_call_signatures() {
     }
     let count = pending.len();
     let mut errors = Vec::new();
+    let mut bodies = 0;
     for module in images.modules() {
         let Some(decls) = Images::ir_decls(module) else { continue };
         for decl in decls.iter() {
             let head = ir::decode_head(decl);
+            if head.body().is_some() {
+                ir::decode_code(&head, &mut Unlinked);
+                bodies += 1;
+            }
             let n = name::to_string(head.name());
             if let Some(sig) = pending.remove(n.as_str())
                 && let Err(e) = sig.check(&head)
@@ -42,5 +55,6 @@ fn core_call_signatures() {
     }
     errors.extend(pending.keys().map(|n| format!("{n}: missing from Lean and Std")));
     assert!(errors.is_empty(), "{}", errors.join("\n"));
-    eprintln!("checked {count} calls in {} modules", images.modules().len());
+    assert!(bodies > 0, "missing IR function bodies");
+    eprintln!("checked {count} calls and decoded {bodies} bodies in {} modules", images.modules().len());
 }

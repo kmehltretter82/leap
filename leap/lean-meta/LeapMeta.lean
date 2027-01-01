@@ -4546,7 +4546,7 @@ private def resetScopedForLeanIR {α σ : Type} [Inhabited σ]
   let s := ext.ext.toEnvExtension.getState env
   let newState ← ext.ext.addImportedFn s.importedEntries { env := env, opts := {} }
   let newState := s.state.newEntries.toArray.reverse.foldl ext.ext.addEntryFn newState
-  return ext.ext.toEnvExtension.setState (asyncMode := .sync) (log := .unlogged) env { s with state := newState }
+  return ext.ext.toEnvExtension.setState (asyncMode := .sync) env { s with state := newState }
 
 /-- Resume declarations postponed by `compiler.postponeCompile` in the current module, matching
 `LeanIR.lean`'s compilation loop under `baseOpts` (`compiler.inLeanIR := true`,
@@ -4584,9 +4584,9 @@ def resumePostponedCommand (baseOpts : Options) : Command.CommandElab := fun _ =
   finally
     if fullReset then
       modifyEnv fun env =>
-        let env := Compiler.CSimp.ext.ext.toEnvExtension.setState (asyncMode := .sync) (log := .unlogged) env csimpSaved
-        let env := Meta.instanceExtension.ext.toEnvExtension.setState (asyncMode := .sync) (log := .unlogged) env instSaved
-        extraModUses.toEnvExtension.setState (asyncMode := .sync) (log := .unlogged) env extraUsesSaved
+        let env := Compiler.CSimp.ext.ext.toEnvExtension.setState (asyncMode := .sync) env csimpSaved
+        let env := Meta.instanceExtension.ext.toEnvExtension.setState (asyncMode := .sync) env instSaved
+        extraModUses.toEnvExtension.setState (asyncMode := .sync) env extraUsesSaved
 
 /-- Lean's parser extension takes up the entries a command of the native elaborator registered (`scope`: 0 global, 1
 scoped to `ns`, 2 local), as `addSyntaxNodeKind`, `addToken`, `registerParserCategory` and the parser attributes add them;
@@ -4645,9 +4645,7 @@ unsafe def registerPersistentExtension {α β σ : Type} (descr : PersistentEnvE
       throw (IO.userError s!"invalid environment extension, '{descr.name}' has already been used")
   let replay? := descr.replay?.map fun replay =>
     fun oldState newState newConsts s => { s with state := replay oldState.state newState.state newConsts s.state }
-  let ext ← registerEnvExtension (asyncMode := descr.asyncMode) (replay? := replay?)
-      (name := descr.name) (trackGen := descr.trackGen)
-      (logWrites := descr.logWrites) do
+  let ext ← registerEnvExtension (asyncMode := descr.asyncMode) (replay? := replay?) do
     let initial ← descr.mkInitial
     let s : PersistentEnvExtensionState α σ := {
       importedEntries := #[],
