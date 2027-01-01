@@ -11,7 +11,7 @@ use crate::elab::info_tree::{Context, Elaborator, Info, InfoAssignment, LeanCont
 use crate::expr::{E, Expr};
 use crate::level::{LNode, Level};
 use crate::meta::{Ctx, MKind};
-use crate::meta::projection::{ExprBinding, History, LevelBinding, Reference, TacticVariables, TacticVersion};
+use crate::meta::projection::{ExprBinding, History, LevelBinding, Reference, TacticChanges, TacticVersion};
 use crate::name::Name;
 use crate::syntax::Syntax;
 use handles::tags;
@@ -27,16 +27,15 @@ type H<C> = MetaHost<C>;
 
 /// The last projected tactic state and its context as Lean's, which the next one's starts from.
 pub(super) struct Projection {
-    variables: TacticVariables,
     mctx: Obj<MetavarContext>,
-    /// The metavariables of each user name among `variables`: Lean's table has the last one declared.
+    /// The context's metavariables of each user name: Lean's table has the last one declared.
     names: FxHashMap<Name, BTreeSet<u32>>,
     next_expr: usize,
     next_level: usize,
-    /// In a live conversion, the metavariable and the universe metavariable among `variables` that Lean calls by each
-    /// name. Its contexts can bind a name to one and then to another.
+    /// In a live conversion, the context's metavariable and universe metavariable that Lean calls by each name. Its
+    /// contexts can bind a name to one and then to another.
     holders: [NameMap<u32>; 2],
-    /// Whether two of `variables` have the same name.
+    /// Whether two of the context's variables have the same name.
     clash: bool,
 }
 
@@ -44,7 +43,7 @@ impl Projection {
     /// Nothing projected yet, with the counters of the contexts before, which never go back.
     fn new<C: Core>(rt: &mut Rt<H<C>>, (next_expr, next_level): (usize, usize)) -> R<Self> {
         Ok(Self {
-            variables: TacticVariables::default(), mctx: empty_mctx_obj(rt)?, names: FxHashMap::default(),
+            mctx: empty_mctx_obj(rt)?, names: FxHashMap::default(),
             next_expr, next_level, holders: Default::default(), clash: false,
         })
     }
@@ -94,7 +93,6 @@ pub struct Conv {
     tactic_history: History,
     tactic_contexts: FxHashMap<TacticVersion, usize>,
     pending_contexts: Vec<(TacticVersion, TacticRoots, Shell, Obj<MetavarContext>)>,
-    pending_frozen: Vec<((u32, u32, usize), TacticVariables, Shell, Obj<MetavarContext>)>,
     last_projection: Option<Projection>,
     /// Children of a tactic use its after context, up to another tactic or command context.
     tactic_roots: Option<TacticRoots>,
@@ -139,7 +137,7 @@ pub struct Conv {
     live: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct TacticRoots {
     terms: Vec<Expr>,
     locals: Vec<Ctx>,
@@ -160,7 +158,7 @@ pub struct FrozenContexts {
 enum ContextStorage {
     Frozen,
     /// A native tactic context handed to Lean with live terms and names.
-    Tactic((u32, u32, usize), TacticVariables),
+    Tactic(TacticVersion, TacticRoots),
 }
 
 /// Only frozen values cross command runtimes. Live tactic projections
@@ -399,7 +397,7 @@ impl Conv {
             fvar_prefix, mvar_prefix, lmvar_prefix, fvar_only_prefix, var_bases, ngen_prefix, env, mctx, mctx_shell, live, keep_var_names,
             exprs: Default::default(), levels: Default::default(), lctxs: Default::default(),
             raw_lctxs: Default::default(), tactic_history: History::default(),
-            tactic_contexts: Default::default(), pending_contexts: Vec::new(), pending_frozen: Vec::new(), last_projection: None,
+            tactic_contexts: Default::default(), pending_contexts: Vec::new(), last_projection: None,
             tactic_roots: None,
             leaves: Default::default(), elaborators: Default::default(), lean_levels: Default::default(), lean_exprs: Default::default(), lean_recorded_levels: Default::default(), lean_recorded_exprs: Default::default(), lean_mctxs: Default::default(), lean_lctxs: Default::default(),
             mvars: Vec::new(), mvars_seen: Default::default(), lmvars: Vec::new(), lmvars_seen: Default::default(),
@@ -1189,8 +1187,14 @@ impl Conv {
         Ok(insts)
     }
 
-    fn tactic_context<C: Core>(&mut self, rt: &mut Rt<H<C>>, point: &TacticState, extra_goals: &[u32], roots: TacticRoots) -> R<Obj<MetavarContext>> {
-        let i = match self.tactic_contexts.get(&point.version) {
+    fn tactic_context<C: Core>(&mut self, rt: &mut Rt<H<C>>, point: &TacticState, extra_goals: &[u32], mut roots: TacticRoots) -> R<Obj<MetavarContext>> {
+        roots.terms.extend(point.goals.iter().chain(extra_goals).map(|&g| rt.elab().m.st().mvar(g)));
+        self.pending_context(rt, &point.version, roots)
+    }
+
+    /// The context of `version` for readers of `roots`, which `finish_tactics` fills in.
+    fn pending_context<C: Core>(&mut self, rt: &mut Rt<H<C>>, version: &TacticVersion, roots: TacticRoots) -> R<Obj<MetavarContext>> {
+        let i = match self.tactic_contexts.get(version) {
             Some(&i) => i,
             None => {
                 let empty = empty_mctx_obj(rt)?;
@@ -1198,13 +1202,12 @@ impl Conv {
                 let target = shell.object().downcast::<MetavarContext>().expect("MetavarContext shell");
                 drop(empty);
                 let i = self.pending_contexts.len();
-                self.pending_contexts.push((point.version.clone(), TacticRoots::default(), shell, target));
-                self.tactic_contexts.insert(point.version.clone(), i);
+                self.pending_contexts.push((version.clone(), TacticRoots::default(), shell, target));
+                self.tactic_contexts.insert(version.clone(), i);
                 i
             }
         };
         let (_, pending, _, target) = &mut self.pending_contexts[i];
-        pending.terms.extend(point.goals.iter().chain(extra_goals).map(|&g| rt.elab().m.st().mvar(g)));
         pending.terms.extend(roots.terms);
         pending.locals.extend(roots.locals);
         Ok(target.clone())
@@ -1214,14 +1217,7 @@ impl Conv {
     /// that state. Fill its context before handing the trees to Lean.
     fn finish_tactics<C: Core>(&mut self, rt: &mut Rt<H<C>>) -> R<()> {
         // An enclosing tactic's after-state precedes its children in the tree. Materialize
-        // their snapshots in capture order so adjacent versions share persistent map paths.
-        let mut frozen = std::mem::take(&mut self.pending_frozen);
-        frozen.sort_by_key(|(order, ..)| *order);
-        for (_, projection, shell, target) in frozen {
-            let built = self.projected_context(rt, projection)?;
-            fill_context(shell, built.borrow());
-            rt.host.frozen_mctxs.insert(target.borrow(), ContextStorage::Frozen);
-        }
+        // the states in capture order so adjacent versions share persistent map paths.
         let mut pending = std::mem::take(&mut self.pending_contexts);
         pending.sort_by_key(|(version, _, _, _)| version.order());
         for (version, mut roots, shell, target) in pending {
@@ -1229,48 +1225,38 @@ impl Conv {
             roots.terms.dedup();
             roots.locals.sort_unstable_by_key(|c| c.0);
             roots.locals.dedup();
-            let (projection, built) = self.saved_context(rt, &version, roots)?;
+            let built = self.saved_context(rt, &version, &roots)?;
             fill_context(shell, built.borrow());
-            let storage = if self.live { ContextStorage::Tactic(version.order(), projection) } else { ContextStorage::Frozen };
+            let storage = if self.live { ContextStorage::Tactic(version, roots) } else { ContextStorage::Frozen };
             rt.host.frozen_mctxs.insert(target.borrow(), storage);
         }
         Ok(())
     }
 
-    /// The variables of `version` that `roots` reach, and their context. Variables that only other states reach can be
-    /// among them, but not two of one name: then the name has to mean the one that this state reaches.
-    fn saved_context<C: Core>(&mut self, rt: &mut Rt<H<C>>, version: &TacticVersion, roots: TacticRoots) -> R<(TacticVariables, Obj<MetavarContext>)> {
-        let variables = rt.elab().m.project_tactic_version(version, &mut self.tactic_history, roots.terms.clone(), &roots.locals);
-        let context = self.projected_context(rt, variables.clone())?;
-        if !self.last_projection.as_ref().is_some_and(|last| last.clash) { return Ok((variables, context)); }
-        self.tactic_history.restart();
-        let variables = rt.elab().m.project_tactic_version(version, &mut self.tactic_history, roots.terms, &roots.locals);
-        let context = self.projected_context(rt, variables.clone())?;
-        Ok((variables, context))
-    }
-
-    /// The context of `next`, made of the last one's by what differs in them: adjacent projections share the unchanged
-    /// entries of their persistent maps.
-    fn projected_context<C: Core>(&mut self, rt: &mut Rt<H<C>>, next: TacticVariables) -> R<Obj<MetavarContext>> {
+    /// The context of `version` for readers of `roots`, made of the last one by what differs in the two states: adjacent
+    /// contexts share the unchanged entries of their persistent maps. Variables that only other states reach can be in
+    /// it, but not two of one name: then the name has to mean the one that this state reaches.
+    fn saved_context<C: Core>(&mut self, rt: &mut Rt<H<C>>, version: &TacticVersion, roots: &TacticRoots) -> R<Obj<MetavarContext>> {
         let last = self.last_projection.take();
         let counters = last.as_ref().map_or((0, 0), |last| (last.next_expr, last.next_level));
         if let Some(last) = last.filter(|last| !last.clash) {
-            let context = self.continued_context(rt, last, next.clone())?;
+            let changes = rt.elab().m.project_tactic_version(version, &mut self.tactic_history, &roots.terms, &roots.locals);
+            let context = self.continued_context(rt, last, changes)?;
             if !self.last_projection.as_ref().is_some_and(|last| last.clash) { return Ok(context); }
         }
-        // The first one, or a name went from one variable to another, whose bindings a difference can mix.
         let empty = Projection::new(rt, counters)?;
-        self.continued_context(rt, empty, next)
+        self.tactic_history.restart();
+        let changes = rt.elab().m.project_tactic_version(version, &mut self.tactic_history, &roots.terms, &roots.locals);
+        self.continued_context(rt, empty, changes)
     }
 
-    fn continued_context<C: Core>(&mut self, rt: &mut Rt<H<C>>, mut projection: Projection, next: TacticVariables) -> R<Obj<MetavarContext>> {
-        let last = std::mem::take(&mut projection.variables);
+    fn continued_context<C: Core>(&mut self, rt: &mut Rt<H<C>>, mut projection: Projection, changes: TacticChanges) -> R<Obj<MetavarContext>> {
         let mut names = std::mem::take(&mut projection.names);
         let (mut next_expr, mut next_level) = (projection.next_expr, projection.next_level);
-        let mut m = state::with_depth(std::mem::replace(&mut projection.mctx, empty_mctx_obj(rt)?), next.depth, next.level_assign_depth);
+        let mut m = state::with_depth(std::mem::replace(&mut projection.mctx, empty_mctx_obj(rt)?), changes.depth, changes.level_assign_depth);
         let mut renamed = BTreeSet::new();
-        for diff in last.exprs.diff(&next.exprs) {
-            let (i, old, new) = difference(diff);
+        for (i, old, new) in changes.exprs {
+            let (old, new) = (old.as_ref(), new.as_ref());
             let id = self.mvar(rt, i);
             let id = id.borrow();
             if self.live && old.is_some() != new.is_some() { projection.hold(0, id, i, new.is_some()); }
@@ -1341,21 +1327,19 @@ impl Conv {
                 }
             };
         }
-        for diff in last.fvar_assignments.diff(&next.fvar_assignments) {
-            let (i, _, value) = difference(diff);
+        for (i, _, value) in changes.fvar_assignments {
             let id = Self::var(&self.fvar_only_prefix, 0, i);
             m = match value {
-                Some(&e) => state::assign_expr(m, id.borrow(), self.expr(rt, e)?),
+                Some(e) => state::assign_expr(m, id.borrow(), self.expr(rt, e)?),
                 None => state::erase_field(m, state::mctx::EASSIGNMENT, id.borrow()),
             };
         }
-        for diff in last.levels.diff(&next.levels) {
-            let (i, old, new) = difference(diff);
+        for (i, old, new) in changes.levels {
             let id = if self.live { handles::level_name(&mut rt.host, i) } else { Self::var(&self.lmvar_prefix, self.var_bases[2], i) };
             let id = id.borrow();
             if self.live && old.is_some() != new.is_some() { projection.hold(1, id, i, new.is_some()); }
             // A universe metavariable without a declaration is at no depth.
-            let depth = |b: Option<&LevelBinding>| b.map_or(u32::MAX, |b| b.depth);
+            let depth = |b: Option<LevelBinding>| b.map_or(u32::MAX, |b| b.depth);
             let (old_depth, new_depth) = (depth(old), depth(new));
             if old_depth != new_depth {
                 m = state::project_level_decl(m, id, new_depth, || i as usize);
@@ -1374,7 +1358,7 @@ impl Conv {
         }
         let mctx = state::with_counters(m, next_expr, next_level);
         let out = mctx.clone();
-        self.last_projection = Some(Projection { variables: next, mctx, names, next_expr, next_level, ..projection });
+        self.last_projection = Some(Projection { mctx, names, next_expr, next_level, ..projection });
         Ok(out)
     }
 
@@ -1794,16 +1778,6 @@ fn lean_holes(t: Ref<'_, lean_rt::views::InfoTree>, prefix: usize, base: u64, ou
                 out.push(index);
             }
         }
-    }
-}
-
-/// The variable a difference of two projections is about, with its bindings in the two.
-fn difference<'a, T>(diff: im::ordmap::DiffItem<'a, u32, T>) -> (u32, Option<&'a T>, Option<&'a T>) {
-    use im::ordmap::DiffItem;
-    match diff {
-        DiffItem::Add(&i, new) => (i, None, Some(new)),
-        DiffItem::Update { old: (&i, old), new: (_, new) } => (i, Some(old), Some(new)),
-        DiffItem::Remove(&i, old) => (i, Some(old), None),
     }
 }
 
@@ -2437,22 +2411,15 @@ fn frozen_mctx_in<C: Core>(rt: &mut Rt<H<C>>, m: Ref<'_, MetavarContext>) -> R<O
     };
     match rt.host.frozen_mctxs.owned.get(&m.addr()) {
         Some((_, ContextStorage::Frozen)) => Ok(m.to_owned()),
-        Some((_, ContextStorage::Tactic(order, projection))) => {
+        Some((_, ContextStorage::Tactic(version, roots))) => {
             if let Some((_, frozen)) = c.lean_mctxs.get(&m.addr()) {
                 return Ok(frozen.clone());
             }
-            let order = *order;
-            let projection = projection.clone();
+            let (version, roots) = (version.clone(), roots.clone());
             let defer = c.mctx_shell.is_some();
             with_conv(rt, |cv, rt| {
-                let frozen = if defer {
-                    let empty = empty_mctx_obj(rt)?;
-                    let shell = Shell::of(empty.borrow().erase());
-                    let target = shell.object().downcast::<MetavarContext>().expect("MetavarContext shell");
-                    cv.pending_frozen.push((order, projection, shell, target.clone()));
-                    target
-                } else {
-                    let frozen = cv.projected_context(rt, projection)?;
+                let frozen = if defer { cv.pending_context(rt, &version, roots)? } else {
+                    let frozen = cv.saved_context(rt, &version, &roots)?;
                     rt.host.frozen_mctxs.insert(frozen.borrow(), ContextStorage::Frozen);
                     frozen
                 };
@@ -3153,18 +3120,19 @@ mod tests {
                     let E::MVar(b) = m.st.get(y) else { unreachable!() };
                     m.assign(a, prop);
                     m.assign_delayed(b, vec![], a);
-                    (y, a, b, TacticVersion::capture(m))
+                    let u = m.new_lmvar();
+                    let LNode::MVar(l) = m.st.lv.get(u) else { unreachable!() };
+                    m.lassign_set(l, one);
+                    let sort = m.st.sort(u);
+                    ([y, sort], a, b, l, TacticVersion::capture(m))
                 });
-                let mut history = History::default();
                 for n in [3, 1, 3, 2] {
-                    let roots = pairs[..n].iter().map(|p| p.0).collect();
-                    let mut snapshot = pairs[n - 1].3.project(&mut rt.elab().m, &mut history, roots, &[]);
-                    snapshot.levels = (0..n as u32).map(|i| (i, LevelBinding { depth: 0, value: Some(one) })).collect();
-                    let mctx = conv.projected_context(rt, snapshot).unwrap();
-                    for (i, &(_, a, b, _)) in pairs.iter().enumerate() {
+                    let roots = TacticRoots { terms: pairs[..n].iter().flat_map(|p| p.0).collect(), locals: vec![] };
+                    let mctx = conv.saved_context(rt, &pairs[n - 1].4, &roots).unwrap();
+                    for (i, &(_, a, b, l, _)) in pairs.iter().enumerate() {
                         let x = conv.mvar(rt, a);
                         let y = conv.mvar(rt, b);
-                        let u = Conv::var(&prefix, 0, i as u32);
+                        let u = Conv::var(&prefix, 0, l);
                         let m = mctx.borrow();
                         assert_eq!(phm::id_value(m.decls(), x.borrow()).is_some(), i < n, "declaration {i}, size {n}");
                         assert_eq!(phm::id_value(m.e_assignment(), x.borrow()).is_some(), i < n, "expression {i}, size {n}");
@@ -3219,8 +3187,7 @@ mod tests {
                 }
                 for k in [0, 1, 0, 1, 1, 0] {
                     let roots = TacticRoots { terms: vec![made[k].0, made[k].1], locals: vec![] };
-                    let (variables, mctx) = conv.saved_context(rt, &version, roots).unwrap();
-                    assert_eq!(variables.exprs.keys().copied().collect::<Vec<_>>(), [made[k].2]);
+                    let mctx = conv.saved_context(rt, &version, &roots).unwrap();
                     let m = mctx.borrow();
                     assert!(phm::id_value(m.decls(), x.borrow()).is_some() && phm::id_value(m.l_decls(), u.borrow()).is_some());
                     assert_eq!(phm::id_value(m.e_assignment(), x.borrow()).is_some(), k == 0, "expression of {k}");
@@ -3265,8 +3232,7 @@ mod tests {
                     let m = &mut rt.elab().m;
                     let l = m.st.lv.mvar(k);
                     let roots = TacticRoots { terms: vec![m.st.sort(l)], locals: vec![] };
-                    let (variables, mctx) = conv.saved_context(rt, version, roots).unwrap();
-                    assert_eq!(variables.levels[&k].value.is_some(), assigned);
+                    let mctx = conv.saved_context(rt, version, &roots).unwrap();
                     assert_eq!(phm::id_value(mctx.borrow().l_assignment(), name.borrow()).is_some(), assigned, "universe {k}");
                 }
                 state::sync(rt, base.borrow()).unwrap();
@@ -3305,13 +3271,11 @@ mod tests {
                 m.undeclare_mvar(a, tag);
                 m.undeclare_mvar(b, tag);
                 let erased = TacticVersion::capture(m);
-                let mut history = History::default();
                 let ax = conv.mvar(rt, a);
                 let by = conv.mvar(rt, b);
                 let name = syntax::lean_name_owned(&mut rt.host, tag);
                 for (version, declared, next) in [(&erased, false, 0), (&before, true, b + 1), (&erased, false, b + 1)] {
-                    let snapshot = version.project(&mut rt.elab().m, &mut history, vec![y], &[]);
-                    let mctx = conv.projected_context(rt, snapshot).unwrap();
+                    let mctx = conv.saved_context(rt, version, &TacticRoots { terms: vec![y], locals: vec![] }).unwrap();
                     let m = mctx.borrow();
                     assert_eq!(m.mvar_counter().small(), Some(next as usize));
                     assert_eq!(phm::id_value(m.decls(), ax.borrow()).is_some(), declared);
@@ -3351,13 +3315,15 @@ mod tests {
             let prefix = Obj::<lean::Name>::of_str("_uniq");
             let id = Conv::var(&prefix, 0, 3);
             let mut conv = Conv::new(std::array::from_fn(|_| prefix.clone()), [0; 3], Obj::scalar(0), None, None, false, false);
+            let (mut projection, mut old) = (Projection::new(&mut meta.rt, (0, 0)).unwrap(), None);
             for (depth, next) in [(u32::MAX, 0), (0, 4), (u32::MAX, 4), (1, 4)] {
-                let levels = im::ordmap! { 3 => LevelBinding { depth, value: None } };
-                let projection = TacticVariables { levels, ..Default::default() };
-                let m = conv.projected_context(&mut meta.rt, projection).unwrap();
+                let new = Some(LevelBinding { depth, value: None });
+                let m = conv.continued_context(&mut meta.rt, projection, TacticChanges { levels: vec![(3, old, new)], ..Default::default() }).unwrap();
+                old = new;
                 let decl = super::super::phm::id_value(m.borrow().l_decls(), id.borrow());
                 assert_eq!(decl.is_some(), depth != u32::MAX);
-                assert_eq!(conv.last_projection.as_ref().unwrap().next_level, next);
+                projection = conv.last_projection.take().unwrap();
+                assert_eq!(projection.next_level, next);
             }
         }).unwrap().join().unwrap();
     }
