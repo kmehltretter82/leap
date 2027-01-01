@@ -1437,6 +1437,8 @@ enum SpineSearch {
 enum ProbeAbort {
     Cycle,
     Refused,
+    /// The refusal crossed an optional comparison which a retry can abandon locally.
+    NestedRefusal,
     NativeRange,
 }
 
@@ -7238,7 +7240,11 @@ impl<'a> Engine<'a> {
         if self.probe.is_some()
             || (matches!(self.spine_search, SpineSearch::Full) && self.view().delta_rank(self.context, x).0 == 1)
         {
-            return self.conv_spines(x, y);
+            let result = self.conv_spines(x, y);
+            if result.is_err() && self.probe.is_some() && matches!(self.aborted, Some(ProbeAbort::Refused)) {
+                self.aborted = Some(ProbeAbort::NestedRefusal);
+            }
+            return result;
         }
         let ((_, sx), (_, sy)) = (self.view().spine(x), self.view().spine(y));
         if sx == sy {
@@ -7305,7 +7311,9 @@ impl<'a> Engine<'a> {
                         self.retry = Some((a, b, credit));
                     }
                 }
-                if self.config.scoped && matches!(reason, ProbeAbort::Refused)
+                // Without a nested optional comparison, splitting the allowance
+                // cannot change where the original attempt gave up.
+                if self.config.scoped && matches!(reason, ProbeAbort::NestedRefusal)
                     && self.wanted.is_none() && !self.budget.spent()
                     && self.retry_argument(a, b)?
                 {

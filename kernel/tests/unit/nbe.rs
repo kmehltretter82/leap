@@ -998,7 +998,7 @@ mod tests {
         let (x, y) = (y, x);
         en.probe = Some(1);
         assert!(en.probe_spines(x, y).is_err());
-        assert!(en.aborted.is_some());
+        assert!(matches!(en.aborted, Some(ProbeAbort::NestedRefusal)));
         en.aborted = None;
         en.probe = None;
         let _ = en.take_failure();
