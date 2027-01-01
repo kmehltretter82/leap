@@ -2114,7 +2114,7 @@ mod tests {
         let updated = dir.join("updated.olean");
         assert!(initial.root().is_shared_cell());
         assert_eq!(initial.root().read_ref_cell(true).borrow().unbox(), 42);
-        initial.root().put_shared_ref(Obj::string("replacement"));
+        initial.root().set_shared_ref(Obj::string("replacement"));
         Compactor::new(0x5a5a_2000_0000, Vec::new()).save(&updated, initial.root(), &mut |_| unreachable!(), None).unwrap();
         drop(initial.root().read_ref_cell(true));
         unmap(initial);

@@ -66,20 +66,24 @@ crate::prim! {
     }
 }
 crate::prim! {
-    pub(crate) fn ref_put(rt, _s: Erased, _t: Erased, r: Ref, v: Obj, _w: Erased) -> Obj {
+    pub(crate) fn ref_set_prim(rt, _s: Erased, _t: Erased, r: Ref, v: Obj, _w: Erased) -> Obj {
         ref_set(rt, r, v)?;
         Ok(Obj::scalar(0))
     }
 }
 
-/// Store an owned value with the same escaped-cell handling as `ST.Prim.Ref.put`.
+/// Store an owned value with the same escaped-cell handling as `ST.Prim.Ref.set`.
 pub fn ref_set<H: Host>(rt: &mut Rt<H>, reference: Ref<'_>, value: Obj) -> R<()> {
     rt.check_shared_ref_write(reference)?;
     mark_impure();
     if reference.is_shared_cell() {
-        let previous = rt.taken.remove(&reference.addr()).unwrap_or(bx(0) as usize);
+        // Use the address only for retention bookkeeping. A reader or a preceding
+        // take can leave the slot empty, so waiting for a full cell can deadlock.
+        let previous = reference.cell_value_addr();
+        let taken = rt.taken.remove(&reference.addr());
+        let previous = if previous == 0 { taken.unwrap_or(bx(0) as usize) } else { previous };
         let value = retain_stored(rt, reference.addr(), value, previous)?;
-        reference.put_shared_ref(value);
+        reference.set_shared_ref(value);
         return Ok(());
     }
     let value = stored(rt, reference, value)?;
@@ -109,7 +113,7 @@ crate::prim! {
         rt.check_shared_ref_write(r)?;
         mark_impure();
         let value = r.read_ref_cell(true);
-        // A converted or outer-context cell's next write replaces what this takes (`Ref.modify` takes, then puts).
+        // A converted or outer-context cell's next write replaces what this takes (`Ref.modify` takes, then sets).
         if r.is_shared_cell() || r.cell_context() != *H::cell_context(rt) {
             rt.taken.insert(r.addr(), value.borrow().addr());
         }

@@ -568,7 +568,7 @@ pub fn table<H: Host>() -> Vec<Extern<H>> {
         t("lean_runtime_mark_persistent", "Runtime.markPersistent", Definition, sys::runtime_mark_persistent()),
         t("lean_st_ref_get", "ST.Prim.Ref.get", Opaque, sys::ref_get()),
         t("lean_st_ref_ptr_eq", "ST.Prim.Ref.ptrEq", Opaque, sys::ref_ptr_eq()),
-        t("lean_st_ref_put", "ST.Prim.Ref.put", Opaque, sys::ref_put()),
+        t("lean_st_ref_set", "ST.Prim.Ref.set", Opaque, sys::ref_set_prim()),
         t("lean_st_ref_swap", "ST.Prim.Ref.swap", Opaque, sys::ref_swap()),
         t("lean_st_ref_take", "ST.Prim.Ref.take", Opaque, sys::ref_take()),
         t("lean_st_mk_ref", "ST.Prim.mkRef", Opaque, sys::ref_mk()),

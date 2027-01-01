@@ -126,7 +126,7 @@ pub enum Bi {
     PtrAddr,
     RefGet,
     RefTake,
-    RefPut,
+    RefSet,
     RefSwap,
     /// `String.decEq`.
     StrEq,
@@ -153,11 +153,11 @@ pub enum Bi {
 impl Bi {
     /// Whether the primitive consumes its owned arguments itself (`Own::Decl`), as the inline form does.
     pub fn consumes(self) -> bool {
-        matches!(self, Bi::Push | Bi::Set { .. } | Bi::Swap | Bi::ExprApp | Bi::ExprCleanup | Bi::ArrayInsert | Bi::NameStr | Bi::NameNum | Bi::JsonString | Bi::RefPut | Bi::RefSwap | Bi::ByteGet { string: true, .. } | Bi::IntOfNat | Bi::IntNegSucc | Bi::StrAppend | Bi::StrPush)
+        matches!(self, Bi::Push | Bi::Set { .. } | Bi::Swap | Bi::ExprApp | Bi::ExprCleanup | Bi::ArrayInsert | Bi::NameStr | Bi::NameNum | Bi::JsonString | Bi::RefSet | Bi::RefSwap | Bi::ByteGet { string: true, .. } | Bi::IntOfNat | Bi::IntNegSucc | Bi::StrAppend | Bi::StrPush)
     }
     /// Whether it takes at most two arguments, kept directly in the operation instead of a side array.
     pub fn two_args(self) -> bool {
-        !matches!(self, Bi::Get { .. } | Bi::GetD { .. } | Bi::Push | Bi::Set { .. } | Bi::Swap | Bi::RefGet | Bi::RefTake | Bi::RefPut | Bi::RefSwap | Bi::ArrayInsert | Bi::StrGet { has_proof: true } | Bi::StrNext { has_proof: true } | Bi::ByteGet { .. })
+        !matches!(self, Bi::Get { .. } | Bi::GetD { .. } | Bi::Push | Bi::Set { .. } | Bi::Swap | Bi::RefGet | Bi::RefTake | Bi::RefSet | Bi::RefSwap | Bi::ArrayInsert | Bi::StrGet { has_proof: true } | Bi::StrNext { has_proof: true } | Bi::ByteGet { .. })
     }
 
     pub(crate) fn bool_args(self) -> Option<usize> {
@@ -231,7 +231,7 @@ pub fn builtin(name: &str) -> Option<Bi> {
         "ptrAddrUnsafe" => Bi::PtrAddr,
         "ST.Prim.Ref.get" => Bi::RefGet,
         "ST.Prim.Ref.take" => Bi::RefTake,
-        "ST.Prim.Ref.put" => Bi::RefPut,
+        "ST.Prim.Ref.set" => Bi::RefSet,
         "ST.Prim.Ref.swap" => Bi::RefSwap,
         "String.decEq" => Bi::StrEq,
         "String.append" => Bi::StrAppend,
@@ -669,7 +669,7 @@ pub fn eval_bi_obj(bi: Bi, a: &[u64]) -> Option<u64> {
                 }
             }
         }
-        Bi::RefTake | Bi::RefPut | Bi::RefSwap => None,
+        Bi::RefTake | Bi::RefSet | Bi::RefSwap => None,
         _ => unreachable!("{bi:?} is a scalar inline form"),
     }
 }
@@ -1376,7 +1376,7 @@ impl Fl<'_> {
                     {
                         Op::RefRead { x, reference, take: bi == Bi::RefTake, a, n: 4, f: *g }
                     }
-                    Some(bi @ (Bi::RefPut | Bi::RefSwap)) if ys.len() == 5
+                    Some(bi @ (Bi::RefSet | Bi::RefSwap)) if ys.len() == 5
                         && let Some(x) = u16_opt(x) =>
                     {
                         Op::RefWrite { x, swap: bi == Bi::RefSwap, a, f: *g }
