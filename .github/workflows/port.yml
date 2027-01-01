@@ -1,5 +1,5 @@
-# Linux x86-64 and macOS arm64 build the same revision independently, including the pinned Mathlib.
-# Linux publishes its own artifacts once its checks pass. macOS reports its results independently.
+# Each platform checks the same revision, including the pinned Mathlib.
+# Each Linux architecture publishes its own downloads as soon as its checks pass.
 name: Lean port
 on:
   push:
@@ -30,7 +30,7 @@ jobs:
         name: Toolchains
         run: |
           case "$RUNNER_OS/$RUNNER_ARCH" in
-            Linux/X64) platform=aarch64 ;;  # The Linux scripts support both architectures.
+            Linux/X64|Linux/ARM64) platform=aarch64 ;;  # Shared Linux setup and set build.
             macOS/ARM64) platform=macos ;;
             *) echo "Unexpected runner $RUNNER_OS/$RUNNER_ARCH" >&2; exit 1 ;;
           esac
@@ -66,6 +66,12 @@ jobs:
         run: |
           cargo test --locked --bin leap-elab -- format_fixtures:: kernel_section_format
           cargo test --locked --lib -- the_format_digest_is_recorded toolchain_key_preserves_linux_values_and_separates_platforms
+  checks-arm64:
+    name: Linux ARM64 / Rust checks and bindings
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env: *check-env
+    steps: *check-steps
   checks-macos:
     name: macOS arm64 / Rust checks and bindings
     runs-on: macos-15
@@ -82,6 +88,11 @@ jobs:
       - *machine
       - name: Lean core and LeapMeta from source, against stock's
         run: bash "$PORT_SCRIPTS/set.sh" "$HOME/deps"
+      - name: Check native AArch64 calls
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        run: |
+          tools=$(cd leap && rustc --print sysroot)/lib/rustlib/aarch64-unknown-linux-gnu/bin
+          python3 -B bench/gate/aarch64-calls.py "$tools/llvm-objdump" "$HOME/.cache/leap/native/objects"
       - name: The smoke project
         run: |
           ln -s "$HOME/deps/leap/set" "$HOME/code/leap-scratch/deps/leap/$(python3 -B bench/leapmeta-key.py dir HEAD)"
@@ -139,6 +150,12 @@ jobs:
             ~/deps/*/build/status.jsonl
             ~/deps/leap-work/leapmeta/build/status.jsonl
           retention-days: 14
+  set-arm64:
+    name: Linux ARM64 / Lean core from source
+    needs: checks-arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    steps: *set-steps
   set-macos:
     name: macOS arm64 / Lean core from source
     needs: checks-macos
@@ -218,6 +235,12 @@ jobs:
           name: mathlib-log-${{ runner.os }}-${{ runner.arch }}
           path: ${{ runner.temp }}/mathlib.log
           retention-days: 14
+  mathlib-arm64:
+    name: Linux ARM64 / Mathlib from source
+    needs: set-arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    steps: *mathlib-steps
   mathlib-macos:
     name: macOS arm64 / Mathlib from source
     needs: set-macos
@@ -231,30 +254,36 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write
-    steps:
+    steps: &publish-steps
       - *checkout
       - *machine
       - uses: *download
         with:
-          name: set-Linux-X64
+          name: set-Linux-${{ runner.arch }}
           path: ${{ runner.temp }}
       - uses: *download
         with:
-          name: mathlib-Linux-X64
+          name: mathlib-Linux-${{ runner.arch }}
           path: ${{ runner.temp }}
       - name: Put the license texts beside Leap
         run: |
           version=$(sed 's/.*:v//' leap/lean-meta/lean-toolchain)
-          name=$version-${GITHUB_SHA::10}-linux-x86_64
+          case "$RUNNER_ARCH/$(uname -m)" in
+            X64/x86_64) arch=x86_64 ;;
+            ARM64/aarch64) arch=aarch64 ;;
+            *) echo "Unexpected Linux architecture: $RUNNER_ARCH/$(uname -m)" >&2; exit 1 ;;
+          esac
+          name=$version-${GITHUB_SHA::10}-linux-$arch
           root=$RUNNER_TEMP/leap-$name
           mkdir "$root" "$RUNNER_TEMP/out"
           zstd -dc "$RUNNER_TEMP/set.tar.zst" | tar -C "$root" -xf -
-          python3 -B - "$root" "$HOME/.elan/toolchains/leanprover--lean4---v$version" <<'PY'
+          python3 -B - "$root" "$HOME/.elan/toolchains/leanprover--lean4---v$version" "$arch-unknown-linux-gnu" <<'PY'
           import json, shutil, subprocess, sys
           from pathlib import Path
           sys.path.insert(0, "release")
           import licenses
-          root, stock = map(Path, sys.argv[1:])
+          root, stock = map(Path, sys.argv[1:3])
+          target = sys.argv[3]
           def rust(*cmd):
               return subprocess.run(cmd, cwd="leap", stdout=subprocess.PIPE, text=True, check=True).stdout
           for name in ("LICENSE", "NOTICE"):
@@ -268,7 +297,7 @@ jobs:
               shutil.copyfile(docs / name, third / "rust" / name)
           shutil.copytree(docs / "licenses", third / "rust/licenses")
           crates = licenses.linked(json.loads(rust("cargo", "metadata", "--locked", "--format-version", "1",
-                                                   "--filter-platform", "x86_64-unknown-linux-gnu")))
+                                                   "--filter-platform", target)))
           rows = licenses.crates({"leap": crates}, third / "crates")
           (third / "README.md").write_text("The Rust crates linked into leap-elab, unmodified:\n\n"
                                            "| Crate | Version | License | Linked into | Source |\n|---|---|---|---|---|\n" + rows)
@@ -285,6 +314,18 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           tag=$version-builds
-          gh release view "$tag" > /dev/null 2>&1 || gh release create "$tag" --prerelease --title "Leap for Lean $version, unofficial builds" --notes \
-            "Builds of this fork's maintenance branch lean-${version%.*} for Linux x86-64, made by its GitHub checks. Each file's name has the commit it was built from. leap-* holds leap-elab, its native library, the verified toolchain set and the license texts. mathlib-* holds all of Mathlib compiled by that same leap-elab, to unpack into ~/.cache/leap. It serves no other build of Leap. SHA256SUMS-* has the checksums."
+          # The other architecture can create the shared release between view and create.
+          if ! gh release view "$tag" > /dev/null 2>&1; then
+            gh release create "$tag" --prerelease --target "$GITHUB_SHA" --title "Leap for Lean $version, unofficial builds" --notes \
+              "Linux builds of lean-${version%.*}. Match the commit and architecture in both filenames. The leap archive contains leap-elab, its native library, the verified toolchain set and license texts. Unpack the matching mathlib archive into ~/.cache/leap. Each pair has a SHA256SUMS file." \
+              || gh release view "$tag" > /dev/null
+          fi
           gh release upload "$tag" --clobber "$RUNNER_TEMP"/out/*
+  publish-arm64:
+    name: Publish Linux ARM64 downloads
+    needs: mathlib-arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps: *publish-steps

@@ -62,21 +62,23 @@ python3 bench/check-mathlib.py /path/to/mathlib
 
 ## Checks on GitHub
 
-[The port workflow](.github/workflows/port.yml) runs Linux x86-64 and Apple Silicon macOS
-jobs in parallel on a push to this branch, except for Markdown-only changes. Each platform
+[The port workflow](.github/workflows/port.yml) runs native Linux x86-64, Linux ARM64 and
+Apple Silicon macOS jobs in parallel on a push to this branch, except for Markdown-only changes. Each platform
 checks Rust and the generated bindings, compares Lean core and LeapMeta with the reference
 build, runs the smoke project and builds all of [the pinned Mathlib](bench/check-mathlib.py).
-If one platform fails, the other can finish. A newer push supersedes the earlier run on this branch.
+Linux ARM64 also checks the native library's AArch64 calls. A newer push supersedes the earlier run on this branch.
 
 | Platform | Toolchain artifact | Compiled Mathlib artifact |
 | --- | --- | --- |
 | Linux x86-64 | `set-Linux-X64` | `mathlib-Linux-X64` |
+| Linux ARM64 | `set-Linux-ARM64` | `mathlib-Linux-ARM64` |
 | macOS Apple Silicon | `set-macOS-ARM64` | `mathlib-macOS-ARM64` |
 
-The workflow publishes the Linux downloads on `4.33.1-builds` once the Linux checks,
-core build, smoke project and Mathlib build pass. A queued, cancelled or failed macOS
-job leaves Linux publication unaffected. The macOS jobs still report their results
-in Actions and keep their artifacts for 14 days.
+Each Linux architecture publishes its own Leap and Mathlib archives and checksums to
+`4.33.1-builds` after its own checks pass. Files for Intel and AMD use `linux-x86_64`.
+Files for 64-bit ARM Linux use `linux-aarch64`. Neither Linux job waits for the other
+architecture or for macOS. The macOS jobs report their results in Actions and keep
+their artifacts for 14 days.
 Use the toolchain and Mathlib from the same commit and platform. Unpack the compiled
 Mathlib archive into `~/.cache/leap` and check out the matching Mathlib and dependency
 sources before building a project with that Leap.
