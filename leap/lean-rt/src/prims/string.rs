@@ -507,21 +507,6 @@ crate::prim! {
         Ok(Obj::of_slice(s.borrow().bytes()))
     }
 }
-crate::prim! {
-    /// `String.markLinear`.
-    pub(crate) fn s_mark_linear(rt, s: Obj<Str>) -> Obj<Str> {
-        rt.observe_str(s.borrow().addr());
-        Ok(s.mark_linear())
-    }
-}
-crate::prim! {
-    /// `String.propagateMark (src : @& String) (dst)`: `dst`, marked linear when `src` is.
-    pub(crate) fn s_propagate_mark(rt, src: Ref<Str>, dst: Obj<Str>) -> Obj<Str> {
-        rt.observe_str(src.addr());
-        rt.observe_str(dst.borrow().addr());
-        Ok(dst.propagate_mark(src))
-    }
-}
 
 /// A `String.Slice`'s bytes: fields `str`, `startInclusive` and `endExclusive`.
 fn slice_bytes<'a>(s: Ref<'a>) -> &'a [u8] {
@@ -557,30 +542,6 @@ crate::prim! {
     /// `ByteSlice.beq (a b : @& ByteSlice)`.
     pub(crate) fn byteslice_eq(rt, a: Ref, b: Ref) -> bool {
         Ok(a.same(b) || byteslice_bytes(a) == byteslice_bytes(b))
-    }
-}
-crate::prim! {
-    /// `ByteArray.markLinear`.
-    pub(crate) fn ba_mark_linear(rt, a: Obj<ByteArray>) -> Obj<ByteArray> {
-        Ok(a.mark_linear())
-    }
-}
-crate::prim! {
-    /// `ByteArray.propagateMark (src : @& ByteArray) (dst)`.
-    pub(crate) fn ba_propagate_mark(rt, src: Ref<ByteArray>, dst: Obj<ByteArray>) -> Obj<ByteArray> {
-        Ok(dst.propagate_mark(src))
-    }
-}
-crate::prim! {
-    /// `FloatArray.markLinear`.
-    pub(crate) fn fa_mark_linear(rt, a: Obj<FloatArray>) -> Obj<FloatArray> {
-        Ok(a.mark_linear())
-    }
-}
-crate::prim! {
-    /// `FloatArray.propagateMark (src : @& FloatArray) (dst)`.
-    pub(crate) fn fa_propagate_mark(rt, src: Ref<FloatArray>, dst: Obj<FloatArray>) -> Obj<FloatArray> {
-        Ok(dst.propagate_mark(src))
     }
 }
 crate::prim! {

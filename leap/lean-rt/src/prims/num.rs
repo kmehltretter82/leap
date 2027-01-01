@@ -88,19 +88,6 @@ fn nat_pow_slow(x: BigInt, y: BigInt) -> BigInt {
 nat2!(nat_shiftl, nat_shiftl_fast, nat_shiftl_slow);
 nat2!(nat_pow, nat_pow_fast, nat_pow_slow);
 crate::prim! {
-    /// `Nat.powMod (b e m : @& Nat)`: `b ^ e % m`, which is `b ^ e` when `m = 0`.
-    pub(crate) fn nat_powmod(rt, b: Ref<Nat>, e: Ref<Nat>, m: Ref<Nat>) -> Obj<Nat> {
-        let (b, m) = (b.big(), m.big());
-        if m.is_zero() {
-            let Some(e) = e.small() else {
-                return crate::interp::trap("Nat.pow exponent is too big");
-            };
-            return Ok(Obj::<Nat>::of_big(num_traits::pow(b, e)));
-        }
-        Ok(Obj::<Nat>::of_big(b.modpow(&e.big(), &m)))
-    }
-}
-crate::prim! {
     /// `strictAnd`: both arguments evaluated.
     pub(crate) fn strict_and(rt, x: u8, y: u8) -> bool {
         Ok(x != 0 && y != 0)
