@@ -98,7 +98,8 @@ pub struct Conv {
     last_projection: Option<Projection>,
     /// Children of a tactic use its after context, up to another tactic or command context.
     tactic_roots: Option<TacticRoots>,
-    stxs: FxHashMap<(usize, crate::syntax::Info), Obj<lean::Syntax>>,
+    /// The identifiers and atoms that have information of their own.
+    leaves: FxHashMap<(usize, crate::syntax::Info), Obj<lean::Syntax>>,
     elaborators: FxHashMap<(u8, u32), Obj<lean::Name>>,
     /// Lean objects (terms, levels, local contexts) of Lean code's trees, by address, as materialized; the keys
     /// are held too, so that their addresses are not reused while the conversion runs.
@@ -400,7 +401,7 @@ impl Conv {
             raw_lctxs: Default::default(), tactic_history: History::default(),
             tactic_contexts: Default::default(), pending_contexts: Vec::new(), pending_frozen: Vec::new(), last_projection: None,
             tactic_roots: None,
-            stxs: Default::default(), elaborators: Default::default(), lean_levels: Default::default(), lean_exprs: Default::default(), lean_recorded_levels: Default::default(), lean_recorded_exprs: Default::default(), lean_mctxs: Default::default(), lean_lctxs: Default::default(),
+            leaves: Default::default(), elaborators: Default::default(), lean_levels: Default::default(), lean_exprs: Default::default(), lean_recorded_levels: Default::default(), lean_recorded_exprs: Default::default(), lean_mctxs: Default::default(), lean_lctxs: Default::default(),
             mvars: Vec::new(), mvars_seen: Default::default(), lmvars: Vec::new(), lmvars_seen: Default::default(),
             tactic_unrecorded: Default::default(), recorded_levels: Default::default(),
             recorded_todo: Vec::new(), recorded_level_todo: Vec::new(),
@@ -891,43 +892,11 @@ impl Conv {
         Ok(l)
     }
 
-    /// Native syntax as Lean's, a subtree converted once.
+    /// Native syntax as Lean's, a subtree converted once: the nodes along with the rest of the command's syntax.
     fn syntax<C: Core>(&mut self, rt: &mut Rt<H<C>>, s: &Syntax) -> Obj<lean::Syntax> {
-        use crate::syntax::Node;
+        if matches!(&*s.0, crate::syntax::Node::Node(..)) { return syntax::to_lean_owned(&mut rt.host, s); }
         let key = (std::sync::Arc::as_ptr(&s.0) as usize, s.1);
-        if let Some(o) = self.stxs.get(&key) {
-            return o.clone();
-        }
-        let o = match &*s.0 {
-            Node::Missing => Obj::<lean::Syntax>::missing(),
-            Node::Node(k, args) => {
-                let mut xs: smallvec::SmallVec<[Obj<lean::Syntax>; 8]> = smallvec::SmallVec::with_capacity(args.len());
-                for a in args {
-                    xs.push(self.syntax(rt, a));
-                }
-                let info = parser::encode_info(rt.host.source.borrow(), s.1);
-                Obj::<lean::Syntax>::node(info, syntax::lean_name_owned(&mut rt.host, *k), Obj::array_of(xs.into_iter()))
-            }
-            Node::Atom(v) => {
-                let info = parser::encode_info(rt.host.source.borrow(), s.1);
-                Obj::<lean::Syntax>::atom(info, Obj::string_of(v))
-            }
-            Node::Ident(n, meta) => {
-                let info = parser::encode_info(rt.host.source.borrow(), s.1);
-                let sub = if let Some(text) = meta.raw_val() {
-                    Obj::<lean::SubstringRaw>::new(Obj::string_of(text), Obj::small(0), Obj::small(text.len()))
-                } else {
-                    match s.1 {
-                        crate::syntax::Info::Orig { pos, end, .. } => parser::substring(rt.host.source.borrow(), pos, end),
-                        _ => syntax::ident_raw(&mut rt.host, *n),
-                    }
-                };
-                let val = syntax::lean_name_owned(&mut rt.host, *n);
-                Obj::<lean::Syntax>::ident(info, sub, val, parser::encode_preresolved(&mut rt.host, meta.pre()))
-            }
-        };
-        self.stxs.insert(key, o.clone());
-        o
+        self.leaves.entry(key).or_insert_with(|| syntax::to_lean_owned(&mut rt.host, s)).clone()
     }
 
     fn elaborator<C: Core>(&mut self, rt: &mut Rt<H<C>>, e: Elaborator) -> R<Obj<lean::Name>> {
