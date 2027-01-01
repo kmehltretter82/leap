@@ -39,6 +39,7 @@ leap/src/elab/lean_meta.rs	IMPORTS	per-thread	-	target dependency import roots c
 leap/src/elab/lean_meta.rs	INHERITED	per-thread	-	count of zygote-inherited images and mapped build regions set once at lane fork time
 leap/src/elab/lean_meta.rs	INHERITED_EXTERNS	per-thread	-	count of zygote-inherited externs_reached entries set once at lane fork time
 leap/src/elab/lean_meta.rs	LOG_EPOCH	per-thread	-	current constants epoch for the module's append-only RECORDS log; synchronized with env::select_epoch
+leap/src/elab/lean_meta.rs	PARSER_FT_CACHE_DIR	per-thread	-	dependency snapshot directory for caching decoded ParserDescr FirstTokens configured before meta-layer load; read-only during elaboration
 leap/src/elab/lean_meta.rs	PROGRAM_ROOTS	per-thread	-	--run-main static import roots configured before runtime start; read-only during execution
 leap/src/elab/lean_meta.rs	RECORDS	per-thread	-	module-level persistent extension record log; shared across tasks in the module (temporarily viewed read-only during synchronous message formatting)
 leap/src/elab/lean_meta.rs	RECORD_REVISION	per-thread	-	monotonic revision counter for the module's extension record log
