@@ -1,4 +1,4 @@
-name: Retry 4.35 Mac runner shortages
+name: Retry Mac runner shortages
 on:
   schedule:
     - cron: '17 */6 * * *'
@@ -9,6 +9,10 @@ permissions:
 jobs:
   retry:
     if: github.repository == 'kmehltretter82/leap'
+    strategy:
+      fail-fast: false
+      matrix:
+        workflow: [mac-435.yml, mac-434.yml, mac-433.yml]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -16,7 +20,8 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
-      - run: python3 -B .github/scripts/retry-mac-435.py
+      - run: python3 -B .github/scripts/retry-mac.py "$MAC_WORKFLOW"
         env:
+          MAC_WORKFLOW: ${{ matrix.workflow }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

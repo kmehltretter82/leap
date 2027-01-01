@@ -1,0 +1,43 @@
+name: Leap 4.34 for Apple Silicon
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mac-434
+  cancel-in-progress: false
+jobs:
+  release:
+    name: Find the published Linux revision
+    if: github.repository == 'kmehltretter82/leap' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      revision: ${{ steps.tag.outputs.revision }}
+    steps:
+      - id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag=4.34-0.20
+          revision=$(gh api "repos/{owner}/{repo}/commits/$tag" --jq .sha)
+          test "$revision" = bff0821e1d0abb9b492e9c81a5af5731a913dfb5
+          gh release view "$tag" --json assets --jq '.assets[].name' > release-files.txt
+          grep -Eq '^mathlib-4\.34-0\.20-linux-(x86_64|aarch64)\.tar\.zst$' release-files.txt
+          if grep -Fqx "mathlib-$tag-darwin-aarch64.tar.zst" release-files.txt &&
+             grep -Fqx "leap-$tag-darwin-aarch64.tar.zst" release-files.txt; then
+            echo "Apple Silicon downloads already exist."
+            exit 0
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+  mac:
+    name: Apple Silicon
+    needs: release
+    if: needs.release.outputs.revision != ''
+    permissions:
+      contents: write
+    uses: kmehltretter82/leap/.github/workflows/port-build.yml@bff0821e1d0abb9b492e9c81a5af5731a913dfb5
+    with:
+      revision: ${{ needs.release.outputs.revision }}
+      runner: macos-15

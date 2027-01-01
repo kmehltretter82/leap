@@ -1,9 +1,9 @@
-"""Retry only an unassigned Mac job from the latest manual 4.35 release build."""
+"""Retry only an unassigned Mac job from the latest manual release build on one Lean line."""
 from datetime import datetime, timedelta, timezone
 import json
 import subprocess
+import sys
 
-WORKFLOW = "mac-435.yml"
 WEEK = timedelta(days=7)
 MAC_STEPS = {"Rust checks and bindings", "Lean core from source", "Mathlib from source"}
 
@@ -24,8 +24,8 @@ def eligible(run, now):
             and 1 <= run["run_attempt"] <= 28)
 
 
-def latest():
-    runs = api(f"actions/workflows/{WORKFLOW}/runs?branch=main&event=workflow_dispatch&per_page=1")
+def latest(workflow):
+    runs = api(f"actions/workflows/{workflow}/runs?branch=main&event=workflow_dispatch&per_page=1")
     return next(iter(runs["workflow_runs"]), None)
 
 
@@ -47,8 +47,8 @@ def candidate(run):
     return None
 
 
-def main():
-    run = latest()
+def main(workflow):
+    run = latest(workflow)
     if not run or not eligible(run, datetime.now(timezone.utc)):
         print("No recent manual run needs a retry.")
         return
@@ -57,7 +57,7 @@ def main():
         print("No unassigned job with a confirmed Mac capacity cancellation.")
         return
     # Another dispatch or manual rerun supersedes this attempt.
-    current = latest()
+    current = latest(workflow)
     if (current and current["id"] == run["id"] and current["run_attempt"] == run["run_attempt"]
             and eligible(current, datetime.now(timezone.utc))):
         print(f"Retrying Mac job {job} from run {run['id']}, attempt {run['run_attempt']}")
@@ -65,4 +65,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) != 2 or sys.argv[1] not in ("mac-435.yml", "mac-434.yml", "mac-433.yml"):
+        raise SystemExit("Expected the name of a Mac release workflow")
+    main(sys.argv[1])
