@@ -593,3 +593,5 @@ IO.FS.readBinFile as io_fs_read_bin_file
 Leap.addBuiltinParser as add_builtin_parser
 Leap.nativeInitOrder as native_init_order
 Leap.extraConstNames as extra_const_names
+Leap.constTrie as const_trie
+Leap.extraConstTrie as extra_const_trie

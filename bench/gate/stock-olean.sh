@@ -12,7 +12,8 @@
 #               definition's value; `binder`: whether two hidden binders of a definition's value have the same name; `compiled`: the order of the names in the
 #               module's compiled code) gives the importer its new
 #               value, over stock's build (B `stock`) and over leap's (`own`; a mark isn't in those)
-#               The project's own build also fails if macros in the attributes of definitions make a name twice
+#               The project's own build also fails if macros in the attributes of definitions make a name twice, or if an importer is
+#               told another module of a name in compiled code than Lean tells it (Names, Twins)
 #   observed-overlaps  an importer sees an imported matcher's overlaps in the same order over its artifact and in the process that built it
 #   mix-undefined  a call no import defines, one of a declaration with no compiled code (LEAP_TEST_IR_USE), ones of
 #                  functions stock's build of the import has no compiled code of (LEAP_TEST_STOCK_IR_DROP), and ones

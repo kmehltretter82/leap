@@ -57,6 +57,21 @@ elab "knows_private " mod:ident n:ident : term => do
   let found := (← Lean.getEnv).getModuleIdxFor? (Lean.mkPrivateNameCore mod.getId n.getId)
   return Lean.mkNatLit (if found.isSome then 1 else 0)
 
+/-- Fails unless `name` is known to be of the module `own` in the view of the file itself, and of `exported` in the exported one. -/
+def expect_module (name : Lean.Name) (own exported : Option Lean.Name) : Lean.Elab.Command.CommandElabM Unit := do
+  for (exporting, expected) in [(false, own), (true, exported)] do
+    let env := (← Lean.getEnv).setExporting exporting
+    let found := (env.getModuleIdxFor? name).map (env.header.moduleNames[·.toNat]!)
+    unless found == expected && env.isImportedConst name == expected.isSome do
+      Lean.throwError "{repr name}, exporting {exporting}: of {found}, not {expected}; imported: {env.isImportedConst name}"
+
+/-- Fails unless the tree of the names in `mod`'s compiled code has `name`, or hasn't it if `has` is false. -/
+def expect_tree (mod name : Lean.Name) (has : Bool) : Lean.Elab.Command.CommandElabM Unit := do
+  let env ← Lean.getEnv
+  let some i := env.getModuleIdx? mod | Lean.throwError "no module {mod}"
+  let some tree := env.header.moduleData[i.toNat]!.extraConstTrie? | Lean.throwError "{mod} has no tree of its compiled names"
+  unless (tree.find? name).isSome == has do Lean.throwError "{name} in the tree of {mod}: {!has}"
+
 initialize freshNames : IO.Ref (Array Lean.Name) ← IO.mkRef #[]
 
 syntax (name := freshName) "fresh_name " ident : attr

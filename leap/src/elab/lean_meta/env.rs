@@ -258,52 +258,53 @@ fn ir_name_key(name: &[u8]) -> IrNameKey {
     hash.as_bytes()[..16].try_into().expect("blake3 16-byte prefix")
 }
 
-fn ir_name_key_ref(orig_n: Ref<'_>) -> IrNameKey {
-    let mut n = orig_n;
+fn ir_name_key_ref(n: Ref<'_>) -> IrNameKey { ir_name_key(&code_name_text(n)) }
+
+/// The name `n` (borrowed) of a piece of compiled code as artifacts spell it (`ModuleData.ir_decls`): its components joined by dots, one that
+/// could be read otherwise in `«…»` ([`push_code_name_part`]), so that no two names have the same text.
+pub(crate) fn code_name_text(mut n: Ref<'_>) -> smallvec::SmallVec<[u8; 256]> {
     let mut parts: smallvec::SmallVec<[Ref<'_>; 16]> = smallvec::SmallVec::new();
     while !n.is_scalar() {
         parts.push(n);
         n = n.field(0);
     }
-    if parts.is_empty() {
-        return ir_name_key(b"[anonymous]");
-    }
-    // Hash the whole dotted spelling at once. Feeding the hasher two short slices
-    // per component dominates lookup of the compiler's deeply nested names.
-    let mut text = smallvec::SmallVec::<[u8; 256]>::new();
-    let mut num_buf = [0u8; 24];
-    for (idx, part) in parts.into_iter().rev().enumerate() {
-        if idx > 0 {
-            text.push(b'.');
-        }
-        match part.obj_tag() {
-            1 => {
-                text.extend_from_slice(part.field(1).bytes());
-            }
-            2 => {
-                let k = part.field(1);
-                if let Some(v) = k.downcast::<lean_rt::view::Nat>().ok().and_then(|v| v.to_machine()) {
-                    let mut x: usize = v;
-                    let mut pos = num_buf.len();
-                    if x == 0 {
-                        pos -= 1;
-                        num_buf[pos] = b'0';
-                    } else {
-                        while x > 0 {
-                            pos -= 1;
-                            num_buf[pos] = b'0' + (x % 10) as u8;
-                            x /= 10;
-                        }
-                    }
-                    text.extend_from_slice(&num_buf[pos..]);
-                } else {
-                    return ir_name_key(name_text(orig_n).as_bytes());
-                }
-            }
-            _ => {}
+    let mut text = smallvec::SmallVec::new();
+    for (k, part) in parts.into_iter().rev().enumerate() {
+        if k > 0 { text.push(b'.'); }
+        if part.obj_tag() == 1 { push_code_name_part(&mut text, part.field(1).bytes()); continue; }
+        let number = part.field(1).downcast::<lean_rt::view::Nat>().expect("a name's number");
+        match number.to_machine::<u64>() {
+            Some(number) => text.extend_from_slice(itoa(number, &mut [0; 20])),
+            None => text.extend_from_slice(number.big().to_string().as_bytes()),
         }
     }
-    ir_name_key(&text)
+    text
+}
+
+/// Append a name's component that is a string: as it is unless it is empty, a number, or has a dot or a `«`. In quotes, each `»` of it is doubled.
+fn push_code_name_part(text: &mut smallvec::SmallVec<[u8; 256]>, part: &[u8]) {
+    let [open, close] = ["«", "»"].map(str::as_bytes);
+    if !part.iter().all(u8::is_ascii_digit) && !part.contains(&b'.') && !part.windows(open.len()).any(|w| w == open) {
+        text.extend_from_slice(part);
+        return;
+    }
+    text.extend_from_slice(open);
+    for &byte in part {
+        text.push(byte);
+        if text.ends_with(close) { text.extend_from_slice(close); }
+    }
+    text.extend_from_slice(close);
+}
+
+/// The digits of `number`, in `digits`.
+fn itoa(mut number: u64, digits: &mut [u8; 20]) -> &[u8] {
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (number % 10) as u8;
+        number /= 10;
+        if number == 0 { return &digits[at..]; }
+    }
 }
 
 enum IrOwnerSlice<'a> {
@@ -370,8 +371,8 @@ impl IrOwners {
         self.own.get(&key).or_else(|| self.zygote.get(&key)).map(|&v| self.decode(v))
     }
 
-    fn insert(&mut self, name: &str, id: ModuleId) {
-        let key = ir_name_key(name.as_bytes());
+    fn insert(&mut self, name: &[u8], id: ModuleId) {
+        let key = ir_name_key(name);
         let existing = self.own.get(&key).or_else(|| self.zygote.get(&key)).copied();
         match existing {
             None => {
@@ -6740,7 +6741,7 @@ lean_rt::prim! {
         }
         let exporting = checked_env.exporting() && checked_env.is_module();
         realize::with_environment(rt, checked_env, |rt| {
-            Ok((lean_module_idx(rt, name)?.is_some() || lean_ir_self_matches(rt, name, exporting)) as u8)
+            Ok(current_module_idx(rt, name, exporting)?.is_some() as u8)
         })
     }
 }
@@ -6961,41 +6962,38 @@ fn lean_ir_self_matches<C: Core>(rt: &mut Rt<H<C>>, decl_name: Ref<'_>, exportin
 /// Lean's `getModuleIdxFor?` in the active import view. IR lookup and the
 /// public query must choose the same imported or local declaration.
 fn current_module_idx<C: Core>(rt: &mut Rt<H<C>>, decl_name: Ref<'_>, exporting: bool) -> R<Option<usize>> {
-    let mut k = match lean_module_idx(rt, decl_name)? {
-        Some(k) => k,
-        None => {
-            if lean_ir_self_matches(rt, decl_name, exporting) {
-                return Ok(Some(rt.host.exts.lean_ir_self.as_ref().expect("lean_ir_self").self_idx));
-            }
-            return Ok(None);
-        }
+    let Some(k) = lean_module_idx(rt, decl_name)? else {
+        return Ok(lean_ir_self_matches(rt, decl_name, exporting).then(|| rt.host.exts.lean_ir_self.as_ref().expect("lean_ir_self").self_idx));
     };
-    if exporting {
-        let c = super::syntax::native_name_ref(&mut rt.host, decl_name);
-        // Lean 4.37: `getModuleIdxFor?` reads `env.base.get env`. When exporting in a `module`
-        // file, `base.public.constants.map₁` holds only publicly imported constants, while
-        // `base.public.importedExtraConsts` holds `irData.extraConstNames` ([`shows_compiled_name`]).
-        let module = rt.elab().module;
-        let viewing = rt.host.elab_held().m.suspend_branch_view();
-        let in_consts = rt.host.elab_ref().m.module_of(c).is_some();
-        let is_pub = !in_consts || rt.host.elab_ref().m.contains_public(c);
-        if in_consts && is_pub {
-            let m = &rt.host.elab_ref().m;
-            let multi_holder = m.env().copies(c).is_some()
-                || m.env().unseen_index_of(c).is_some_and(|i| m.installed_modules().is_some_and(|ms| ms.has_adopted(i)));
-            if multi_holder
-                && let Some(h) = rt.host.exts.headers.get(&module.0)
-                && let Some(Some(pub_k)) = m.public_module_holder_pos(c, module, &h.by_native_module)
-            {
-                k = pub_k;
-            }
-        }
-        rt.host.elab_held().m.resume_branch_view(viewing);
-        if !is_pub {
-            return ir_owner(rt, module, decl_name, c, true);
-        }
+    if !exporting { return Ok(Some(k)); }
+    // Lean 4.37: `getModuleIdxFor?` reads `env.base.get env`. When exporting in a `module` file, `base.public.constants.map₁` holds only
+    // publicly imported constants, while `base.public.importedExtraConsts` is the private view's.
+    let c = super::syntax::native_name_ref(&mut rt.host, decl_name);
+    let module = rt.elab().module;
+    let viewing = rt.host.elab_held().m.suspend_branch_view();
+    let m = &rt.host.elab_ref().m;
+    let is_const = m.module_of(c).is_some();
+    let is_public = is_const && m.contains_public(c);
+    let held_by_several = is_public && (m.env().copies(c).is_some()
+        || m.env().unseen_index_of(c).is_some_and(|i| m.installed_modules().is_some_and(|ms| ms.has_adopted(i))));
+    let public = if held_by_several {
+        rt.host.exts.headers.get(&module.0).and_then(|h| m.public_module_holder_pos(c, module, &h.by_native_module)).flatten()
+    } else { None };
+    rt.host.elab_held().m.resume_branch_view(viewing);
+    // `k` is that of a name in compiled code.
+    if !is_const { return Ok(Some(k)); }
+    if !is_public || looks_like_codegen_name(decl_name) {
+        let in_code = ir_owner(rt, module, decl_name, c, true)?;
+        if in_code.is_some() || !is_public { return Ok(in_code); }
     }
-    Ok(Some(k))
+    Ok(Some(public.unwrap_or(k)))
+}
+
+/// `looksLikeCodegenName`: whether Lean looks for `n` (borrowed) among the names of compiled code before it does among the constants.
+fn looks_like_codegen_name(n: Ref<'_>) -> bool {
+    if n.is_scalar() || n.obj_tag() != 1 { return false; }
+    let part = n.field(1).bytes();
+    matches!(part, b"_boxed" | b"_redArg") || ["_closed_", "_lam_", "_elambda", "_cstage"].iter().any(|kind| part.starts_with(kind.as_bytes()))
 }
 
 /// The `ModuleIdx` of the module that declares constant `n` (a Lean name, borrowed) among the current module's
@@ -7342,29 +7340,47 @@ lean_rt::prim! {
     }
 }
 
+/// `getModuleIdxFor?` of `n` (a Lean name, borrowed, `c` natively) in module `module`'s own view: the position of the import that has it as a
+/// constant, or shows it among the names of its code ([`shows_compiled_name`]), which come first for a name that looks like one.
 fn module_idx_of<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, c: Name) -> R<Option<usize>> {
-    definer_position(rt, module, n, c, true)
+    imported(rt, module)?;
+    let codegen = looks_like_codegen_name(n);
+    if codegen && let Some(k) = ir_owner(rt, module, n, c, true)? { return Ok(Some(k)); }
+    if let Some(k) = constant_position(rt, module, c).flatten() { return Ok(Some(k)); }
+    if codegen { Ok(None) } else { ir_owner(rt, module, n, c, true) }
 }
 
-/// The position among module `module`'s imports of the one that defines `n` (a Lean name, borrowed, `c` natively): as a constant, or as a
-/// name of its code ([`ir_owner`]).
-fn definer_position<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, c: Name, shown: bool) -> R<Option<usize>> {
-    imported(rt, module)?;
-    // A constant: the position of the first of the module's imports, in its import order, that holds it
-    // (`finalizeImport`'s `const2ModIdx.insertIfNew` over the imports' constants), which for a constant several
-    // imports realized independently need not be the module that declared it first in the build.
+/// The position of the first of module `module`'s imports, in its import order, that holds the constant `c`
+/// (`finalizeImport`'s `const2ModIdx.insertIfNew` over the imports' constants), which for a constant several
+/// imports realized independently need not be the module that declared it first in the build; `Some(None)` for one of `module` itself.
+fn constant_position<C: Core>(rt: &mut Rt<H<C>>, module: Name, c: Name) -> Option<Option<usize>> {
     let positions = &rt.host.exts.headers[&module.0].by_native_module;
-    if let Some(res) = rt.host.elab_ref().m.module_holder_pos(c, module, positions) {
-        return Ok(res);
+    rt.host.elab_ref().m.module_holder_pos(c, module, positions)
+}
+
+/// The position among module `module`'s imports of the one whose compiled code defines function `n` (a Lean name, borrowed, `c` natively),
+/// whether or not Lean code is shown the name: what linking asks, unlike [`module_idx_of`].
+fn linked_position<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, c: Name) -> R<Option<usize>> {
+    imported(rt, module)?;
+    if looks_like_codegen_name(n) && let Some(k) = ir_owner(rt, module, n, c, false)? { return Ok(Some(k)); }
+    match constant_position(rt, module, c) {
+        Some(k) => Ok(k),
+        None => ir_owner(rt, module, n, c, false),
     }
-    ir_owner(rt, module, n, c, shown)
+}
+
+/// [`linked_position`] in the current module.
+fn linked_module_idx<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> R<Option<usize>> {
+    let module = rt.elab().module;
+    let c = super::syntax::native_name_ref(&mut rt.host, n);
+    linked_position(rt, module, n, c)
 }
 
 /// The position of the first of module `module`'s imports whose code has the name `n` (a Lean name, borrowed, `c` natively): a declaration made
 /// by the compiler, or one of an import loaded for its IR only. If `shown`, only the imports count in which Lean shows the
 /// name ([`shows_compiled_name`]).
 fn ir_owner<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, c: Name, shown: bool) -> R<Option<usize>> {
-    let mut first = build_ir_owner(rt, module, n, c, shown)?;
+    let mut first = build_ir_owner(rt, module, n, shown)?;
     for position in image_ir_owners(rt, module, n) {
         if first.is_none_or(|k| position < k) && (!shown || shows_compiled_name(rt, module, position, n)?) { first = Some(position); }
     }
@@ -7375,7 +7391,7 @@ fn ir_owner<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, c: Name, shown
 /// compiled code it is, whether or not `getModuleIdxFor?` shows it; none when no import has `f`.
 pub(crate) fn ir_definer<C: Core>(rt: &mut Rt<H<C>>, module: Name, f: Name) -> R<Option<Name>> {
     let n = super::syntax::lean_name_owned(&mut rt.host, f);
-    let Some(p) = definer_position(rt, module, n.borrow().erase(), f, false)? else { return Ok(None) };
+    let Some(p) = linked_position(rt, module, n.borrow().erase(), f)? else { return Ok(None) };
     Ok(rt.host.exts.headers[&module.0].by_native_module.iter().find_map(|(&m, &k)| (k == p).then_some(m)))
 }
 
@@ -7415,24 +7431,9 @@ pub fn is_build_constant<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_, lean::Name>) -> 
     }
 }
 
-/// Whether a native `Name` has a string component that makes dotted-string flattening ambiguous
-/// (empty, containing `.`, or all ASCII digits).
-fn has_ambiguous_dotted_component(names: &crate::name::Names, mut n: Name) -> bool {
-    while !n.is_anon() {
-        if let crate::name::Part::Str(sym) = names.part(n) {
-            let s = names.sym_str(sym);
-            if s.is_empty() || s.contains('.') || s.bytes().all(|b| b.is_ascii_digit()) {
-                return true;
-            }
-        }
-        n = names.prefix(n);
-    }
-    false
-}
-
 /// The position among module `module`'s imports of the first build module whose IR declares `n` (a Lean name,
 /// borrowed), and if `shown`, lets the module see it ([`shows_compiled_name`]).
-fn build_ir_owner<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, c: Name, shown: bool) -> R<Option<usize>> {
+fn build_ir_owner<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, shown: bool) -> R<Option<usize>> {
     if rt.host.exts.artifacts.ir_owners.is_empty() && !rt.host.exts.has_unresolved_ir_unknown() {
         return Ok(None);
     }
@@ -7442,29 +7443,10 @@ fn build_ir_owner<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, c: Name,
     }
     let Some(owners) = rt.host.exts.artifacts.ir_owners.get(key) else { return Ok(None) };
     let build_pos = &rt.host.exts.headers[&module.0].build_pos;
-    let mut candidates = smallvec::SmallVec::<[(ModuleId, usize); 1]>::new();
-    for &id in owners.as_slice() {
-        if let Some(&idx) = build_pos.get(&id) {
-            candidates.push((id, idx));
-        }
-    }
-    candidates.sort_unstable_by_key(|&(_, idx)| idx);
-    for (id, idx) in candidates {
-        if shown && !shows_compiled_name(rt, module, idx, n)? { continue; }
-        // Mapped IR always gets an exact name check. Only an unmapped owner
-        // needs to know whether the dotted spelling alone is ambiguous.
-        if rt.host.exts.artifacts.module_ir_entries.get(&id).is_none() {
-            if !has_ambiguous_dotted_component(&rt.elab().m.st_ref().names, c) {
-                return Ok(Some(idx));
-            }
-            ensure_module_ir_by_id(rt, id);
-            if rt.host.exts.artifacts.module_ir_entries.get(&id).is_none() {
-                return Ok(Some(idx));
-            }
-        }
-        if find_ir_decl_in_module(rt, id, n).is_some() {
-            return Ok(Some(idx));
-        }
+    let mut candidates: smallvec::SmallVec<[usize; 1]> = owners.as_slice().iter().filter_map(|id| build_pos.get(id).copied()).collect();
+    candidates.sort_unstable();
+    for position in candidates {
+        if !shown || shows_compiled_name(rt, module, position, n)? { return Ok(Some(position)); }
     }
     Ok(None)
 }
@@ -7718,6 +7700,15 @@ pub(super) fn module_data_field<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>, i: usize
     let ModuleDataView { source, private, root, .. } = rt.host.exts.module_data_views[k];
     let field = import_work(rt, |rt| -> R<Ref<'static>> {
     let field = match source {
+        // `ModuleData.setupTries`
+        _ if i == lean_rt::region::module_data::CONST_TRIE => {
+            let [names, constants] = [lean_rt::region::module_data::CONST_NAMES, lean_rt::region::module_data::CONSTANTS].map(|i| module_data_field(rt, o, i));
+            lean_rt::calls::const_trie(rt, names?.downcast().map_err(Trap)?, constants?.downcast().map_err(Trap)?)?.erase().persist()
+        }
+        _ if i == lean_rt::region::module_data::EXTRA_CONST_TRIE => {
+            let names = module_data_field(rt, o, lean_rt::region::module_data::EXTRA_CONST_NAMES)?;
+            lean_rt::calls::extra_const_trie(rt, names.downcast().map_err(Trap)?)?.erase().persist()
+        }
         ModuleDataSource::Build(m) | ModuleDataSource::Ir(m, _) => match i {
             lean_rt::region::module_data::IMPORTS => {
                 let modules = rt.elab().m.installed_modules().expect("installed module directory");
@@ -7769,14 +7760,11 @@ pub(super) fn module_data_field<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>, i: usize
                 }
                 module_data_entries(exts)
             }
-            lean_rt::region::module_data::CONST_TRIE | lean_rt::region::module_data::EXTRA_CONST_TRIE => Ref::scalar(0),
             _ => return Err(Trap(format!("ModuleData field {i}"))),
         },
         ModuleDataSource::Image(image) => match i {
             lean_rt::region::module_data::IMPORTS
-            | lean_rt::region::module_data::ENTRIES
-            | lean_rt::region::module_data::CONST_TRIE
-            | lean_rt::region::module_data::EXTRA_CONST_TRIE => root.field(i),
+            | lean_rt::region::module_data::ENTRIES => root.field(i),
             lean_rt::region::module_data::CONST_NAMES => {
                 let module = image_module(rt, image);
                 part_constant_names(rt, module, private)?.persist()
@@ -14028,8 +14016,8 @@ pub(super) fn provider_entries<C: Core>(rt: &mut Rt<H<C>>, definer: Name, ext: &
     Ok([false, true].map(|private| module_entries(rt, id, private, ext)))
 }
 
-/// The IR declaration named `n` (borrowed) from the imported precompiled build module that `env`'s
-/// `getModuleIdxFor?` identifies as its owner, using that module's canonical `Section::Ir`.
+/// The IR declaration named `n` (borrowed) from the imported precompiled build module that defines it in `env`
+/// ([`linked_module_idx`]), using that module's canonical `Section::Ir`.
 ///
 /// For `module`-system build files imported without `meta import`, `findInterpDecl` returns the
 /// duplicate copy (or opaque non-meta stub) compacted into `Section::Entries`, whereas
@@ -14046,7 +14034,7 @@ pub fn precompiled_build_ir_decl<C: Core>(
         return Ok(None);
     }
     let lookup = |rt: &mut Rt<H<C>>| -> R<Option<ModuleId>> {
-        let Some(k) = lean_module_idx(rt, n)? else {
+        let Some(k) = linked_module_idx(rt, n)? else {
             return Ok(None);
         };
         let module = rt.elab().module;
@@ -14077,17 +14065,12 @@ pub fn precompiled_build_ir_decl<C: Core>(
 /// Hash an [`lean_rt::native::encode_name`] byte slice into the same `IrNameKey` as [`ir_name_key_ref`].
 fn ir_name_key_encoded(bytes: &[u8]) -> IrNameKey {
     let (comps, _) = lean_rt::native::encoded_components(bytes);
-    if comps.is_empty() {
-        return ir_name_key(b"[anonymous]");
-    }
-    let mut text = smallvec::SmallVec::<[u8; 256]>::new();
-    for (idx, c) in comps.iter().enumerate() {
-        if idx > 0 {
-            text.push(b'.');
-        }
-        match c {
-            lean_rt::name::Comp::Str(s) => text.extend_from_slice(s.as_bytes()),
-            lean_rt::name::Comp::Num(k) => text.extend_from_slice(k.to_string().as_bytes()),
+    let mut text = smallvec::SmallVec::new();
+    for (k, part) in comps.iter().enumerate() {
+        if k > 0 { text.push(b'.'); }
+        match part {
+            lean_rt::name::Comp::Str(part) => push_code_name_part(&mut text, part.as_bytes()),
+            lean_rt::name::Comp::Num(number) => text.extend_from_slice(itoa(*number, &mut [0; 20])),
         }
     }
     ir_name_key(&text)
@@ -14610,7 +14593,7 @@ fn bind_isolated_closure_target_inner<C: Core>(rt: &mut Rt<H<C>>, g: u32, cur: N
         if rt.is_constant(f) && !starts_plugins {
             return Ok(true);
         }
-        if let Some(k) = lean_module_idx(rt, m.erase())? {
+        if let Some(k) = linked_module_idx(rt, m.erase())? {
             let src = rt.host.exts.headers.get(&cur.0).and_then(|h| h.srcs.get(k).copied());
             return Ok(match src {
                 Some((Src::Image(i), _)) => {
@@ -14638,7 +14621,7 @@ fn bind_isolated_closure_target_inner<C: Core>(rt: &mut Rt<H<C>>, g: u32, cur: N
         if let Some(found) = d.borrow().get() {
             return Ok(Some(found.to_owned()));
         }
-        if let Some(k) = lean_module_idx(rt, m.erase())?
+        if let Some(k) = linked_module_idx(rt, m.erase())?
             && let Some((src, _)) = rt.host.exts.headers.get(&cur.0).and_then(|h| h.srcs.get(k).copied())
         {
             match src {
@@ -14718,7 +14701,7 @@ fn index_ir_decls_owners<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId, part: &[(u16,
     let Some(ext_id) = rt.host.exts.artifacts.ext_names.get("Lean.IR.declMapExt") else { return };
     let Some(decls) = lookup_entry_part(part, ext_id) else { return };
     for k in 0..decls.array_size() {
-        let name = name_text(decls.array_get(k).field(0));
+        let name = code_name_text(decls.array_get(k).field(0));
         rt.host.exts.artifacts.ir_owners.insert(&name, id);
     }
     rt.host.exts.artifacts.owners_revision += 1;
@@ -15050,7 +15033,7 @@ fn install_pending_ir<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId, pending: Pending
             Some(decls) => {
                 if !decls.is_empty() {
                     for name in &decls {
-                        rt.host.exts.artifacts.ir_owners.insert(name, id);
+                        rt.host.exts.artifacts.ir_owners.insert(name.as_bytes(), id);
                     }
                     rt.host.exts.artifacts.owners_revision += 1;
                 }
@@ -17938,7 +17921,7 @@ fn is_imported_for_eval<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lea
     if id != 0 && rt.host.exts.realizations.active() != id && realize::context_module(rt, id) != rt.elab().module {
         return Ok(false);
     }
-    if current_module_idx(rt, n.erase(), false)?.is_some() {
+    if linked_module_idx(rt, n.erase())?.is_some() || lean_ir_self_matches(rt, n.erase(), false) {
         return Ok(true);
     }
     if let Some(self_id) = restored_current_module_id(rt) {
@@ -21509,8 +21492,8 @@ mod import_tests {
         exts.states.visible = None;
         exts.states.project = Shared::from(vec![(ModuleId(0), false)]);
         assert!(exts.cached_ir_decl(probe.borrow().erase(), None, None).unwrap().same(first));
-        exts.artifacts.ir_owners.insert("decl", ModuleId(0));
-        exts.artifacts.ir_owners.insert("decl", ModuleId(1));
+        exts.artifacts.ir_owners.insert(b"decl", ModuleId(0));
+        exts.artifacts.ir_owners.insert(b"decl", ModuleId(1));
         assert!(exts.cached_ir_decl(probe.borrow().erase(), None, None).is_none());
         assert!(exts.cached_ir_decl(probe.borrow().erase(), None, Some(ModuleId(0))).is_none());
         exts.build_ir_cache.clear();
@@ -21601,19 +21584,25 @@ mod import_tests {
     }
 
     #[test]
-    fn ir_owner_keys_match_dotted_declarations() {
+    fn compiled_names_have_texts_of_their_own() {
         use lean_rt::name::{anonymous, mk_num, mk_str};
-        let mut name = anonymous().to_owned();
-        assert_eq!(ir_name_key_ref(name.borrow().erase()), ir_name_key(b"[anonymous]"));
-        let mut text = String::new();
-        for i in 0..48 {
-            if i != 0 { text.push('.'); }
-            name = mk_num(name, i);
-            text.push_str(&i.to_string());
-            name = mk_str(name, "f.β");
-            text.push_str(".f.β");
-            assert_eq!(ir_name_key_ref(name.borrow().erase()), ir_name_key(text.as_bytes()));
+        let text = |n: &Obj<lean::Name>| String::from_utf8(code_name_text(n.borrow().erase()).to_vec()).unwrap();
+        let of = |parts: &[&str]| parts.iter().fold(anonymous().to_owned(), |n, part| mk_str(n, part));
+        let names = [
+            (anonymous().to_owned(), ""), (of(&[""]), "«»"), (of(&["P", "f"]), "P.f"), (of(&["P.f"]), "«P.f»"), (of(&["P", "", "f"]), "P.«».f"),
+            (mk_num(of(&["P"]), 3), "P.3"), (of(&["P", "3"]), "P.«3»"), (mk_num(of(&["P"]), u64::MAX), "P.18446744073709551615"),
+            (of(&["«P", "f»"]), "««P».f»"), (of(&["«P.f»"]), "««P.f»»»"), (of(&["a»", "b"]), "a».b"), (of(&["a».«b"]), "«a»».«b»"), (of(&["β", "x y"]), "β.x y"),
+        ];
+        for (name, expected) in &names { assert_eq!(text(name), *expected); }
+        let keys: std::collections::HashSet<IrNameKey> = names.iter().map(|(name, _)| ir_name_key_ref(name.borrow().erase())).collect();
+        assert_eq!(keys.len(), names.len());
+        for (name, _) in &names {
+            assert_eq!(ir_name_key_encoded(&lean_rt::native::encode_name(name.borrow())), ir_name_key_ref(name.borrow().erase()));
         }
+        // The number 2^80, which no machine word holds.
+        let big = mk_str(anonymous().to_owned(), "P");
+        let big = lean_rt::name::num_node(big, Obj::<lean_rt::view::Nat>::of_big(num_bigint::BigInt::from(1u8) << 80));
+        assert_eq!(text(&big), format!("P.{}", num_bigint::BigUint::from(1u8) << 80));
     }
 
     #[test]
@@ -21623,17 +21612,17 @@ mod import_tests {
         let k_a = ir_name_key(b"Foo.a");
         let k_b = ir_name_key(b"Foo.b");
         let k_c = ir_name_key(b"Foo.c");
-        owners.insert("Foo.a", ModuleId(1));
-        owners.insert("Foo.a", ModuleId(1)); // idempotent
-        owners.insert("Foo.b", ModuleId(2));
-        owners.insert("Foo.b", ModuleId(3));
+        owners.insert(b"Foo.a", ModuleId(1));
+        owners.insert(b"Foo.a", ModuleId(1)); // idempotent
+        owners.insert(b"Foo.b", ModuleId(2));
+        owners.insert(b"Foo.b", ModuleId(3));
         assert_eq!(owners.get(k_a).unwrap().as_slice(), &[ModuleId(1)]);
         assert_eq!(owners.get(k_b).unwrap().as_slice(), &[ModuleId(2), ModuleId(3)]);
 
         // Remove module 2 before fork.
         owners.remove_module(ModuleId(2));
         assert_eq!(owners.get(k_b).unwrap().as_slice(), &[ModuleId(3)]);
-        owners.insert("Foo.b", ModuleId(4));
+        owners.insert(b"Foo.b", ModuleId(4));
         assert_eq!(owners.get(k_b).unwrap().as_slice(), &[ModuleId(3), ModuleId(4)]);
 
         // Freeze for a forked lane: zygote maps become read-only and lane inserts shadow without mutating zygote.
@@ -21643,9 +21632,9 @@ mod import_tests {
         assert_eq!(owners.get(k_a).unwrap().as_slice(), &[ModuleId(1)]);
         assert_eq!(owners.get(k_b).unwrap().as_slice(), &[ModuleId(3), ModuleId(4)]);
 
-        owners.insert("Foo.a", ModuleId(5));
-        owners.insert("Foo.b", ModuleId(6));
-        owners.insert("Foo.c", ModuleId(7));
+        owners.insert(b"Foo.a", ModuleId(5));
+        owners.insert(b"Foo.b", ModuleId(6));
+        owners.insert(b"Foo.c", ModuleId(7));
         assert_eq!(owners.get(k_a).unwrap().as_slice(), &[ModuleId(1), ModuleId(5)]);
         assert_eq!(owners.get(k_b).unwrap().as_slice(), &[ModuleId(3), ModuleId(4), ModuleId(6)]);
         assert_eq!(owners.get(k_c).unwrap().as_slice(), &[ModuleId(7)]);

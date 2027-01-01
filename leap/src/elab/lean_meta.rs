@@ -14,7 +14,7 @@ pub(in crate::elab) use do_handlers::DoOp;
 mod env;
 pub(crate) mod emit_c;
 pub(crate) mod emit_ilean;
-pub(crate) use env::{EXTRA_CONST_NAMES_EXT, SPEC_CACHE_EXT, ignores_imported_entries};
+pub(crate) use env::{EXTRA_CONST_NAMES_EXT, code_name_text, SPEC_CACHE_EXT, ignores_imported_entries};
 #[cfg(test)]
 pub(crate) use env::split_entries;
 pub(crate) mod stock;
@@ -5510,7 +5510,7 @@ fn ir_summary(ir_root: Ref<'_>) -> (Vec<String>, Vec<String>) {
         .get("Lean.IR.declMapExt")
         .map_or_else(Vec::new, |&decls| {
             (0..decls.array_size())
-                .map(|k| lean_rt::name::to_string(decls.array_get(k).field(0).downcast().expect("IR declaration name")))
+                .map(|k| String::from_utf8(env::code_name_text(decls.array_get(k).field(0)).to_vec()).expect("a name's text"))
                 .collect()
         });
     (exts, decls)

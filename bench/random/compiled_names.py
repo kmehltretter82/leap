@@ -16,15 +16,17 @@ SUFFIXES = ['', '._boxed', '._boxed', '._redArg', '._redArg._boxed', '._lam_0', 
 
 PRELUDE = '''open Lean Elab Command
 META def shown (env : Environment) (n : Name) : String :=
+  let imported := if env.isImportedConst n then "imported" else "not imported"
   match env.getModuleIdxFor? n with
-  | some i => s!"{n} of {env.header.moduleNames[i.toNat]!}"
-  | none => s!"{n} of none"
+  | some i => s!"{n} of {env.header.moduleNames[i.toNat]!}, {imported}"
+  | none => s!"{n} of none, {imported}"
 local elab "#names " m:ident : command => do
   let env ← getEnv
   let some i := env.getModuleIdx? m.getId | logInfo m!"{m.getId} isn't imported"
   let data := env.header.moduleData[i.toNat]!
   let names := data.extraConstNames
-  logInfo <| "\\n".intercalate <| s!"{m.getId}: {names.size} names, {hash names}" :: (names.toList.take 50).map toString
+  let found := names.filter fun n => data.extraConstTrie?.any fun tree => (tree.find? n).isSome
+  logInfo <| "\\n".intercalate <| s!"{m.getId}: {names.size} names, {found.size} in the tree, {hash names}" :: (names.toList.take 50).map toString
 local elab "#owners " m:ident ns:str* : command => do
   let names := ns.toList.map fun (n : TSyntax `str) =>
     let n := n.getString

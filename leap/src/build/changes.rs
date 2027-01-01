@@ -378,7 +378,8 @@ pub(crate) fn changes(old: &Build, new: &Build, level: Level) -> Result<Changes,
     };
     // The printed names of the module's code, in the order of the table that has it, which is compared below.
     for (module, entries) in [(&old_module, &old_entries), (&new_module, &new_entries)] {
-        let printed: Vec<Value> = table(&entries[0], CODE[0]).into_iter().flat_map(elements).filter_map(key).map(|name| Value::String(lean_rt::name::to_string(name))).collect();
+        let printed: Vec<Value> = table(&entries[0], CODE[0]).into_iter().flat_map(elements).filter_map(key)
+            .map(|name| Value::String(String::from_utf8_lossy(&crate::elab::lean_meta::code_name_text(name.erase())).into_owned())).collect();
         if module.get("ir_decls").and_then(Value::as_array).map_or(&[][..], Vec::as_slice) != printed { return Err("the list of the module's code".into()); }
     }
     for field in old_module.keys().chain(new_module.keys()).collect::<BTreeSet<_>>() {
