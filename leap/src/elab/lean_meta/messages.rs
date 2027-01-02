@@ -562,6 +562,16 @@ pub(super) fn current_snapshot_tasks<C: Core>(rt: &mut Rt<MetaHost<C>>) -> Runti
     Ok(Obj::array_of(std::iter::empty()))
 }
 
+/// Whether `task`, a `SnapshotTask SnapshotTree`, and the tasks below it are done, or can't be before the open scope ends.
+fn is_settled<C: Core>(rt: &Rt<MetaHost<C>>, task: Ref<'_>) -> bool {
+    match lean_rt::tasks::try_result(task.field(3)) {
+        Ok(Some(tree)) => tree.field(1).as_array().expect("a snapshot's children").iter().all(|task| is_settled(rt, task)),
+        Ok(None) => lean_rt::tasks::completes_after_scope(rt, task.field(3)),
+        // One that failed says so when it is reported.
+        Err(_) => true,
+    }
+}
+
 /// The unreported messages of `task`, a `SnapshotTask SnapshotTree`, and of the tasks below it, as far as these are done.
 fn finished_messages(task: Ref<'_>, found: &mut Vec<Obj<LeanMsg>>) {
     // One that failed says so when it is reported.
@@ -582,6 +592,11 @@ pub(super) fn current<C: Core>(rt: &mut Rt<MetaHost<C>>) -> RuntimeResult<Obj<le
 pub(super) struct Resumed {
     messages: Obj<lean::MessageLog>,
     tasks: Obj<Tasks>,
+}
+
+impl Resumed {
+    pub(super) fn log(&self) -> Obj<lean::MessageLog> { self.messages.clone() }
+    pub(super) fn tasks(&self) -> Obj<Tasks> { self.tasks.clone() }
 }
 
 /// The message log and snapshot tasks Lean code running now starts from.
@@ -625,6 +640,8 @@ pub(super) fn run_frame<C: Core, T>(
     let caller = rt.host.sync.suspend();
     let floor = rt.elab().m.level_floor();
     let depth = rt.elab().m.mctx_depth();
+    // What reports isn't part of the elaboration, whose names it leaves.
+    let level_names = rt.elab().level_names.clone();
     let result = (|| {
         let ref_stx = syntax::to_lean_owned(&mut rt.host, reference);
         let epoch0 = rt.host.exts.newest_epoch();
@@ -636,6 +653,7 @@ pub(super) fn run_frame<C: Core, T>(
     })();
     rt.elab().m.set_mctx_depth(depth);
     rt.elab().m.set_level_floor(floor);
+    rt.elab().level_names = level_names;
     state::resume(rt, caller);
     result.unwrap_or_else(|t| Err(crate::meta::Ex::trap(t)))
 }
@@ -698,6 +716,37 @@ impl<C: Core> Elab<C> {
         })();
         drop(meta);
         reported.map_err(|Trap(t)| t)
+    }
+
+    /// Let the snapshot tasks that the command logged so far finish, and make what they gave last, before the state they work with
+    /// goes: the terms of their declaration, or the elaborator's while another works for the command's linters. One that nothing
+    /// can make go on yet stays as it is.
+    pub(in crate::elab) fn finish_logged_tasks(&mut self) {
+        if !self.has_task_logs() { return; }
+        let Some(mut meta) = Meta::enter(self) else { return };
+        let rt = &mut meta.rt;
+        let logged: Vec<Obj<Tasks>> = {
+            let elab = rt.elab();
+            std::iter::once(&elab.messages).chain(elab.task_logs.iter().map(|t| &t.log))
+                .filter_map(|log| log.snapshot_tasks.as_ref().map(|tasks| tasks.0.clone())).collect()
+        };
+        // What keeps a task from going on is an error where it is reported.
+        let _ = lean_rt::tasks::run_until(rt, |rt| logged.iter().all(|tasks| tasks.borrow().iter().all(|task| is_settled(rt, task))));
+        let mut failure = None;
+        for tasks in logged {
+            let lasting = match env::publish_value(rt, tasks.borrow()) {
+                Ok(lasting) => lasting,
+                Err(Trap(t)) => { failure.get_or_insert(t); continue }
+            };
+            let elab = rt.elab();
+            for log in std::iter::once(&mut elab.messages).chain(elab.task_logs.iter_mut().map(|t| &mut t.log)) {
+                if let Some(own) = &mut log.snapshot_tasks && own.0.borrow().same(tasks.borrow()) { own.0 = lasting.clone(); }
+            }
+        }
+        drop(meta);
+        if let Some(t) = failure {
+            self.log_exception(crate::meta::Ex::error(format!("keeping a logged task's result: {t}"))).expect("a plain error can be logged");
+        }
     }
 
     /// Whether one of the snapshot tasks in `tasks` is done and has an error.
@@ -1187,7 +1236,7 @@ fn render<C: Core>(
     let cap = msg.caption().as_str();
     let caption = (!cap.is_empty()).then(|| cap.to_owned());
     let lean = Some(LeanMessage { message: msg.to_owned(), environment: Some(environment.clone()).into() });
-    Ok(Rc::new(Message { severity, line, column, end, name, kind, caption, silent, flags, text: Default::default(), lean, reported }))
+    Ok(Rc::new(Message { severity, line, column, end, name, kind, caption, silent, flags, text: Default::default(), interactive: Default::default(), lean, reported }))
 }
 
 /// `Lean.MessageData.kind` (`Lean/Message.lean`): outermost `tagged` / `trace` name, unwrapping contexts.
@@ -1280,6 +1329,7 @@ fn extract_message_flags(message: Ref<'_, lean::BaseMessage<lean::MessageData>>)
 /// live environment it was logged in, which its environment objects read as they did then, as Lean's message keeps
 /// its environment value. A formatter that fails leaves its error as the text, as `messageText` does for an `IO` error.
 pub(super) fn render_texts<C: Core>(rt: &mut Rt<MetaHost<C>>) {
+    let form = rt.elab().message_form.clone();
     let unrendered: Vec<Rc<Message>> = rt.elab().messages.iter().filter(|m| m.text.get().is_none()).cloned().collect();
     for m in unrendered {
         let lean = m.lean.as_ref().expect("a message without text is Lean's");
@@ -1287,14 +1337,22 @@ pub(super) fn render_texts<C: Core>(rt: &mut Rt<MetaHost<C>>) {
         // Formatting can run code, so that each occurrence is formatted once.
         let early = &mut rt.elab().rendered_early;
         if let Some(at) = early.iter().position(|e| e.lean.as_ref().is_some_and(|e| e.message().same(lean.message()))) {
-            m.text.set(early.remove(at).text().to_owned()).expect("the message's text is unset");
+            let early = early.remove(at);
+            m.text.set(early.text().to_owned()).expect("the message's text is unset");
+            if let Some(interactive) = early.interactive.get() {
+                assert!(m.interactive.set(interactive.clone()).is_ok(), "the message is written once");
+            }
             continue;
         }
-        let text = environment.with(rt, |rt| lean_rt::calls::message_text(rt, lean.message.clone(), Erased));
-        let text = match text {
-            Ok(text) => text.borrow().as_str().to_owned(),
-            Err(Trap(e)) => e,
-        };
+        let text = environment.with(rt, |rt| match &form {
+            None => Ok(lean_rt::calls::message_text(rt, lean.message.clone(), Erased)?.borrow().as_str().to_owned()),
+            Some((file_map, widgets)) => {
+                let (interactive, text) = super::lsp_server::write_message(rt, file_map.borrow(), lean.message(), *widgets).map_err(Trap)?;
+                assert!(m.interactive.set(interactive).is_ok(), "the message is written once");
+                Ok(text)
+            }
+        });
+        let text = text.unwrap_or_else(|Trap(e)| e);
         m.text.set(text).expect("the message's text is unset");
     }
 }

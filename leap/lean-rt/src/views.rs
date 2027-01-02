@@ -13618,6 +13618,146 @@ impl Obj<FrameSpec> {
     pub fn into_mut(self) -> FrameSpecMut { FrameSpecMut(self.unshared_obj()) }
 }
 
+/// `Leap.SimpCallbackFrame`
+pub enum SimpCallbackFrame {}
+
+impl Shape for SimpCallbackFrame {
+    #[inline]
+    fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
+        match Ctor::of(o) {
+            Ctor::Heap { tag: 0, objs: 7, size } if size >= 64 => { todo.push::<Any>(o, 0); todo.push::<MetaSimpContext>(o, 1); todo.push::<MetaContext>(o, 2); todo.push::<CoreContext>(o, 3); todo.push::<MetaSimpState>(o, 4); todo.push::<MetaState>(o, 5); todo.push::<CoreState>(o, 6); Ok(()) }
+            c => Err(crate::verified::bad_shape("a Leap.SimpCallbackFrame", c)),
+        }
+    }
+}
+
+impl Erasable for SimpCallbackFrame {}
+
+impl<'a> Ref<'a, SimpCallbackFrame> {
+    /// `methods : Lean.Meta.Simp.MethodsRef`
+    #[inline(always)]
+    pub fn methods(self) -> Ref<'a, Any> { unsafe { self.obj_field(0, 7, 0) } }
+    /// `simp_context : Lean.Meta.Simp.Context`
+    #[inline(always)]
+    pub fn simp_context(self) -> Ref<'a, MetaSimpContext> { unsafe { self.obj_field(0, 7, 1) } }
+    /// `meta_context : Lean.Meta.Context`
+    #[inline(always)]
+    pub fn meta_context(self) -> Ref<'a, MetaContext> { unsafe { self.obj_field(0, 7, 2) } }
+    /// `core_context : Lean.Core.Context`
+    #[inline(always)]
+    pub fn core_context(self) -> Ref<'a, CoreContext> { unsafe { self.obj_field(0, 7, 3) } }
+    /// `simp_state : Lean.Meta.Simp.State`
+    #[inline(always)]
+    pub fn simp_state(self) -> Ref<'a, MetaSimpState> { unsafe { self.obj_field(0, 7, 4) } }
+    /// `meta_state : Lean.Meta.State`
+    #[inline(always)]
+    pub fn meta_state(self) -> Ref<'a, MetaState> { unsafe { self.obj_field(0, 7, 5) } }
+    /// `core_state : Lean.Core.State`
+    #[inline(always)]
+    pub fn core_state(self) -> Ref<'a, CoreState> { unsafe { self.obj_field(0, 7, 6) } }
+}
+
+impl Obj<SimpCallbackFrame> {
+    /// `Leap.SimpCallbackFrame.mk`
+    pub fn new(methods: Obj<Any>, simp_context: Obj<MetaSimpContext>, meta_context: Obj<MetaContext>, core_context: Obj<CoreContext>, simp_state: Obj<MetaSimpState>, meta_state: Obj<MetaState>, core_state: Obj<CoreState>) -> Self {
+        let mut o = Obj::ctor::<7>(0, [methods.erase_any(), simp_context.erase_any(), meta_context.erase_any(), core_context.erase_any(), simp_state.erase_any(), meta_state.erase_any(), core_state.erase_any()], 0);
+        unsafe { o.cast() }
+    }
+}
+
+/// A `Leap.SimpCallbackFrame.mk`, owned and exclusive: its fields are replaced, updated and set in place.
+pub struct SimpCallbackFrameMut(Obj<SimpCallbackFrame>);
+
+impl SimpCallbackFrameMut {
+    /// The value, borrowed.
+    #[inline(always)]
+    pub fn get(&self) -> Ref<'_, SimpCallbackFrame> { self.0.borrow() }
+    #[inline(always)]
+    pub fn into_obj(self) -> Obj<SimpCallbackFrame> { self.0 }
+    /// `methods : Lean.Meta.Simp.MethodsRef`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_methods(&mut self, v: Obj<Any>) -> Obj<Any> { unsafe { self.0.replace_field(0, v.erase_any()).cast() } }
+    /// `methods : Lean.Meta.Simp.MethodsRef`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_methods(&mut self, f: impl FnOnce(Obj<Any>) -> Obj<Any>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase_any()) } }
+    /// `methods : Lean.Meta.Simp.MethodsRef`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_methods<E>(mut self, f: impl FnOnce(Obj<Any>) -> Result<Obj<Any>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_methods(&mut self, v: Obj<Any>) { self.0.set_field(0, v.erase_any()) }
+    /// `simp_context : Lean.Meta.Simp.Context`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_simp_context(&mut self, v: Obj<MetaSimpContext>) -> Obj<MetaSimpContext> { unsafe { self.0.replace_field(1, v.erase_any()).cast() } }
+    /// `simp_context : Lean.Meta.Simp.Context`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_simp_context(&mut self, f: impl FnOnce(Obj<MetaSimpContext>) -> Obj<MetaSimpContext>) { unsafe { self.0.update_field(1, |old| f(old.cast()).erase_any()) } }
+    /// `simp_context : Lean.Meta.Simp.Context`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_simp_context<E>(mut self, f: impl FnOnce(Obj<MetaSimpContext>) -> Result<Obj<MetaSimpContext>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(1, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_simp_context(&mut self, v: Obj<MetaSimpContext>) { self.0.set_field(1, v.erase_any()) }
+    /// `meta_context : Lean.Meta.Context`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_meta_context(&mut self, v: Obj<MetaContext>) -> Obj<MetaContext> { unsafe { self.0.replace_field(2, v.erase_any()).cast() } }
+    /// `meta_context : Lean.Meta.Context`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_meta_context(&mut self, f: impl FnOnce(Obj<MetaContext>) -> Obj<MetaContext>) { unsafe { self.0.update_field(2, |old| f(old.cast()).erase_any()) } }
+    /// `meta_context : Lean.Meta.Context`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_meta_context<E>(mut self, f: impl FnOnce(Obj<MetaContext>) -> Result<Obj<MetaContext>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(2, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_meta_context(&mut self, v: Obj<MetaContext>) { self.0.set_field(2, v.erase_any()) }
+    /// `core_context : Lean.Core.Context`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_core_context(&mut self, v: Obj<CoreContext>) -> Obj<CoreContext> { unsafe { self.0.replace_field(3, v.erase_any()).cast() } }
+    /// `core_context : Lean.Core.Context`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_core_context(&mut self, f: impl FnOnce(Obj<CoreContext>) -> Obj<CoreContext>) { unsafe { self.0.update_field(3, |old| f(old.cast()).erase_any()) } }
+    /// `core_context : Lean.Core.Context`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_core_context<E>(mut self, f: impl FnOnce(Obj<CoreContext>) -> Result<Obj<CoreContext>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(3, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_core_context(&mut self, v: Obj<CoreContext>) { self.0.set_field(3, v.erase_any()) }
+    /// `simp_state : Lean.Meta.Simp.State`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_simp_state(&mut self, v: Obj<MetaSimpState>) -> Obj<MetaSimpState> { unsafe { self.0.replace_field(4, v.erase_any()).cast() } }
+    /// `simp_state : Lean.Meta.Simp.State`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_simp_state(&mut self, f: impl FnOnce(Obj<MetaSimpState>) -> Obj<MetaSimpState>) { unsafe { self.0.update_field(4, |old| f(old.cast()).erase_any()) } }
+    /// `simp_state : Lean.Meta.Simp.State`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_simp_state<E>(mut self, f: impl FnOnce(Obj<MetaSimpState>) -> Result<Obj<MetaSimpState>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(4, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_simp_state(&mut self, v: Obj<MetaSimpState>) { self.0.set_field(4, v.erase_any()) }
+    /// `meta_state : Lean.Meta.State`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_meta_state(&mut self, v: Obj<MetaState>) -> Obj<MetaState> { unsafe { self.0.replace_field(5, v.erase_any()).cast() } }
+    /// `meta_state : Lean.Meta.State`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_meta_state(&mut self, f: impl FnOnce(Obj<MetaState>) -> Obj<MetaState>) { unsafe { self.0.update_field(5, |old| f(old.cast()).erase_any()) } }
+    /// `meta_state : Lean.Meta.State`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_meta_state<E>(mut self, f: impl FnOnce(Obj<MetaState>) -> Result<Obj<MetaState>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(5, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_meta_state(&mut self, v: Obj<MetaState>) { self.0.set_field(5, v.erase_any()) }
+    /// `core_state : Lean.Core.State`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_core_state(&mut self, v: Obj<CoreState>) -> Obj<CoreState> { unsafe { self.0.replace_field(6, v.erase_any()).cast() } }
+    /// `core_state : Lean.Core.State`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_core_state(&mut self, f: impl FnOnce(Obj<CoreState>) -> Obj<CoreState>) { unsafe { self.0.update_field(6, |old| f(old.cast()).erase_any()) } }
+    /// `core_state : Lean.Core.State`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_core_state<E>(mut self, f: impl FnOnce(Obj<CoreState>) -> Result<Obj<CoreState>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(6, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_core_state(&mut self, v: Obj<CoreState>) { self.0.set_field(6, v.erase_any()) }
+}
+
+impl Obj<SimpCallbackFrame> {
+    /// The value, exclusive: itself when it is, else a copy sharing its fields.
+    pub fn into_mut(self) -> SimpCallbackFrameMut { SimpCallbackFrameMut(self.unshared_obj()) }
+}
+
 /// `Leap.Out`
 pub struct FrameOut<T0>(PhantomData<fn() -> (T0, )>);
 
@@ -41173,6 +41313,104 @@ impl<T0> Obj<BvTimedOut<T0>> {
     }
 }
 
+/// `Lean.Parser.InputContext`
+pub enum InputContext {}
+
+impl Shape for InputContext {
+    #[inline]
+    fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
+        match Ctor::of(o) {
+            Ctor::Heap { tag: 0, objs: 4, size } if size >= 40 => { todo.push::<Str>(o, 0); todo.push::<Str>(o, 1); todo.push::<FileMap>(o, 2); todo.push::<Nat>(o, 3); Ok(()) }
+            c => Err(crate::verified::bad_shape("a Lean.Parser.InputContext", c)),
+        }
+    }
+}
+
+impl Erasable for InputContext {}
+
+impl<'a> Ref<'a, InputContext> {
+    /// `input_string : String`
+    #[inline(always)]
+    pub fn input_string(self) -> Ref<'a, Str> { unsafe { self.obj_field(0, 4, 0) } }
+    /// `file_name : String`
+    #[inline(always)]
+    pub fn file_name(self) -> Ref<'a, Str> { unsafe { self.obj_field(0, 4, 1) } }
+    /// `file_map : Lean.FileMap`
+    #[inline(always)]
+    pub fn file_map(self) -> Ref<'a, FileMap> { unsafe { self.obj_field(0, 4, 2) } }
+    /// `end_pos : String.Pos.Raw`
+    #[inline(always)]
+    pub fn end_pos(self) -> Ref<'a, Nat> { unsafe { self.obj_field(0, 4, 3) } }
+}
+
+impl Obj<InputContext> {
+    /// `Lean.Parser.InputContext.mk'`
+    pub fn new(input_string: Obj<Str>, file_name: Obj<Str>, file_map: Obj<FileMap>, end_pos: Obj<Nat>) -> Self {
+        let mut o = Obj::ctor::<4>(0, [input_string.erase_any(), file_name.erase_any(), file_map.erase_any(), end_pos.erase_any()], 0);
+        unsafe { o.cast() }
+    }
+}
+
+/// A `Lean.Parser.InputContext.mk'`, owned and exclusive: its fields are replaced, updated and set in place.
+pub struct InputContextMut(Obj<InputContext>);
+
+impl InputContextMut {
+    /// The value, borrowed.
+    #[inline(always)]
+    pub fn get(&self) -> Ref<'_, InputContext> { self.0.borrow() }
+    #[inline(always)]
+    pub fn into_obj(self) -> Obj<InputContext> { self.0 }
+    /// `input_string : String`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_input_string(&mut self, v: Obj<Str>) -> Obj<Str> { unsafe { self.0.replace_field(0, v.erase_any()).cast() } }
+    /// `input_string : String`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_input_string(&mut self, f: impl FnOnce(Obj<Str>) -> Obj<Str>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase_any()) } }
+    /// `input_string : String`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_input_string<E>(mut self, f: impl FnOnce(Obj<Str>) -> Result<Obj<Str>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_input_string(&mut self, v: Obj<Str>) { self.0.set_field(0, v.erase_any()) }
+    /// `file_name : String`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_file_name(&mut self, v: Obj<Str>) -> Obj<Str> { unsafe { self.0.replace_field(1, v.erase_any()).cast() } }
+    /// `file_name : String`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_file_name(&mut self, f: impl FnOnce(Obj<Str>) -> Obj<Str>) { unsafe { self.0.update_field(1, |old| f(old.cast()).erase_any()) } }
+    /// `file_name : String`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_file_name<E>(mut self, f: impl FnOnce(Obj<Str>) -> Result<Obj<Str>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(1, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_file_name(&mut self, v: Obj<Str>) { self.0.set_field(1, v.erase_any()) }
+    /// `file_map : Lean.FileMap`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_file_map(&mut self, v: Obj<FileMap>) -> Obj<FileMap> { unsafe { self.0.replace_field(2, v.erase_any()).cast() } }
+    /// `file_map : Lean.FileMap`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_file_map(&mut self, f: impl FnOnce(Obj<FileMap>) -> Obj<FileMap>) { unsafe { self.0.update_field(2, |old| f(old.cast()).erase_any()) } }
+    /// `file_map : Lean.FileMap`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_file_map<E>(mut self, f: impl FnOnce(Obj<FileMap>) -> Result<Obj<FileMap>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(2, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_file_map(&mut self, v: Obj<FileMap>) { self.0.set_field(2, v.erase_any()) }
+    /// `end_pos : String.Pos.Raw`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_end_pos(&mut self, v: Obj<Nat>) -> Obj<Nat> { unsafe { self.0.replace_field(3, v.erase_any()).cast() } }
+    /// `end_pos : String.Pos.Raw`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_end_pos(&mut self, f: impl FnOnce(Obj<Nat>) -> Obj<Nat>) { unsafe { self.0.update_field(3, |old| f(old.cast()).erase_any()) } }
+    /// `end_pos : String.Pos.Raw`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_end_pos<E>(mut self, f: impl FnOnce(Obj<Nat>) -> Result<Obj<Nat>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(3, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_end_pos(&mut self, v: Obj<Nat>) { self.0.set_field(3, v.erase_any()) }
+}
+
+impl Obj<InputContext> {
+    /// The value, exclusive: itself when it is, else a copy sharing its fields.
+    pub fn into_mut(self) -> InputContextMut { InputContextMut(self.unshared_obj()) }
+}
+
 /// The constructors these views read, as every compiled use must build them.
 pub const LAYOUTS: &[Layout] = &[
     Layout { name: "Lean.Name.anonymous._impl", cidx: 0, size: 0, usize: 0, ssize: 0 },
@@ -41353,6 +41591,7 @@ pub const LAYOUTS: &[Layout] = &[
     Layout { name: "Lean.Meta.InstanceEntry.mk", cidx: 0, size: 5, usize: 0, ssize: 1 },
     Layout { name: "Lean.Meta.Instances.mk", cidx: 0, size: 3, usize: 0, ssize: 0 },
     Layout { name: "Leap.FrameSpec.mk", cidx: 0, size: 31, usize: 0, ssize: 20 },
+    Layout { name: "Leap.SimpCallbackFrame.mk", cidx: 0, size: 7, usize: 0, ssize: 0 },
     Layout { name: "Leap.Out.mk", cidx: 0, size: 10, usize: 0, ssize: 0 },
     Layout { name: "EST.Out.ok", cidx: 0, size: 1, usize: 0, ssize: 0 },
     Layout { name: "EST.Out.error", cidx: 1, size: 1, usize: 0, ssize: 0 },
@@ -41752,4 +41991,5 @@ pub const LAYOUTS: &[Layout] = &[
     Layout { name: "IO.Process.Output.mk", cidx: 0, size: 2, usize: 0, ssize: 4 },
     Layout { name: "Lean.Meta.Tactic.BVDecide.External.TimedOut.success", cidx: 0, size: 1, usize: 0, ssize: 0 },
     Layout { name: "Lean.Meta.Tactic.BVDecide.External.TimedOut.timeout", cidx: 1, size: 0, usize: 0, ssize: 0 },
+    Layout { name: "Lean.Parser.InputContext.mk'", cidx: 0, size: 4, usize: 0, ssize: 0 },
 ];

@@ -761,7 +761,7 @@ impl Input {
     pub fn get_node(&self, expr: Expr) -> Node {
         self.t.unpack(expr)
     }
-    /// The number of interned expressions and universe levels.
+    /// The number of stored expression rows and universe levels, including duplicate rows.
     #[inline]
     pub fn term_counts(&self) -> (usize, usize) {
         (self.t.node_len(), self.t.u.levels.len())
@@ -787,11 +787,27 @@ impl Input {
         self.t.level(level)
     }
     #[inline]
-    pub fn node(&mut self, node: Node) -> Expr {
+    fn check_node_name(&self, node: &Node) {
         if let Node::Const(name, _) | Node::Proj(name, _, _) = node {
-            assert!((name as usize) < self.name_count(), "unknown name handle");
+            assert!((*name as usize) < self.name_count(), "unknown name handle");
         }
+    }
+    #[inline]
+    pub fn node(&mut self, node: Node) -> Expr {
+        self.check_node_name(&node);
         self.t.node(node)
+    }
+    /// Construct a checked node for callers that already share subterms by handle.
+    /// Equal nodes may receive distinct handles. Free variables stay canonical.
+    /// String literals use the ordinary interner so their UTF-8 bytes are read
+    /// before the literal can enter a snapshot. Other nodes bypass the hints.
+    #[inline]
+    pub fn append_node(&mut self, node: Node) -> Expr {
+        self.check_node_name(&node);
+        match node {
+            Node::Str(_) => self.t.node(node),
+            _ => self.t.import_node_with_hints(node, false),
+        }
     }
     pub(crate) fn name(&self, v: Value<'_>) -> Result<Name> {
         self.names
@@ -2829,20 +2845,27 @@ impl Input {
         }
         Ok(())
     }
-    /// `f` on this input with its declarations saved: restored when `f` returns `Ok`, kept as `f` left them when it
-    /// returns `Err`. The save is local to this call, out of `f`'s reach, and the input stands failed while `f` runs,
-    /// so that only an unwind out of `f` leaves it failed.
-    pub(crate) fn with_saved_decls<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+    /// Keep a private save while generation runs. Restore it for a completed
+    /// auxiliary block or a package that will be checked again. On a final
+    /// error leave the declarations available to the diagnostic.
+    pub(crate) fn with_saved_decls<T>(
+        &mut self,
+        restore: impl FnOnce(&Result<T>) -> bool,
+        f: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
         let saved = self.env.save_decls();
-        let r = self.guarded(f);
-        match r {
-            Ok(_) => {
-                self.env.restore_decls(saved);
-                self.refresh_context(false);
-            }
-            Err(_) => self.env.discard_decls(saved),
+        // Keep the failure guard through restoration. A second closure
+        // around generation would capture its mutable borrows.
+        let failed = std::mem::replace(&mut self.transaction_failed, true);
+        let result = f(self);
+        if restore(&result) {
+            self.env.restore_decls(saved);
+            self.refresh_context(false);
+        } else {
+            self.env.discard_decls(saved);
         }
-        r
+        self.transaction_failed = failed;
+        result
     }
     /// `f` with the input standing failed until it returns, `Ok` or `Err` alike, when the earlier state is back: an
     /// unwind out of `f` leaves the input failed, a return leaves the decision to the caller.

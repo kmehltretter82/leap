@@ -254,6 +254,45 @@ pub struct Const {
     pub unsafe_: bool,
 }
 
+/// Lean's `subsumesInfo`: whether importing `a` over `b`, two constants of one name, keeps `a` without a conflict. `same_type` compares
+/// their types, and `is_prop` is `isPropCheap` of `a`'s type in the environment of the import.
+pub(crate) fn subsumes(a: &Const, b: &Const, same_type: impl FnOnce() -> bool, is_prop: impl FnOnce() -> bool) -> bool {
+    a.name == b.name && a.lparams == b.lparams && match (&a.kind, &b.kind) {
+        (Kind::Thm { .. }, Kind::Thm { .. }) => a.all() == b.all() && same_type(),
+        (Kind::Thm { .. }, Kind::Axiom) => a.all() == [b.name] && !b.unsafe_ && same_type(),
+        (Kind::Axiom, Kind::Axiom) => a.unsafe_ == b.unsafe_ && same_type() && is_prop(),
+        _ => false,
+    }
+}
+
+/// Whether two lossless theorem constants mutually subsume each other in either import order:
+/// both are `Kind::Thm` with equal `name`, `lparams`, `all`, and `expr_eqv` types.
+pub(crate) fn alike_theorems(st: &Store, a: &Const, b: &Const) -> bool {
+    a.name == b.name
+        && a.lparams == b.lparams
+        && matches!((&a.kind, &b.kind), (Kind::Thm { .. }, Kind::Thm { .. }))
+        && a.all() == b.all()
+        && st.expr_eqv(a.ty, b.ty)
+}
+
+/// The first half of Lean's `isPropCheap`: `p` and the number of `xs` when `ty` is `∀ ..., p xs...`, `p` a constant.
+pub(crate) fn prop_head(st: &Store, mut ty: Expr) -> Option<(Name, usize)> {
+    while let expr::E::Pi(_, _, _, body) = st.get(ty) { ty = body; }
+    let mut args = 0;
+    while let expr::E::App(f, _) = st.get(ty) { ty = f; args += 1; }
+    let expr::E::Const(n, _) = st.get(ty) else { return None };
+    Some((n, args))
+}
+
+/// The second half: whether `ty`, the type of `p`, is `∀ args..., Prop` with `args` arguments.
+pub(crate) fn is_predicate(st: &Store, mut ty: Expr, args: usize) -> bool {
+    for _ in 0..args {
+        let expr::E::Pi(_, _, _, body) = st.get(ty) else { return false };
+        ty = body;
+    }
+    matches!(st.get(ty), expr::E::Sort(l) if st.lv.is_zero(l))
+}
+
 impl Const {
     /// Whether this constant carries a value (definition, theorem, or opaque), without forcing lazy proof decoding.
     #[inline]
@@ -1654,6 +1693,8 @@ pub struct ConstantTables {
     /// Every constant of a name that modules outside each other's import closures both define (Lean allows that),
     /// in the order they were added; the index has the one the current module sees.
     repeated: crate::shared::Shared<rustc_hash::FxHashMap<Name, Vec<u32>>>,
+    /// Dependency repeated names whose snapshot slots are all mutually subsuming theorems ([`alike_theorems`]).
+    alike_repeated: crate::shared::Shared<rustc_hash::FxHashSet<Name>>,
     /// Local installations kept by the kernel but absent from the declaring module's elaboration environment.
     kernel_only: crate::shared::Shared<rustc_hash::FxHashSet<usize>>,
     /// Local installations of asynchronous theorems whose signature was committed and whose `commitConst` was never
@@ -2016,30 +2057,30 @@ impl Env {
 
     /// Register a lazy artifact-backed constant without decoding its terms.
     pub(crate) fn push_lazy(&mut self, name: Name, source: (u32, u32), lparams: u32) -> usize {
-        let (i, n) = (self.len(), name.0 as usize);
-        while self.index.len() <= n {
-            self.index.push(u32::MAX);
-        }
-        assert!(self.index[n] == u32::MAX, "a second constant of one name");
-        self.revise(name, i as u32);
+        let i = self.place(name);
         self.consts.push_lazy(name, source, lparams);
         i
     }
 
-    /// Register a lazy artifact-backed constant whose name already exists outside the current import closure.
-    pub(crate) fn push_repeated_lazy(&mut self, name: Name, source: (u32, u32), lparams: u32) -> usize {
-        let i = self.len();
-        let old = self.index_of(name).expect("a constant of the name") as u32;
-        self.tables.repeated.entry(name).or_insert_with(|| vec![old]).push(i as u32);
+    /// The position of a new constant `name`, which the index has for the name from now on ([`Env::point`] selects another). The
+    /// constants that have the name already stay beside it, for the modules and the environments that see them.
+    fn place(&mut self, name: Name) -> usize {
+        let (i, n) = (self.len(), name.0 as usize);
+        while self.index.len() <= n {
+            self.index.push(u32::MAX);
+        }
+        let old = self.index[n];
+        if old != u32::MAX {
+            self.tables.repeated.entry(name).or_insert_with(|| vec![old]).push(i as u32);
+        }
         self.revise(name, i as u32);
-        self.consts.push_lazy(name, source, lparams);
         i
     }
 
     /// Number of universe parameters of `n`, without decoding `n`'s constant or terms.
     #[inline]
     pub fn lparam_count(&self, n: Name) -> Option<usize> {
-        let i = self.index_of(n)?;
+        let i = self.unseen_index_of(n)?;
         let count = self.tables.imported.len();
         Some(if i < count { self.tables.imported.lparam_count(i) } else { self.consts.lparam_count(i - count) })
     }
@@ -2236,6 +2277,17 @@ impl Env {
         (!exact).then_some((parent, i))
     }
 
+    /// Whether the pending proof of a public theorem can declare `n` made private, a name that the store may not have yet
+    /// (`proof_parent`): one of the module's constants is a prefix of `n`.
+    pub(crate) fn public_proof_may_declare(&self, st: &Store, mut n: Name) -> bool {
+        if self.consts.pending.is_empty() { return false; }
+        while !n.is_anon() {
+            if self.unseen_index_of(n).is_some_and(|i| i >= self.imported_len()) { return true; }
+            n = st.names.prefix(n);
+        }
+        false
+    }
+
     pub(crate) fn nested_constant(&self, st: &Store, index: usize, n: Name, public: bool) -> Option<&Const> {
         let local = index - self.imported_len();
         let pending = self.consts.pending.get(&local)?;
@@ -2254,24 +2306,7 @@ impl Env {
     pub fn push(&mut self, c: Const) -> usize { self.push_with_proof(c, None) }
 
     pub(crate) fn push_with_proof(&mut self, c: Const, proof: Option<Proof>) -> usize {
-        let (i, n) = (self.len(), c.name.0 as usize);
-        while self.index.len() <= n {
-            self.index.push(u32::MAX);
-        }
-        assert!(self.index[n] == u32::MAX, "a second constant of one name");
-        self.revise(c.name, i as u32);
-        self.consts.push(c, proof);
-        i
-    }
-    /// Add a constant whose name a constant the current module does not see already has: both are kept, and the
-    /// index has the new one ([`Env::point`] selects another).
-    pub fn push_repeated(&mut self, c: Const) -> usize { self.push_repeated_with_proof(c, None) }
-
-    pub(crate) fn push_repeated_with_proof(&mut self, c: Const, proof: Option<Proof>) -> usize {
-        let i = self.len();
-        let old = self.index_of(c.name).expect("a constant of the name") as u32;
-        self.tables.repeated.entry(c.name).or_insert_with(|| vec![old]).push(i as u32);
-        self.revise(c.name, i as u32);
+        let i = self.place(c.name);
         self.consts.push(c, proof);
         i
     }
@@ -2296,6 +2331,11 @@ impl Env {
     pub fn repeated(&self) -> impl Iterator<Item = (Name, &[u32])> {
         self.tables.repeated.iter().map(|(&n, is)| (n, is.as_slice()))
     }
+    /// Whether `n`'s dependency snapshot slots were verified all alike theorems ([`alike_theorems`]).
+    #[inline]
+    pub(crate) fn is_alike_repeated(&self, n: Name) -> bool {
+        self.tables.alike_repeated.contains(&n)
+    }
     /// The constants of name `n` that `keep` keeps stay the ones the name has besides the indexed one (`repeated`).
     pub fn unlist(&mut self, n: Name, keep: impl Fn(usize) -> bool) {
         if let Some(is) = self.tables.repeated.get_mut(&n) {
@@ -2306,7 +2346,7 @@ impl Env {
     /// Make the `i`-th constant the one of its name.
     pub fn point(&mut self, i: usize) {
         let n = self.name_at(i);
-        if self.index_of(n) != Some(i) {
+        if self.unseen_index_of(n) != Some(i) {
             self.revise(n, i as u32);
         }
     }
@@ -2361,12 +2401,12 @@ impl Env {
     }
     #[inline]
     pub(crate) fn get_eager(&self, n: Name) -> Option<&Const> {
-        let i = self.index_of(n)?;
+        let i = self.unseen_index_of(n)?;
         Some(self.at_eager(i))
     }
     #[inline]
     pub(crate) fn get_indexed_eager(&self, n: Name) -> Option<(usize, &Const)> {
-        let i = self.index_of(n)?;
+        let i = self.unseen_index_of(n)?;
         Some((i, self.at_eager(i)))
     }
     pub fn name_at(&self, i: usize) -> Name {
@@ -2571,17 +2611,19 @@ impl Env {
     /// The constant named `n` with its position among the environment's constants.
     #[inline]
     pub fn get_indexed(&self, st: &Store, n: Name) -> Option<(usize, &Const)> {
-        let i = self.index_of(n)?;
+        let i = self.unseen_index_of(n)?;
         Some((i, self.at(st, i)))
     }
+    /// The constant that the index has for the name `n`: the one the current module selected or the last one added, which can be one that
+    /// the current module or environment does not see. [`crate::core::Core::const_index`] gives the one that it sees.
     #[inline]
-    pub fn index_of(&self, n: Name) -> Option<usize> {
+    pub fn unseen_index_of(&self, n: Name) -> Option<usize> {
         let i = *self.index.as_slice().get(n.0 as usize)?;
         (i != u32::MAX).then_some(i as usize)
     }
     #[inline]
     pub fn contains(&self, n: Name) -> bool {
-        self.index_of(n).is_some()
+        self.unseen_index_of(n).is_some()
     }
 }
 
@@ -3013,6 +3055,22 @@ pub(crate) fn replace_with<T>(path: &Path, write: impl FnOnce(&mut std::fs::File
     result
 }
 
+/// Write `bytes` to the cache file `path` for later builds, and map them: the file, or a copy in memory when it can't be written.
+/// `written` runs once the file is there.
+pub(crate) fn publish_mapped(path: &Path, bytes: &[u8], written: impl FnOnce()) -> memmap2::Mmap {
+    use std::io::Write;
+    let file = if crate::build::output::skip_cache_writes() { None } else {
+        replace_with(path, |f| { f.write_all(bytes)?; f.try_clone() }).map_err(|e| crate::build::output::cache_failure(path, e)).ok()
+    };
+    if let Some(file) = file {
+        written();
+        return crate::artifact::map_immutable(&file).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    }
+    let mut copy = memmap2::MmapMut::map_anon(bytes.len()).map_err(leap_sys::mmap::unless_limit).expect("memory for a cache file's copy");
+    copy.copy_from_slice(bytes);
+    copy.make_read_only().map_err(leap_sys::mmap::unless_limit).expect("memory for a cache file's copy")
+}
+
 /// Remove `tmp` if it is a temporary of [`replace_with`] whose writer left it behind.
 fn remove_abandoned(tmp: &Path) -> std::io::Result<()> {
     let mut parts = tmp.file_name().and_then(|n| n.to_str()).unwrap_or_default().rsplitn(4, '.');
@@ -3077,7 +3135,7 @@ pub fn env_names(dir: &Path) -> Names {
 }
 
 const LAZY_DEPS_FILE: &str = "lazy_deps.bin";
-const LAZY_DEPS_MAGIC: &[u8; 8] = b"LDEPS002";
+const LAZY_DEPS_MAGIC: &[u8; 8] = b"LDEPS003";
 
 /// Inputs for [`save_lazy_deps`]: a dependency snapshot backed directly by `.oleap` `Section::Constants`
 /// without materializing `nodes.bin`, `info.bin`, `table.bin`, `consts.bin`, or a term index.
@@ -3094,6 +3152,8 @@ pub struct LazyDepsSpec<'a> {
     pub module_recs: &'a [ModuleRec],
     /// Pairs of successive constant indices for each repeated name.
     pub repeated: &'a [[u32; 2]],
+    /// Repeated names whose snapshot slots are all alike theorems ([`alike_theorems`]).
+    pub alike_repeated: &'a [Name],
     pub modules_txt: &'a str,
     pub imports_txt: &'a str,
     pub visibility_jsonl: &'a str,
@@ -3158,6 +3218,10 @@ pub fn save_lazy_deps(dir: &Path, names: &Names, env_names: u32, spec: &LazyDeps
         w.u32(prev);
         w.u32(next);
     }
+    w.u32(spec.alike_repeated.len().try_into().expect("alike repeated names fit in u32"));
+    for &name in spec.alike_repeated {
+        w.u32(name.0);
+    }
     replace(&dir.join(LAZY_DEPS_FILE), &w.0)?;
     Ok(stamp)
 }
@@ -3182,6 +3246,7 @@ pub struct RawLazyDeps {
     pub wf_map: rustc_hash::FxHashMap<(Name, u32), (u32, u32)>,
     pub structural_map: rustc_hash::FxHashMap<(Name, u32), (u32, u32)>,
     pub repeated: Vec<[u32; 2]>,
+    pub alike_repeated: rustc_hash::FxHashSet<Name>,
     pub const_index: Vec<u32>,
     pub module_recs: Vec<ModuleRec>,
 }
@@ -3312,13 +3377,24 @@ pub fn try_read_lazy_deps_raw(dir: &Path, expected_modules: &[(crate::artifact::
     let n_rep = take_u32(&mut pos)? as usize;
     check_fit(pos, n_rep, 8)?;
     let mut repeated = Vec::with_capacity(n_rep);
+    let mut repeated_names = rustc_hash::FxHashSet::default();
     for _ in 0..n_rep {
         let prev = take_u32(&mut pos)?;
         let next = take_u32(&mut pos)?;
         if prev >= next || (next as usize) >= n_consts {
             return None;
         }
+        repeated_names.insert(consts[next as usize].0);
         repeated.push([prev, next]);
+    }
+    let n_alike = take_u32(&mut pos)? as usize;
+    check_fit(pos, n_alike, 4)?;
+    let mut alike_repeated = rustc_hash::FxHashSet::with_capacity_and_hasher(n_alike, Default::default());
+    for _ in 0..n_alike {
+        let name = Name(take_u32(&mut pos)?);
+        if name.0 >= env_names || !repeated_names.contains(&name) || !alike_repeated.insert(name) {
+            return None;
+        }
     }
     if pos != data.len() {
         return None;
@@ -3376,6 +3452,7 @@ pub fn try_read_lazy_deps_raw(dir: &Path, expected_modules: &[(crate::artifact::
         wf_map,
         structural_map,
         repeated,
+        alike_repeated,
         const_index,
         module_recs,
     })
@@ -3385,6 +3462,7 @@ fn read_lazy_deps(
     path: &Path,
     artifacts_dir: Option<&Path>,
     repeated: &mut rustc_hash::FxHashMap<Name, Vec<u32>>,
+    alike_repeated: &mut rustc_hash::FxHashSet<Name>,
 ) -> (
     ImportedConstants,
     Vec<Arc<MappedModule>>,
@@ -3456,6 +3534,11 @@ fn read_lazy_deps(
             let name = Name(R(data, consts_offset + 16 * next as usize).u32());
             repeated.entry(name).or_insert_with(|| vec![prev]).push(next);
         }
+        for _ in 0..r.u32() {
+            let name = Name(r.u32());
+            assert!(repeated.contains_key(&name), "{}: alike_repeated name not in repeated", path.display());
+            alike_repeated.insert(name);
+        }
         assert!(r.done(), "{}: trailing bytes", path.display());
         (consts_offset, n_consts, mapped, wf_lazy, wf_lazy_multi, structural_lazy, structural_lazy_multi)
     };
@@ -3505,9 +3588,10 @@ pub fn load_in(dir: &Path, artifacts_dir: Option<&Path>) -> (Store, Env, u64) {
     let index_file = std::fs::File::open(&index_path).unwrap_or_else(|e| panic!("{}: {e}", index_path.display()));
     let index = MapVec::from_file(&index_file);
     let mut repeated = Default::default();
+    let mut alike_repeated = Default::default();
     let lazy_path = dir.join(LAZY_DEPS_FILE);
     let (imported, mapped, wf_lazy, wf_lazy_multi, structural_lazy, structural_lazy_multi) = if lazy_path.is_file() {
-        let (imp, mods, wf, wfm, st_lazy, st_lazym) = read_lazy_deps(&lazy_path, artifacts_dir, &mut repeated);
+        let (imp, mods, wf, wfm, st_lazy, st_lazym) = read_lazy_deps(&lazy_path, artifacts_dir, &mut repeated, &mut alike_repeated);
         (Arc::new(imp), mods, wf.into(), wfm.into(), st_lazy.into(), st_lazym.into())
     } else {
         (Arc::new(ImportedConstants::read(const_records(dir))), Vec::new(), Default::default(), Default::default(), Default::default(), Default::default())
@@ -3515,7 +3599,7 @@ pub fn load_in(dir: &Path, artifacts_dir: Option<&Path>) -> (Store, Env, u64) {
     let tables = ConstantTables {
         imported, mapped: mapped.into(), wf: read_wf(dir).expect("wf.bin").into(),
         structural: read_structural(dir).expect("structural.bin").into(), wf_lazy, wf_lazy_multi, structural_lazy, structural_lazy_multi,
-        repeated: repeated.into(), ..Default::default()
+        repeated: repeated.into(), alike_repeated: alike_repeated.into(), ..Default::default()
     };
     let env = Env::from_parts(tables, LocalConstants::default(), index, Arc::new(IndexBase::File(index_file)),
         Journal::default(), 0);
@@ -3721,7 +3805,7 @@ mod structural_source_tests {
                 kind: Kind::Thm { value: LazyExpr::Pending(0), all: Block::Alone },
             }, Some(proof))
         });
-        let active = |n| env.index_of(n).map(|i| i as u32);
+        let active = |n| env.unseen_index_of(n).map(|i| i as u32);
         assert_eq!(env.proof_parent(&st, scoped, active), Some((inner, b)));
         assert_eq!(env.proof_parent(&st, private, active), None);
         assert_eq!(env.proof_parent(&st, child, active), Some((inner, b)));
@@ -3743,7 +3827,7 @@ mod structural_source_tests {
             name, lparams: Vec::new(), ty, unsafe_: false,
             kind: Kind::Thm { value: LazyExpr::Pending(0), all: Block::Alone },
         }, Some(proof));
-        assert!(before.branch(&mut None).index_of(name).is_none());
+        assert!(before.branch(&mut None).unseen_index_of(name).is_none());
         let revision = env.revision();
         let reader = env.publish().branch(&mut None);
         let mut reader_store = st.publish().branch(Default::default());
@@ -3761,7 +3845,7 @@ mod structural_source_tests {
         drop(worker);
         assert!(env.complete_proof(&st, i));
         assert_eq!(env.revision(), revision);
-        assert_eq!(env.index_of(name), Some(i));
+        assert_eq!(env.unseen_index_of(name), Some(i));
         assert_eq!(env.len(), 1);
         assert!(env.at_eager(i).eager_value().is_some());
         assert!(reader.at_eager(i).eager_value().is_none());
@@ -3841,9 +3925,9 @@ mod structural_source_tests {
         std::thread::spawn(move || {
             let mut cursor = None;
             let mut reader = one.branch(&mut cursor);
-            assert_eq!(reader.index_of(Name(1)), Some(0));
-            assert_eq!(reader.index_of(Name(2)), Some(first));
-            assert_eq!(reader.index_of(Name(3)), None);
+            assert_eq!(reader.unseen_index_of(Name(1)), Some(0));
+            assert_eq!(reader.unseen_index_of(Name(2)), Some(first));
+            assert_eq!(reader.unseen_index_of(Name(3)), None);
             assert!(!reader.has_kernel_only());
             // The reader and the writer can allocate the same slot independently.
             assert_eq!(reader.push(declaration(4)), hidden);
@@ -3852,22 +3936,22 @@ mod structural_source_tests {
             cursor = Some(reader.into_reader());
 
             let mut reader = two.branch(&mut cursor);
-            assert_eq!(reader.index_of(Name(2)), Some(second));
-            assert_eq!(reader.index_of(Name(3)), Some(third));
-            assert_eq!(reader.index_of(Name(4)), None);
+            assert_eq!(reader.unseen_index_of(Name(2)), Some(second));
+            assert_eq!(reader.unseen_index_of(Name(3)), Some(third));
+            assert_eq!(reader.unseen_index_of(Name(4)), None);
             assert!(!reader.is_kernel_only(hidden));
             assert!(reader.is_kernel_only(third));
             // An unselected branch can reference a name beyond the selected index.
             let walk = reader.enter(hidden_revision);
-            assert_eq!(reader.index_of(Name(999)), Some(hidden));
+            assert_eq!(reader.unseen_index_of(Name(999)), Some(hidden));
             assert_eq!(reader.at_eager(hidden).name, Name(999));
             reader.leave(&walk);
-            assert_eq!(reader.index_of(Name(999)), None);
+            assert_eq!(reader.unseen_index_of(Name(999)), None);
             cursor = Some(reader.into_reader());
 
             let reader = again.branch(&mut cursor);
-            assert_eq!(reader.index_of(Name(2)), Some(first));
-            assert_eq!(reader.index_of(Name(3)), None);
+            assert_eq!(reader.unseen_index_of(Name(2)), Some(first));
+            assert_eq!(reader.unseen_index_of(Name(3)), None);
         }).join().unwrap();
     }
 
@@ -3982,7 +4066,7 @@ mod structural_source_tests {
         let frozen = env.revision();
         env.forget(Name(2));
         for n in 4..7 { env.push(c(n)); }
-        let index = |env: &Env| (0..8).map(|n| env.index_of(Name(n))).collect::<Vec<_>>();
+        let index = |env: &Env| (0..8).map(|n| env.unseen_index_of(Name(n))).collect::<Vec<_>>();
         let module = (env.revision(), index(&env));
         let mut expected = Env::new(Vec::new());
         for n in 1..4 { expected.push(c(n)); }
@@ -4027,7 +4111,7 @@ mod structural_source_tests {
             consts: &[(name, 0, 0, 0), (name, 1, 0, 0)],
             wf_lazy: &[], structural_lazy: &[], const_index: &index,
             module_recs: &[1, 2].map(|n| ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, n] }),
-            repeated: &[[0, 1]], modules_txt: "First\nSecond\n", imports_txt: "\n\n",
+            repeated: &[[0, 1]], alike_repeated: &[], modules_txt: "First\nSecond\n", imports_txt: "\n\n",
             visibility_jsonl: &"{\"module\":false}\n".repeat(2), export_format: "leap-artifact-test\n",
         }).unwrap();
         // The snapshot finds its artifacts relative to itself, wherever the two move together.
@@ -4108,6 +4192,7 @@ mod structural_source_tests {
             const_index: &const_index,
             module_recs: &[ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, 2] }],
             repeated: &[],
+            alike_repeated: &[],
             modules_txt: "LazyDeps\n",
             imports_txt: "\n",
             visibility_jsonl: "{\"module\":false,\"absent\":[],\"axioms\":[]}\n",
@@ -4302,6 +4387,7 @@ mod lazy_deps_raw_tests {
             const_index: &const_index,
             module_recs: &module_recs,
             repeated: &repeated,
+            alike_repeated: &[na],
             modules_txt: "M0\nM1\n",
             imports_txt: "\n0\n",
             visibility_jsonl: "{\"module\":false}\n{\"module\":false}\n",
@@ -4335,6 +4421,144 @@ mod lazy_deps_raw_tests {
         assert!(try_read_lazy_deps_raw(&snap, &modules).is_none());
         std::fs::write(snap.join(LAZY_DEPS_FILE), &orig_ld).unwrap();
 
+        // Non-repeated or duplicate names in `alike_repeated` must fail validation.
+        let spec_non_rep = LazyDepsSpec { alike_repeated: &[nb], ..spec };
+        save_lazy_deps(&snap, &names, env_names, &spec_non_rep).unwrap();
+        assert!(try_read_lazy_deps_raw(&snap, &modules).is_none());
+        let spec_dup = LazyDepsSpec { alike_repeated: &[na, na], ..spec };
+        save_lazy_deps(&snap, &names, env_names, &spec_dup).unwrap();
+        assert!(try_read_lazy_deps_raw(&snap, &modules).is_none());
+        save_lazy_deps(&snap, &names, env_names, &spec).unwrap();
+        let raw = try_read_lazy_deps_raw(&snap, &modules).unwrap();
+        assert!(raw.alike_repeated.contains(&na) && raw.alike_repeated.len() == 1);
+
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn alike_theorems_and_import_conflict_skip_match_full_check() {
+        let mut st = Store::empty();
+        let x = st.names.of("X");
+        let y = st.names.of("Y");
+        let u = st.names.of("u");
+        let v = st.names.of("v");
+        let a_bn = st.names.of("a");
+        let b_bn = st.names.of("b");
+        let prop = st.prop();
+        let p_a = st.pi(a_bn, expr::BI::Default, prop, prop);
+        let p_b = st.pi(b_bn, expr::BI::Implicit, prop, prop);
+        let b0 = st.bvar(0);
+        let p_diff = st.pi(a_bn, expr::BI::Default, prop, b0);
+        let p1_n = st.names.of("P1");
+        let p2_n = st.names.of("P2");
+        let prf1 = st.cnst(p1_n, &[]);
+        let prf2 = st.cnst(p2_n, &[]);
+
+        let thm1 = Const { name: x, lparams: vec![u], ty: p_a, kind: Kind::Thm { value: prf1.into(), all: Block::Alone }, unsafe_: false };
+        let thm2 = Const { name: x, lparams: vec![u], ty: p_b, kind: Kind::Thm { value: prf2.into(), all: Block::Alone }, unsafe_: false };
+        let thm_ty = Const { name: x, lparams: vec![u], ty: p_diff, kind: Kind::Thm { value: prf2.into(), all: Block::Alone }, unsafe_: false };
+        let thm_lp = Const { name: x, lparams: vec![v], ty: p_a, kind: Kind::Thm { value: prf2.into(), all: Block::Alone }, unsafe_: false };
+        let thm_all = Const { name: x, lparams: vec![u], ty: p_a, kind: Kind::Thm { value: prf2.into(), all: Block::of(x, vec![x, y]) }, unsafe_: false };
+        let ax = Const { name: x, lparams: vec![u], ty: p_a, kind: Kind::Axiom, unsafe_: false };
+        let def = Const { name: x, lparams: vec![u], ty: p_a, kind: Kind::Def { value: prf1, hints: Hints::Opaque, all: Block::Alone, partial: false }, unsafe_: false };
+
+        assert!(alike_theorems(&st, &thm1, &thm2));
+        assert!(!alike_theorems(&st, &thm1, &thm_ty));
+        assert!(!alike_theorems(&st, &thm1, &thm_lp));
+        assert!(!alike_theorems(&st, &thm1, &thm_all));
+        assert!(!alike_theorems(&st, &thm1, &ax));
+        assert!(!alike_theorems(&st, &thm1, &def));
+
+        // Build pairs in two lazy dependency modules, comparing `import_conflict()` with and without `alike_repeated`.
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("leap-alike-conflict-{}-{nonce}", std::process::id()));
+        let cases: &[(&str, &Const, &Const, bool, bool)] = &[
+            ("same_thm", &thm1, &thm2, true, false),
+            ("diff_ty", &thm1, &thm_ty, false, true),
+            ("diff_lp", &thm1, &thm_lp, false, true),
+            ("diff_all", &thm1, &thm_all, false, true),
+            ("thm_vs_ax", &thm1, &ax, false, false),
+            ("def_vs_def", &def, &def, false, true),
+        ];
+        for &(label, c0, c1, is_alike, expect_conflict) in cases {
+            assert_eq!(alike_theorems(&st, c0, c1), is_alike, "{label}");
+            let case_dir = root.join(label);
+            let store = case_dir.join("artifacts");
+            let mut mods = Vec::new();
+            for (mname, c) in [("First", c0), ("Second", c1)] {
+                let bytes = crate::build::const_section::write(&st, &[c], &Env::new(vec![]));
+                let header = crate::artifact::Header {
+                    module: mname.into(), origin: crate::artifact::Origin::Built, base: [0; 32], direct: vec![],
+                };
+                let hash = crate::kernel::recorded::store_for_test(&store, &header, &[], &[(crate::artifact::Section::Constants, &bytes)]).unwrap();
+                let art = crate::artifact::Artifact::open(&store, &hash).unwrap();
+                let (off, len, _) = art.place(crate::artifact::Section::Constants).unwrap();
+                mods.push((hash, off as u64, len as u64));
+            }
+            let mut index = vec![u32::MAX; x.0 as usize + 1];
+            index[x.0 as usize] = 1;
+            let run_with = |tag: &str, alike_list: &[Name]| {
+                let snap = case_dir.join(tag);
+                save_lazy_deps(&snap, &st.names, st.names.len() as u32, &LazyDepsSpec {
+                    fallback_artifacts_dir: &store, modules: &mods,
+                    consts: &[(x, 0, 0, c0.lparams.len() as u32), (x, 1, 0, c1.lparams.len() as u32)],
+                    wf_lazy: &[], structural_lazy: &[], const_index: &index,
+                    module_recs: &[1, 2].map(|n| ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, n] }),
+                    repeated: &[[0, 1]], alike_repeated: alike_list,
+                    modules_txt: "First\nSecond\n", imports_txt: "\n\n",
+                    visibility_jsonl: "{\"module\":true,\"absent\":[[\"X\"]]}\n{\"module\":true,\"absent\":[[\"X\"]]}\n",
+                    export_format: "leap-artifact-test\n",
+                }).unwrap();
+                let (mut st2, env2, _) = load_in(&snap, None);
+                let mut modules = crate::modules::Modules::load(&snap, &mut st2.names, &env2);
+                let mut meta = crate::meta::Meta::new(st2, env2, crate::info::Info::default());
+                let user = meta.st.names.of("User");
+                modules.add_module(user, &[(0, true, false, false), (1, true, false, false)], false);
+                meta.modules = Some(modules);
+                meta.enter_module(user);
+                let conflict = meta.import_conflict();
+                let decoded = meta.env.census_decoded().0[0];
+                (conflict, decoded, meta)
+            };
+            let alike_arg: &[Name] = if is_alike { &[x] } else { &[] };
+            let (with_conflict, with_decoded, mut meta_with) = run_with("with", alike_arg);
+            let (without_conflict, _, _) = run_with("without", &[]);
+            assert_eq!(with_conflict, without_conflict, "{label}: verdict must match with/without alike_repeated");
+            assert_eq!(with_conflict.is_some(), expect_conflict, "{label}: {with_conflict:?}");
+            if is_alike {
+                assert_eq!(with_decoded, 0, "{label}: alike_repeated should skip decoding slots");
+                // Marking an owner lossy must disable the skip and fall back to decoding.
+                meta_with.modules.as_mut().unwrap().mark_lossy(0);
+                assert_eq!(meta_with.import_conflict(), None);
+                assert!(meta_with.env.census_decoded().0[0] > 0, "lossy owner must bypass alike_repeated skip");
+                // Adding a conflicting workspace declaration to a listed name must still be caught.
+                let ws_mod = meta_with.st.names.of("WsBad");
+                let user_after_ws = meta_with.st.names.of("UserAfterWs");
+                let a_name = meta_with.st.names.of("a");
+                let prop_w = meta_with.st.prop();
+                let b0_w = meta_with.st.bvar(0);
+                let p_bad = meta_with.st.pi(a_name, expr::BI::Default, prop_w, b0_w);
+                let pbad_n = meta_with.st.names.of("PBad");
+                let prf = meta_with.st.cnst(pbad_n, &[]);
+                let bad = Const {
+                    name: meta_with.st.names.of("X"),
+                    lparams: vec![meta_with.st.names.of("u")],
+                    ty: p_bad,
+                    kind: Kind::Thm { value: prf.into(), all: Block::Alone },
+                    unsafe_: false,
+                };
+                let ws_idx = meta_with.env.push(bad.clone());
+                assert!(ws_idx >= meta_with.env.imported_len());
+                {
+                    let modules = meta_with.modules.as_mut().unwrap();
+                    let ws_id = modules.add_module(ws_mod, &[], false);
+                    modules.push_const(ws_id, ws_idx, &bad, crate::modules::Exported::AsIs);
+                    modules.add_module(user_after_ws, &[(0, true, false, false), (1, true, false, false), (ws_id, true, false, false)], false);
+                }
+                meta_with.enter_module(user_after_ws);
+                assert!(meta_with.import_conflict().is_some(), "workspace clash on listed alike_repeated name must be caught");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

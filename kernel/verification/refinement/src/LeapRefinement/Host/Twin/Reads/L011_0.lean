@@ -31,5 +31,5 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L011_0 Kernel.parse.artifa
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L011_0 Kernel.parse.artifact.decls.write_decl_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L011_0 Kernel.parse.views.ModuleViews.select_all_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L011_0 Kernel.scope_backend.Storage.Insts.Leap_kernelScope_storeStore.intern
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L011_0 Kernel.term.Terms.node
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L011_0 Kernel.term.Terms.import_node_with_hints
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L011_0

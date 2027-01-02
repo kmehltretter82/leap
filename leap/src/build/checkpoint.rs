@@ -652,11 +652,11 @@ fn install_prefetched_artifact_timed(
     };
     for (const_idx, name, lparams) in const_entries {
         let form = forms.get(&name).copied().unwrap_or(Exported::AsIs);
-        if meta.env.index_of(name).is_some() {
+        if meta.env.unseen_index_of(name).is_some() {
             meta.ensure_restore_visibility();
         }
         if is_stand_in {
-            let loaded_hit = meta.env.index_of(name).is_some() && {
+            let loaded_hit = meta.env.unseen_index_of(name).is_some() && {
                 meta.ensure_restore_visibility();
                 let loaded = meta.loaded.as_ref().expect("loaded");
                 let visible = meta.visible.as_ref().expect("visible");
@@ -1032,11 +1032,11 @@ fn install_repack_only_artifact(
     };
     for (const_idx, name, lparams) in const_entries {
         let form = forms.get(&name).copied().unwrap_or(Exported::AsIs);
-        if meta.env.index_of(name).is_some() {
+        if meta.env.unseen_index_of(name).is_some() {
             meta.ensure_restore_visibility();
         }
         if is_stand_in {
-            let loaded_hit = meta.env.index_of(name).is_some() && {
+            let loaded_hit = meta.env.unseen_index_of(name).is_some() && {
                 meta.ensure_restore_visibility();
                 let loaded = meta.loaded.as_ref().expect("loaded");
                 let visible = meta.visible.as_ref().expect("visible");
@@ -1342,6 +1342,8 @@ pub(super) struct CacheInputs<'a> {
     pub(super) native_keys: &'a std::collections::HashMap<String, super::plan::NativeKey>,
     pub(super) leap_only: bool,
     pub(super) preferred_stand_ins: &'a rustc_hash::FxHashMap<String, crate::artifact::Hash>,
+    /// The archive that the workspace takes each module's package from ([`super::plan::RunPlanMeta::archives`]).
+    pub(super) archives: &'a rustc_hash::FxHashMap<String, crate::artifact::Hash>,
 }
 
 impl<'a> CacheInputs<'a> {
@@ -1480,6 +1482,10 @@ pub(super) struct Zygote<'a> {
     in_flight_repacks: rustc_hash::FxHashMap<usize, InFlightRepack>,
     /// Number of currently running source/olean lane processes (for sizing repack concurrency and thread count).
     active_lanes: usize,
+    /// Whether `progress.jsonl` should stream spare-core availability (`LEAP_REPORT_SPARE_CORES=1`).
+    report_spare: bool,
+    /// Last spare-core count emitted to `progress.jsonl` (`usize::MAX` until first report).
+    last_reported_spare: usize,
     /// `kernel_replayed.len()` at the last `publish_frozen` triggered for a repack wave.
     last_frozen_replayed: usize,
     /// Cumulative parallel repack stats: `(count, sum_ms, max_ms, dispatch_ms)`.
@@ -1895,7 +1901,9 @@ impl<'a> Zygote<'a> {
             module_digests, iface_hit: vec![false; n], iface_keys: vec![None; n],
             exact_all, exact_required,
             baseline_overrides, baseline_consistent,
-            in_flight_repacks: Default::default(), active_lanes: 0, last_frozen_replayed, repack_stats: (0, 0, 0, 0), renewed: 0, not_renewed: Default::default(), compared_imports: Default::default(), same_for_kernel: Default::default(),
+            in_flight_repacks: Default::default(), active_lanes: 0,
+            report_spare: std::env::var_os("LEAP_REPORT_SPARE_CORES").is_some_and(|v| v == "1"),
+            last_reported_spare: usize::MAX, last_frozen_replayed, repack_stats: (0, 0, 0, 0), renewed: 0, not_renewed: Default::default(), compared_imports: Default::default(), same_for_kernel: Default::default(),
             deferred_multi_lane_warm: None, unneeded: vec![false; n],
             published_on_stand_ins: vec![None; n] }
     }
@@ -2969,8 +2977,7 @@ impl<'a> Zygote<'a> {
                         .then(|| c.preferred_stand_ins.get(&layout.names[k]))
                         .flatten();
                     let try_read = |key: &crate::artifact::Hash| -> Option<super::user_cache::CandidateEntry> {
-                        let cand = c.cache.read_candidate(key, norm_src, real_src, canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))?;
-                        if !super::executable::accepts(&layout.names[k], &cand.artifact) { return None; }
+                        let cand = c.cache.read_candidate(key, norm_src, real_src, canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]), c.archives.get(&layout.names[k]))?;
                         if reject_stand_in && (cand.from_stand_in || super::user_cache::stand_in_artifact(c.cache, &cand.artifact)) {
                             return None;
                         }
@@ -3108,8 +3115,7 @@ impl<'a> Zygote<'a> {
                     .then(|| c.preferred_stand_ins.get(&layout.names[k]))
                     .flatten();
                 let try_lookup = |key: &crate::artifact::Hash| -> Option<super::user_cache::Entry> {
-                    c.cache.lookup_in_precomputed(key, norm_src, real_src, canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))
-                        .filter(|entry| super::executable::accepts(&layout.names[k], &entry.artifact))
+                    c.cache.lookup_in_precomputed(key, norm_src, real_src, canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]), c.archives.get(&layout.names[k]))
                         .filter(|entry| !(reject_stand_in && super::user_cache::stand_in(c.cache, entry)))
                 };
                 let trans_info = layout.imports[k].iter().map(|(j, flags)| {
@@ -3591,12 +3597,31 @@ impl<'a> Zygote<'a> {
         !self.in_flight_repacks.is_empty()
     }
 
+    pub(super) fn in_flight_repacks_len(&self) -> usize {
+        self.in_flight_repacks.len()
+    }
+
     pub(super) fn repack_fds(&self) -> Vec<std::os::fd::RawFd> {
         self.in_flight_repacks.values().map(|r| r.session.fd()).collect()
     }
 
     pub(super) fn set_active_lanes(&mut self, active: usize) {
         self.active_lanes = active;
+    }
+
+    pub(super) fn report_spare_enabled(&self) -> bool {
+        self.report_spare
+    }
+
+    /// Report how many spare cores the driver could run more lanes on right now (not held back by
+    /// memory, concurrent builds, or solo retries) but has no ready elaboration work for.
+    pub(super) fn set_spare_cores(&mut self, spare: usize) {
+        if self.report_spare && spare != self.last_reported_spare {
+            self.last_reported_spare = spare;
+            let line = format!("{{\"phase\":\"spare\",\"cores\":{spare}}}\n");
+            let _ = std::io::Write::write_all(&mut self.progress, line.as_bytes());
+            let _ = std::io::Write::flush(&mut self.progress);
+        }
     }
 
     fn note_non_target_kernel_install(&mut self, k: usize) {
@@ -5765,7 +5790,7 @@ fn find_adopted_const_indices(
         for i in 0..sec.const_count() {
             let (name_id, _) = sec.const_name_and_lparams(i);
             let name = sec.decode_name(name_id, &mut sink, &mut name_memo);
-            if meta.env.index_of(name).is_some() {
+            if meta.env.unseen_index_of(name).is_some() {
                 candidates.push((i as u32, name));
             }
         }
@@ -6282,7 +6307,7 @@ fn base_identity(n: usize, deps: usize, set_hashes: Option<&[crate::artifact::Ha
 }
 
 /// Minimum number of cached workspace modules before caching a workspace-prefix kernel image.
-const MIN_WS_KERNEL_IMAGE_MODULES: usize = 16;
+pub(crate) const MIN_WS_KERNEL_IMAGE_MODULES: usize = 16;
 
 /// The key of the workspace kernel image over the base whose kernel sections are `dep_sections` and whose artifacts'
 /// identity is `base_artifacts`, of the workspace modules `prefix` (slot, name, artifact).
@@ -6579,8 +6604,7 @@ pub(super) fn precompute_user_cache(
             .then(|| c.preferred_stand_ins.get(&layout.names[k]))
             .flatten();
         let try_read = |key: &crate::artifact::Hash| -> Option<super::user_cache::CandidateEntry> {
-            let cand = c.cache.read_candidate(key, norm_src, real_src, &canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))?;
-            if !super::executable::accepts(&layout.names[k], &cand.artifact) { return None; }
+            let cand = c.cache.read_candidate(key, norm_src, real_src, &canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]), c.archives.get(&layout.names[k]))?;
             if reject_stand_in && (cand.from_stand_in || super::user_cache::stand_in_artifact(c.cache, &cand.artifact)) {
                 return None;
             }
@@ -6719,8 +6743,7 @@ pub(super) fn precompute_user_cache(
                     .then(|| c.preferred_stand_ins.get(&layout.names[k]))
                     .flatten();
                 let try_lookup = |key: &crate::artifact::Hash| -> Option<super::user_cache::Entry> {
-                    c.cache.lookup_in_precomputed(key, norm_src, real_src, &canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))
-                        .filter(|entry| super::executable::accepts(&layout.names[k], &entry.artifact))
+                    c.cache.lookup_in_precomputed(key, norm_src, real_src, &canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]), c.archives.get(&layout.names[k]))
                         .filter(|entry| !(reject_stand_in && super::user_cache::stand_in(c.cache, entry)))
                 };
                 let trans_info = layout.imports[k].iter().map(|(j, flags)| {
@@ -7241,6 +7264,13 @@ pub(super) fn select_reusable_ws_kernel(
         return None;
     }
     find_ws_kernel(cache_source, dep_sections, base_artifacts, &selected_by_name, MIN_WS_KERNEL_IMAGE_MODULES)
+}
+
+/// Whether the cache has the kernel image of the dependency set `base`'s own. A set of it and of the workspace's cached modules is worth making
+/// only then: its kernel is this image and these modules, and over another set's image, which serves the builds of the modules one by one
+/// ([`find_dep_kernel`]), it would be all of the dependencies again, with their deferred parts.
+pub(crate) fn has_dependency_image(base: super::deps::SetView<'_>) -> bool {
+    super::driver::try_read_dep_kernel_sections(&base.key(), base.len(), &crate::elab::lean_meta::cache_dir()).is_some()
 }
 
 /// A full hit lets the CLI pack a single edit's entire common prefix or
@@ -8409,7 +8439,7 @@ mod tests {
         }));
         let (settings, native_keys, preferred_stand_ins) = Default::default();
         let ci = CacheInputs { cache: &cache, base: [0; 32], set_hashes: &[], set_stand_ins: &[], set_toolchain: 0, set_digests: &[], settings: &settings, native_keys: &native_keys,
-            leap_only: false, preferred_stand_ins: &preferred_stand_ins };
+            leap_only: false, preferred_stand_ins: &preferred_stand_ins, archives: &Default::default() };
         let (f0, f1) = (digests(1, 1), digests(1, 2));
         let (f_0, f_1) = (write("F", &[], &[], f0), write("F", &[], &[], f1));
         let b = write("B", &[("F", false)], &[("F", f_0)], digests(3, 3));
@@ -8637,7 +8667,7 @@ mod tests {
             settings: &settings,
             native_keys: &native_keys,
             leap_only: false,
-            preferred_stand_ins: &preferred_stand_ins,
+            preferred_stand_ins: &preferred_stand_ins, archives: &Default::default(),
         };
         let (overrides, consistent) = resolve_kernel_baseline_with(&layout, &selected, &ci, &hits, exact_all, exact_required);
         // A gets A0 override; C is exact_required so it gets NO override.
@@ -9665,7 +9695,7 @@ mod stand_in_validation_tests {
             settings: &settings,
             native_keys: &native_keys,
             leap_only: false,
-            preferred_stand_ins: &preferred_stand_ins,
+            preferred_stand_ins: &preferred_stand_ins, archives: &Default::default(),
         };
         let pre = precompute_user_cache(&layout, &[true, true, true], &ci);
         let hit_a = pre.hits[0].as_ref().and_then(|o| o.as_ref()).expect("A should fall back to interface hit");
@@ -9749,7 +9779,7 @@ mod stand_in_validation_tests {
             settings: &settings,
             native_keys: &native_keys,
             leap_only: false,
-            preferred_stand_ins: &preferred,
+            preferred_stand_ins: &preferred, archives: &Default::default(),
         };
         let pre = precompute_user_cache(&layout, &[true, true], &ci);
         assert_eq!(pre.hits[0].as_ref().unwrap().as_ref().unwrap().entry.artifact, art_a_si);
@@ -9774,7 +9804,7 @@ mod stand_in_validation_tests {
             settings: &settings,
             native_keys: &unverified_native_keys,
             leap_only: false,
-            preferred_stand_ins: &preferred,
+            preferred_stand_ins: &preferred, archives: &Default::default(),
         };
         let pre_reject = precompute_user_cache(&layout, &[true, true], &ci_reject);
         assert_eq!(pre_reject.hits[0].as_ref().unwrap().as_ref().unwrap().entry.artifact, art_a_src);

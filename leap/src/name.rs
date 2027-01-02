@@ -163,9 +163,12 @@ pub(crate) fn split_module_text(text: &str) -> (Option<&str>, &str) {
 }
 
 /// The Lean name `n` of a module, spelled as [`Names::module_text`] spells it.
-pub(crate) fn lean_module_text(n: lean_rt::obj::Ref<'_, lean_rt::views::Name>) -> String {
+pub(crate) fn lean_module_text(n: lean_rt::obj::Ref<'_, lean_rt::views::Name>) -> String { module_text(&lean_rt::name::name_components(n)) }
+
+/// The name of these components, spelled the same.
+pub(crate) fn module_text(parts: &[lean_rt::name::Comp<'_>]) -> String {
     let mut out = String::new();
-    for part in lean_rt::name::name_components(n) {
+    for part in parts {
         match part {
             lean_rt::name::Comp::Str(s) => push_module_part(&mut out, s),
             lean_rt::name::Comp::Num(k) => {
@@ -175,6 +178,20 @@ pub(crate) fn lean_module_text(n: lean_rt::obj::Ref<'_, lean_rt::views::Name>) -
         }
     }
     out
+}
+
+/// A name as text ([`Names::text`]).
+#[derive(Default, Clone, Debug)]
+pub struct Text(smallvec::SmallVec<[u8; 64]>);
+
+impl Text {
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0).expect("a name's text")
+    }
+}
+
+impl PartialEq<&str> for Text {
+    fn eq(&self, other: &&str) -> bool { self.0.as_slice() == other.as_bytes() }
 }
 
 impl Names {
@@ -215,6 +232,7 @@ impl PublishedNames {
             map: Default::default(),
             str_map: Default::default(),
             of_map,
+            private_prefixes: Default::default(),
             zygote_lean_hashes: Default::default(),
             lean_hashes: std::cell::RefCell::new(hashes),
         }
@@ -254,6 +272,8 @@ pub struct Names {
     zygote_str_map: Arc<HashTable<u32>>,
     /// The names `of` made, by their dotted strings, layered for lanes.
     of_map: crate::shared::LaneMap<Box<str>, Name>,
+    /// `private_prefix` by module.
+    private_prefixes: rustc_hash::FxHashMap<Name, Name>,
     /// Lean computed hashes for the immutable names whose hash has been read (layered for lanes).
     zygote_lean_hashes: LeanHashPages,
     lean_hashes: std::cell::RefCell<LeanHashPages>,
@@ -777,6 +797,20 @@ impl Names {
         }
         false
     }
+    /// The prefix of `module`'s private names (`mkPrivateNameCore`).
+    pub fn private_prefix(&mut self, module: Name) -> Name {
+        if let Some(&p) = self.private_prefixes.get(&module) { return p; }
+        let p = self.of("_private");
+        let p = self.append(p, module);
+        let p = self.num(p, 0);
+        if self.is_stable(p) { self.private_prefixes.insert(module, p); }
+        p
+    }
+    /// Whether the table has a private name of the module with the private prefix `prefix` that begins as `n` does. Without
+    /// one, no constant with a name in the table is `n` made private in the module.
+    pub fn begins_private(&self, prefix: Name, n: Name) -> bool {
+        self.find(prefix, self.part(self.root(n))).is_some()
+    }
     pub fn is_private(&self, n: Name) -> bool {
         let r = self.root(n);
         self.last_str(r) == Some("_private")
@@ -796,6 +830,45 @@ impl Names {
             }
         }
         s
+    }
+
+    /// [`Names::display`] of `n`, on the stack for the lengths that names of constants have.
+    pub fn text(&self, n: Name) -> Text {
+        let mut out = Text::default();
+        if n.is_anon() {
+            out.0.extend_from_slice(b"[anonymous]");
+            return out;
+        }
+        let parts: smallvec::SmallVec<[Part; 16]> = std::iter::successors(Some(n), |&n| Some(self.prefix(n)))
+            .take_while(|n| !n.is_anon()).map(|n| self.part(n)).collect();
+        for (i, part) in parts.into_iter().rev().enumerate() {
+            if i > 0 { out.0.push(b'.'); }
+            match part {
+                Part::Str(x) => out.0.extend_from_slice(self.sym_str(x).as_bytes()),
+                Part::Num(k) => out.0.extend_from_slice(k.to_string().as_bytes()),
+            }
+        }
+        out
+    }
+
+    /// Whether [`Names::display`] of `n` is `text`, compared from the last part on without making it.
+    pub fn displays(&self, mut n: Name, mut text: &str) -> bool {
+        if n.is_anon() {
+            return text == "[anonymous]";
+        }
+        loop {
+            let rest = match self.part(n) {
+                Part::Str(x) => text.strip_suffix(self.sym_str(x)),
+                Part::Num(k) => text.strip_suffix(k.to_string().as_str()),
+            };
+            let Some(rest) = rest else { return false };
+            n = self.prefix(n);
+            if n.is_anon() {
+                return rest.is_empty();
+            }
+            let Some(rest) = rest.strip_suffix('.') else { return false };
+            text = rest;
+        }
     }
 
     /// Module `n`'s name as plans, artifacts and the tables of modules spell it ([`push_module_part`]).
@@ -1149,6 +1222,28 @@ impl NameDelta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_names_text_and_comparison_are_its_display() {
+        let mut names = Names::new();
+        let num = names.num(Name::ANON, 3);
+        let private = names.of("_private.Lean.Meta");
+        let private = names.num(private, 0);
+        let dotted = names.str(Name::ANON, "a.b");
+        let long = names.of("Lean.Meta.Grind.NormalizePattern.getPatternArgKinds.match_1.splitter");
+        let all = [Name::ANON, names.of("Eq"), names.of("LE.le"), names.of("a.b"), dotted, names.str(dotted, "c"), names.of("b"), num,
+            names.str(num, "x"), private, names.str(private, "Nat"), names.num(private, 12), names.str(Name::ANON, ""), names.of("α.β"), long];
+        let deep = (0..200_000).fold(Name::ANON, |n, _| names.str(n, "d"));
+        assert!(names.text(deep).as_str() == names.display(deep) && names.displays(deep, &names.display(deep)));
+        let texts: Vec<String> = all.iter().map(|&n| names.display(n)).chain(["", ".", "Eq.", ".Eq", "a", "LE", "le", "3.", "[anonymous]x"].map(String::from)).collect();
+        for &n in &all {
+            assert_eq!(names.text(n).as_str(), names.display(n));
+            for t in &texts {
+                assert_eq!(names.displays(n, t), names.display(n) == *t, "{} and {t}", names.display(n));
+                assert_eq!(names.text(n) == t.as_str(), names.display(n) == *t);
+            }
+        }
+    }
 
     #[test]
     fn prefix_fingerprint_matches_the_v1_byte_stream_across_buffers() {

@@ -21,6 +21,7 @@ noncomputable def sessionEntryCode (c : Leap.Statement.Call) (args : SessionArgs
   | mkNumName _ pfx k => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.num_name args pfx k) (Leap.Host.Generated.Body.Kernel.parse.Input.num_name.recovers args pfx k)).body, fun p => (p.1, p.2)⟩
   | level _ u => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.level args u) (Leap.Host.Generated.Body.Kernel.parse.Input.level.recovers args u)).body, fun p => (p.1, p.2)⟩
   | node _ e => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.node args e) (Leap.Host.Generated.Body.Kernel.parse.Input.node.recovers args e)).body, fun p => (p.1, p.2)⟩
+  | appendNode _ e => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.append_node args e) (Leap.Host.Generated.Body.Kernel.parse.Input.append_node.recovers args e)).body, fun p => (p.1, p.2)⟩
   | declare _ d => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.declaration.Input.declare args d) (Leap.Host.Generated.Body.Kernel.declaration.Input.declare.recovers args d)).body, fun p => (p.1, p.2)⟩
   | flush _ => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.flush args) (Leap.Host.Generated.Body.Kernel.parse.Input.flush.recovers args)).body, fun p => (p.1, p.2)⟩
   | checkpoint _ => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.transaction.Input.checkpoint args) (Leap.Host.Generated.Body.Kernel.parse.transaction.Input.checkpoint.recovers args)).body, fun p => (p.2.2, p.2.1)⟩
@@ -63,6 +64,7 @@ theorem sessionEntry_eval_iff (ev : CallEvent) (args : SessionArgs ev.call)
   | mkNumName _ pfx k => exact (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.num_name args pfx k) (Leap.Host.Generated.Body.Kernel.parse.Input.num_name.recovers args pfx k)).agrees q _ rest
   | level _ u => exact (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.level args u) (Leap.Host.Generated.Body.Kernel.parse.Input.level.recovers args u)).agrees q _ rest
   | node _ e => exact (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.node args e) (Leap.Host.Generated.Body.Kernel.parse.Input.node.recovers args e)).agrees q _ rest
+  | appendNode _ e => exact (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.append_node args e) (Leap.Host.Generated.Body.Kernel.parse.Input.append_node.recovers args e)).agrees q _ rest
   | declare _ d => exact (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.declaration.Input.declare args d) (Leap.Host.Generated.Body.Kernel.declaration.Input.declare.recovers args d)).agrees q _ rest
   | flush _ => exact (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.flush args) (Leap.Host.Generated.Body.Kernel.parse.Input.flush.recovers args)).agrees q _ rest
   | checkpoint _ => exact (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.transaction.Input.checkpoint args) (Leap.Host.Generated.Body.Kernel.parse.transaction.Input.checkpoint.recovers args)).agrees q _ rest

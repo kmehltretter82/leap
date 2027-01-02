@@ -27,6 +27,10 @@ over=$(python3 -B "$remote/../gate/unsafe-budget.py" check "$checked" "$head") |
 # in bench/gate/thread-scopes.tsv with a reason confirming they never precede fork().
 python3 -B "$remote/../gate/thread-scope-check.py" check "$checked" "$head" >&2 ||
   { echo "land: raw std::thread::scope sites do not match bench/gate/thread-scopes.tsv (above): use leap_sys::process::scope, or allow-list post-fork sites in bench/gate/thread-scopes.tsv" >&2; exit 1; }
+# Non-test thread_local! audit table: every thread_local! under leap/ must be audited as either per-thread
+# (safe across cooperative fiber switches) or per-fiber (swapped in swap_context or Host::switch_task).
+python3 -B "$remote/../gate/thread-local-check.py" check "$checked" "$head" >&2 ||
+  { echo "land: non-test thread_local! statics under leap/ do not match bench/gate/thread-locals.tsv (above): audit each new static as per-thread or swap it per-fiber" >&2; exit 1; }
 # Lean-version drift: no-op on same-version PRs; on a cross-version merge or toolchain bump, requires every
 # drifting override, view, port and option to be reviewed in bench/gate/lean-drift.tsv.
 python3 -B "$remote/../gate/lean-drift.py" check "$checked" "$head" >&2 ||
@@ -39,3 +43,15 @@ if [ -n "$(git diff --name-only "$checked" "$head" -- leap/lean-meta/lean-patche
 fi
 python3 -B "$remote/../gate/lean-patches.py" "${patch_flags[@]}" "$head" >&2 ||
   { echo "land: leap/lean-meta/lean-patches.tsv failed validation (above)" >&2; exit 1; }
+# Lean C ABI parity across leap-elab (capi.rs), the interpreter (externs.rs), and executables (exe_lean_h.rs).
+abi_flags=()
+if [ -n "$(git diff --name-only "$checked" "$head" -- leap/lean-sysroot/include/lean/lean.h leap/lean-meta/lean-toolchain leap/lean-rt/src/capi.rs leap/lean-rt/src/externs.rs leap/src/elab/lean_meta/externs.rs leap/lean-native/src/exe_lean_h.rs)" ]; then
+  abi_flags+=(--require-installed)
+fi
+python3 -B "$remote/../gate/lean-h-abi.py" "${abi_flags[@]}" "$head" >&2 ||
+  { echo "land: Lean C ABI parity check failed (above): update capi.rs, externs.rs, or exe_lean_h.rs for every lean.h export/inline" >&2; exit 1; }
+# Lean constant names referenced in Rust must exist in the target stock toolchain (catches version renames and typos).
+if [ -n "$(git diff --name-only "$checked" "$head" -- leap/lean-meta/lean-toolchain leap/src leap/lean-rt/src leap/lean-native/src bench/gate/lean-consts.py)" ]; then
+  python3 -B "$remote/../gate/lean-consts.py" "$head" >&2 ||
+    { echo "land: Lean constant names in Rust do not exist in the target toolchain (above): update the names for this Lean version" >&2; exit 1; }
+fi

@@ -472,6 +472,34 @@ pub struct ProjInfo {
     pub from_class: bool,
 }
 
+/// Lean's `Match.Overlaps`: for each alternative that others may overlap those others, both in the order in which Lean inserts
+/// them. The trees of Lean's table have their shape from that order, which an importer can see.
+pub type Overlaps = Vec<(u32, Vec<u32>)>;
+
+/// Lean's `Overlaps.insert`.
+pub fn insert_overlap(overlaps: &mut Overlaps, overlapping: usize, overlapped: usize) {
+    let (overlapping, overlapped) = (overlapping as u32, overlapped as u32);
+    match overlaps.iter_mut().find(|(i, _)| *i == overlapped) {
+        Some((_, js)) => if !js.contains(&overlapping) { js.push(overlapping) },
+        None => overlaps.push((overlapped, vec![overlapping])),
+    }
+}
+
+/// Lean's `Overlaps.overlapping`: in ascending order.
+pub fn overlapping(overlaps: &[(u32, Vec<u32>)], overlapped: usize) -> Vec<usize> {
+    let mut js: Vec<usize> = overlaps.iter().filter(|(i, _)| *i as usize == overlapped).flat_map(|(_, js)| js.iter().map(|&j| j as usize)).collect();
+    js.sort_unstable();
+    js
+}
+
+/// `overlaps` with everything in ascending order, as `LeapMeta.matcherRecord` writes stock's.
+pub fn sorted_overlaps(overlaps: &[(u32, Vec<u32>)]) -> Overlaps {
+    let mut sorted = overlaps.to_vec();
+    for (_, js) in &mut sorted { js.sort_unstable(); }
+    sorted.sort_unstable();
+    sorted
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MatcherInfo {
     pub num_params: u32,
@@ -483,7 +511,7 @@ pub struct MatcherInfo {
     pub discr_hnames: Vec<Option<Name>>,
     /// For each alternative that earlier ones overlap, the indices of those earlier alternatives (Lean's
     /// `Overlaps`: an overlapped alternative to the alternatives overlapping it).
-    pub overlaps: Vec<(u32, Vec<u32>)>,
+    pub overlaps: Overlaps,
 }
 
 /// A matcher alternative: its fields, its overlap hypotheses, and whether it takes a `Unit` thunk (no fields).
@@ -2414,6 +2442,29 @@ struct Views {
 const MAX_PROJECT_VIEWS: usize = 256;
 
 impl Views {
+    fn view_file(&self, key: u64) -> Option<std::path::PathBuf> {
+        Some(self.disk.as_ref()?.join(format!("{key:016x}.bin")))
+    }
+
+    /// The dependency view saved under `key`. Without its file, or with one that can't be read, the view is made again.
+    fn saved_view(&self, key: u64) -> Option<View> {
+        let path = self.view_file(key)?;
+        let view = std::fs::read(&path).ok().and_then(|bytes| bincode::deserialize(&bytes).ok());
+        if view.is_none() { let _ = std::fs::remove_file(&path); }
+        view
+    }
+
+    /// Save layer `layer` as the dependency view of `key`, for later builds.
+    fn save_view(&mut self, key: u64, layer: usize) {
+        if crate::build::output::skip_cache_writes() { return; }
+        let Some(path) = self.view_file(key) else { return };
+        let view = self.layers[layer].as_ref().expect("live import view");
+        match crate::env::replace(&path, &bincode::serialize(view).expect("serialize dependency view")) {
+            Ok(()) => { self.disk_keys.insert(key); }
+            Err(e) => crate::build::output::cache_failure(&path, e),
+        }
+    }
+
     fn from_flat(flat: FlatInfo, inst_indexed: usize) -> Self {
         Self {
             added: flat.added_len(),
@@ -2954,10 +3005,9 @@ impl Info {
         }
         // A disk checkpoint pays for the whole prefix. Extend a nearby in-memory prefix instead, retaining
         // its persistent-map sharing. Geometric checkpoints bound the duplicated serialized state.
-        if let Some((count, key)) = saved.filter(|(count, _)| *count > prefix * 2) {
-            let path = views.disk.as_ref().expect("dependency view cache").join(format!("{key:016x}.bin"));
-            let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            let view: View = bincode::deserialize(&bytes).expect("dependency view");
+        if let Some((count, key)) = saved.filter(|(count, _)| *count > prefix * 2)
+            && let Some(view) = views.saved_view(key)
+        {
             layer = views.alloc_layer(Box::new(view));
             views.bases.insert(key, layer);
             prefix = count;
@@ -2976,12 +3026,7 @@ impl Info {
             views.bases.insert(key, layer);
             first = count;
             if count.is_power_of_two() && !views.disk_keys.contains(&key) {
-                if let Some(disk) = &views.disk {
-                    let saved = views.layers[layer].as_ref().expect("live import view");
-                    let bytes = bincode::serialize(saved).expect("serialize dependency view");
-                    crate::env::replace(&disk.join(format!("{key:016x}.bin")), &bytes).expect("save dependency view");
-                    views.disk_keys.insert(key);
-                }
+                views.save_view(key, layer);
             }
         }
         views.last_base_key = dependencies.last().map(|&(_, key)| key);
@@ -3033,10 +3078,9 @@ impl Info {
             let base = views.layers[cp].as_ref().expect("live import view");
             self.restore_view(base, &views);
         } else {
-            if let Some((count, key)) = saved.filter(|(count, _)| *count > prefix * 2) {
-                let path = views.disk.as_ref().expect("dependency view cache").join(format!("{key:016x}.bin"));
-                let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-                let view: View = bincode::deserialize(&bytes).expect("dependency view");
+            if let Some((count, key)) = saved.filter(|(count, _)| *count > prefix * 2)
+                && let Some(view) = views.saved_view(key)
+            {
                 self.restore_view(&view, &views);
                 prefix = count;
             } else if let Some(Some(base)) = views.layers.get(layer) {
@@ -3197,10 +3241,12 @@ impl Info {
     /// Cache dependency views alongside the immutable dependency snapshot.
     pub fn cache_views(&mut self, snapshot: &std::path::Path) {
         let disk = snapshot.join("views");
-        std::fs::create_dir_all(&disk).expect("create dependency view cache");
+        if !crate::build::output::skip_cache_writes() && let Err(e) = std::fs::create_dir_all(&disk) {
+            crate::build::output::cache_failure(&disk, e);
+        }
         self.views.base_sources = self.source_order.len();
-        self.views.disk_keys = std::fs::read_dir(&disk).expect("dependency view cache").filter_map(|entry| {
-            let path = entry.expect("dependency view checkpoint").path();
+        self.views.disk_keys = std::fs::read_dir(&disk).into_iter().flatten().filter_map(|entry| {
+            let path = entry.ok()?.path();
             (path.extension()?.to_str()? == "bin").then_some(())?;
             u64::from_str_radix(path.file_stem()?.to_str()?, 16).ok()
         }).collect();

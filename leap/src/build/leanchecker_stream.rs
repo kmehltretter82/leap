@@ -4,13 +4,13 @@
 //! Architecture:
 //! - The clean parent process runs the modeled typed `leap_kernel::parse::Input` API, closed-world checks,
 //!   duplicate-theorem checks, post-flush inductive/constructor/recursor/quotient comparisons, and exit status.
-//!   It never opens or decodes `.olean` or `.oleap` files.
+//!   Only the child decodes declarations from `.olean` or `.oleap` files for replay.
 //! - A fresh child executable (`--leanchecker-decode-child`) discovers the transitive import graph in parallel,
 //!   decodes `.oleap` (`Section::Module` + `Section::Constants` only, never `Section::Kernel`) and `.olean`
 //!   files in parallel across worker threads, deduplicates names and universe levels globally across the stream,
 //!   and writes validated binary module frames over a stdout pipe to the parent.
-//! - Any truncated stream, protocol error, invalid index, disallowed omitted proof, or non-zero child exit is a
-//!   hard failure in the parent.
+//! - Acceptance requires a complete stream with valid indices and proof coverage, and a successful child exit.
+//!   A restart with exact module views discards the flat attempt and checks a new stream.
 
 use super::const_section::{ConstSection, RawConstKind};
 use super::olean_safe::{ObjRef, OleanBufPool, SafeOlean, Val};
@@ -37,7 +37,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use super::leanchecker::{STOCK_TOOLCHAIN, kernel_threads, println_unless_silent};
+use super::leanchecker::{STOCK_TOOLCHAIN, kernel_threads, println_unless_silent, string_literal_refs};
 
 // ---------------------------------------------------------------------------
 // IPC request & binary wire format constants
@@ -65,10 +65,13 @@ const TAG_HEADER: u8 = 0x01;
 const TAG_DEF_NAME_STR: u8 = 0x02;
 const TAG_DEF_NAME_NUM: u8 = 0x03;
 const TAG_DEF_LEVEL: u8 = 0x04;
+const TAG_PARTIAL: u8 = 0x05;
 const TAG_MODULE: u8 = 0x10;
 const TAG_ERROR: u8 = 0xFE;
 const TAG_EOF: u8 = 0xFF;
 
+// One batch must accommodate large import closures, but each hash costs the parent cache lookups.
+const MAX_PARTIAL_HASHES: usize = 32 * 1024;
 const MAX_WIRE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_WIRE_COUNT: usize = 32 * 1024 * 1024;
 
@@ -308,7 +311,7 @@ fn load_set_index(set_dir: &Path) -> Result<FxHashMap<String, (PathBuf, Hash)>, 
             return Err(format!("{}:{}: malformed modules.txt line", mod_file.display(), lineno + 1));
         };
         let hash = crate::artifact::of_hex(hex)
-            .map_err(|e| format!("{}:{}: invalid artifact hash: {e}", mod_file.display(), lineno + 1))?;
+            .map_err(|_| format!("{}:{}: invalid artifact hash", mod_file.display(), lineno + 1))?;
         let path = arts_dir.join(format!("{hex}.oleap"));
         map.insert(module.to_string(), (path, hash));
     }
@@ -494,7 +497,8 @@ fn collect_oleap_unexposed_defs(
 
 fn read_module_meta(
     module: &str,
-    source: &ChildModSource,
+    source: &mut ChildModSource,
+    partials: Option<&Mutex<Vec<Hash>>>,
     all_parts: bool,
     scan_index: bool,
     olean_pool: &mut OleanBufPool,
@@ -530,7 +534,16 @@ fn read_module_meta(
             Ok((is_module, imports, index))
         }
         ChildModSource::Oleap { path, hash } => {
-            let art = open_regular_artifact(module, path, hash)?;
+            let mut art = open_regular_artifact(module, path, hash)?;
+            if let Some(partials) = partials && art.is_partial() {
+                // The sandbox cannot relink the set. Discover and decode from the user's
+                // store, where a completed artifact replaces the prefix by rename.
+                *path = crate::artifact::path(&crate::artifact::user_cache().join("artifacts"), hash);
+                art = open_regular_artifact(module, path, hash)?;
+                if art.is_partial() {
+                    partials.lock().unwrap().push(*hash);
+                }
+            }
             let mod_bytes = art.section_lazy(ArtifactSection::Module).map_err(|e| format!("{module}: {e}"))?;
             let md: FastModHeader =
                 serde_json::from_slice(mod_bytes).map_err(|e| format!("{module}: decode ModuleData: {e}"))?;
@@ -1448,6 +1461,7 @@ struct ChildTopoNode {
 
 fn child_discover_topo(
     resolver: &mut ChildResolver,
+    partials: Option<&Mutex<Vec<Hash>>>,
     targets: &[String],
     all_parts: bool,
     pre_scan_imports: bool,
@@ -1480,7 +1494,6 @@ fn child_discover_topo(
                 }
                 e
             })?;
-            init_state.resolved.insert(r.clone(), src.clone());
             init_state.queue.push_back((r.clone(), src, false));
         }
     }
@@ -1516,8 +1529,8 @@ fn child_discover_topo(
                         g = cv.wait(g).unwrap();
                     }
                 };
-                let (name, src, scan) = task;
-                let res = read_module_meta(&name, &src, all_parts, scan, &mut olean_pool);
+                let (name, mut src, scan) = task;
+                let res = read_module_meta(&name, &mut src, partials, all_parts, scan, &mut olean_pool);
                 match res {
                     Ok((is_module, imports, pre_idx)) => {
                         // Identify newly discovered imports under `state`, resolve their paths under `resolver_mx`.
@@ -1530,6 +1543,7 @@ fn child_discover_topo(
                                     v.push((imp.module.clone(), pre_scan_imports && !is_t));
                                 }
                             }
+                            g.resolved.insert(name.clone(), src);
                             g.metas.insert(name, (is_module, imports, pre_idx));
                             v
                         };
@@ -1554,7 +1568,6 @@ fn child_discover_topo(
                             }
                         } else {
                             for (n, s, sc) in resolved_batch {
-                                g.resolved.insert(n.clone(), s.clone());
                                 g.queue.push_back((n, s, sc));
                             }
                         }
@@ -3607,8 +3620,10 @@ fn run_decode_child<W: Write>(req: DecodeRequest, writer: &mut WireWriter<W>) ->
     let mut resolver = ChildResolver::new(&req)?;
     let skip_import_proofs = req.skip_import_thm_proofs && !req.fresh;
     let n_threads = req.decode_threads.unwrap_or_else(|| kernel_threads().get()).max(1);
+    let partials = req.sandbox_ro_paths.as_ref().map(|_| Mutex::new(Vec::new()));
     let mut topo = child_discover_topo(
         &mut resolver,
+        partials.as_ref(),
         &req.targets,
         req.fresh,
         skip_import_proofs,
@@ -3617,6 +3632,17 @@ fn run_decode_child<W: Write>(req: DecodeRequest, writer: &mut WireWriter<W>) ->
     )?;
     let discover_ms = t_disc.elapsed().as_millis() as u64;
 
+    if let Some(partials) = partials {
+        let mut hashes = partials.into_inner().unwrap();
+        hashes.sort_unstable();
+        hashes.dedup();
+        if !hashes.is_empty() {
+            return writer.u8(TAG_PARTIAL)
+                .and_then(|()| writer.bytes(bytemuck::cast_slice(&hashes)))
+                .and_then(|()| writer.w.flush())
+                .map_err(|e| format!("child pipe write: {e}"));
+        }
+    }
     writer.write_header(resolver.used_release_core, &topo).map_err(|e| format!("child pipe write: {e}"))?;
 
     let t_dec = Instant::now();
@@ -3717,16 +3743,42 @@ fn run_decode_child<W: Write>(req: DecodeRequest, writer: &mut WireWriter<W>) ->
 }
 
 // ---------------------------------------------------------------------------
-// Clean parent pipe reader & strict validation (parent NEVER opens .olean/.oleap)
+// Parent pipe reader and validation of decoded declarations
 // ---------------------------------------------------------------------------
+
+/// Stream indices only. The reader has no kernel handles and never accesses the input.
+enum WireDef {
+    Str(u32, String),
+    Num(u32, u64),
+    Succ(u32),
+    Max(u32, u32),
+    IMax(u32, u32),
+    Param(u32),
+}
+
+impl WireDef {
+    fn install(self, input: &mut Input, names: &mut Vec<kt::Name>, levels: &mut Vec<kt::Level>) {
+        match self {
+            Self::Str(p, s) => names.push(input.str_name(names[p as usize], &s)),
+            Self::Num(p, k) => names.push(input.num_name(names[p as usize], BigUint::from(k))),
+            Self::Succ(u) => levels.push(input.level(KUniv::Succ(levels[u as usize]))),
+            Self::Max(u, v) => levels.push(input.level(KUniv::Max(levels[u as usize], levels[v as usize]))),
+            Self::IMax(u, v) => levels.push(input.level(KUniv::IMax(levels[u as usize], levels[v as usize]))),
+            Self::Param(n) => levels.push(input.level(KUniv::Param(names[n as usize]))),
+        }
+    }
+}
 
 struct WireReader<R: Read> {
     r: R,
+    names: usize,
+    levels: usize,
 }
 
 impl<R: Read> WireReader<R> {
     fn new(r: R) -> Self {
-        Self { r }
+        // Both replay paths start their handle vectors with the anonymous name and level zero.
+        Self { r, names: 1, levels: 1 }
     }
     #[inline]
     fn u8(&mut self) -> Result<u8, String> {
@@ -3843,77 +3895,63 @@ impl<R: Read> WireReader<R> {
         expected_mod_idx: u32,
         allow_thm_omitted: bool,
     ) -> Result<StreamEvent, String> {
+        self.read_event(expected_mod_idx, allow_thm_omitted, |def| def.install(input, k_names, k_levels))
+    }
+
+    fn read_event(
+        &mut self,
+        expected_mod_idx: u32,
+        allow_thm_omitted: bool,
+        mut define: impl FnMut(WireDef),
+    ) -> Result<StreamEvent, String> {
         loop {
             let tag = self.u8()?;
             match tag {
-                TAG_DEF_NAME_STR => {
+                TAG_DEF_NAME_STR | TAG_DEF_NAME_NUM => {
                     let pre = self.u32()?;
-                    let s = self.str()?;
-                    let &kpre = k_names
-                        .get(pre as usize)
-                        .ok_or_else(|| format!("decoder stream name parent {pre} out of range"))?;
-                    let kn = input.str_name(kpre, &s);
-                    k_names.push(kn);
-                }
-                TAG_DEF_NAME_NUM => {
-                    let pre = self.u32()?;
-                    let k = self.u64()?;
-                    let &kpre = k_names
-                        .get(pre as usize)
-                        .ok_or_else(|| format!("decoder stream name parent {pre} out of range"))?;
-                    let kn = input.num_name(kpre, BigUint::from(k));
-                    k_names.push(kn);
+                    let def = if tag == TAG_DEF_NAME_STR {
+                        WireDef::Str(pre, self.str()?)
+                    } else {
+                        WireDef::Num(pre, self.u64()?)
+                    };
+                    if pre as usize >= self.names {
+                        return Err(format!("decoder stream name parent {pre} out of range"));
+                    }
+                    define(def);
+                    self.names += 1;
                 }
                 TAG_DEF_LEVEL => {
-                    let ltag = self.u8()?;
-                    let kl = match ltag {
-                        1 => {
-                            let u = self.u32()?;
-                            let &ku = k_levels
-                                .get(u as usize)
-                                .ok_or_else(|| format!("decoder stream level {u} out of range"))?;
-                            input.level(KUniv::Succ(ku))
-                        }
-                        2 => {
+                    let levels = self.levels;
+                    let check = |u: u32| {
+                        if (u as usize) < levels { Ok(u) } else { Err(format!("decoder stream level {u} out of range")) }
+                    };
+                    let def = match self.u8()? {
+                        1 => WireDef::Succ(check(self.u32()?)?),
+                        tag @ (2 | 3) => {
                             let u = self.u32()?;
                             let v = self.u32()?;
-                            let &ku = k_levels
-                                .get(u as usize)
-                                .ok_or_else(|| format!("decoder stream level {u} out of range"))?;
-                            let &kv = k_levels
-                                .get(v as usize)
-                                .ok_or_else(|| format!("decoder stream level {v} out of range"))?;
-                            input.level(KUniv::Max(ku, kv))
-                        }
-                        3 => {
-                            let u = self.u32()?;
-                            let v = self.u32()?;
-                            let &ku = k_levels
-                                .get(u as usize)
-                                .ok_or_else(|| format!("decoder stream level {u} out of range"))?;
-                            let &kv = k_levels
-                                .get(v as usize)
-                                .ok_or_else(|| format!("decoder stream level {v} out of range"))?;
-                            input.level(KUniv::IMax(ku, kv))
+                            let (u, v) = (check(u)?, check(v)?);
+                            if tag == 2 { WireDef::Max(u, v) } else { WireDef::IMax(u, v) }
                         }
                         4 => {
                             let n = self.u32()?;
-                            let &kn = k_names
-                                .get(n as usize)
-                                .ok_or_else(|| format!("decoder stream level param name {n} out of range"))?;
-                            input.level(KUniv::Param(kn))
+                            if n as usize >= self.names {
+                                return Err(format!("decoder stream level param name {n} out of range"));
+                            }
+                            WireDef::Param(n)
                         }
                         t => return Err(format!("decoder stream invalid level tag {t}")),
                     };
-                    k_levels.push(kl);
+                    define(def);
+                    self.levels += 1;
                 }
                 TAG_MODULE => {
                     let mod_idx = self.u32()?;
                     if mod_idx != expected_mod_idx {
                         return Err(format!("decoder stream expected module {expected_mod_idx}, got {mod_idx}"));
                     }
-                    let max_n = k_names.len();
-                    let max_l = k_levels.len();
+                    let max_n = self.names;
+                    let max_l = self.levels;
 
                     let pool_len = self.u32()? as usize;
                     if pool_len > MAX_WIRE_COUNT {
@@ -4139,6 +4177,19 @@ enum StreamEvent {
     Eof { n_mods: u32, discover_ms: u64, decode_ms: u64, child_rss_kib: u64 },
 }
 
+struct LiteralSupportKNames {
+    nat: [kt::Name; 3],
+    string: [kt::Name; 10],
+}
+
+impl LiteralSupportKNames {
+    fn new(input: &mut Input) -> Self {
+        let nat = super::leanchecker::NAT_LITERAL_SUPPORT_NAMES.map(|s| intern_dotted_kname(input, s));
+        let string = super::leanchecker::STRING_LITERAL_SUPPORT_NAMES.map(|s| intern_dotted_kname(input, s));
+        Self { nat, string }
+    }
+}
+
 /// Compute `used_consts` in the clean parent from the received expressions (zero trust in child).
 /// Records only intra-module dependencies plus any external constant that fails the closed-world
 /// import visibility check, pruning subtrees with neither in O(1) using topological expr order.
@@ -4147,12 +4198,22 @@ fn compute_pipe_used_consts(
     k_names: &[kt::Name],
     owners: &FlatOwners,
     trans_imports: &ModBitSet,
+    lit_support: &LiteralSupportKNames,
 ) {
     let mut local_safe: FxHashSet<u32> =
         FxHashSet::with_capacity_and_hasher(pm.consts.len(), Default::default());
+    let mut local_nat: SmallVec<[u32; 3]> = SmallVec::new();
+    let mut local_str: SmallVec<[u32; 10]> = SmallVec::new();
     for c in &pm.consts {
         if !c.unsafe_ && !matches!(c.kind, ModKind::Def { partial: true, .. }) {
             local_safe.insert(c.name);
+            let kn = k_names[c.name as usize];
+            if lit_support.nat.contains(&kn) {
+                local_nat.push(c.name);
+            }
+            if lit_support.string.contains(&kn) {
+                local_str.push(c.name);
+            }
         }
     }
 
@@ -4184,6 +4245,8 @@ fn compute_pipe_used_consts(
                 interesting[*t as usize] || interesting[*v as usize] || interesting[*b as usize]
             }
             ModExpr::Proj(s, _, inner) => interesting[*inner as usize] || is_interesting_name(*s),
+            ModExpr::Nat(_) | ModExpr::BigNat(_) => !local_nat.is_empty(),
+            ModExpr::Str(_) => !local_str.is_empty(),
             _ => false,
         };
     }
@@ -4261,6 +4324,20 @@ fn compute_pipe_used_consts(
                         stack.push(*inner);
                     }
                 }
+                ModExpr::Nat(_) | ModExpr::BigNat(_) => {
+                    for &n in &local_nat {
+                        if n != c.name {
+                            push_n(n);
+                        }
+                    }
+                }
+                ModExpr::Str(_) => {
+                    for &n in &local_str {
+                        if n != c.name {
+                            push_n(n);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -4276,15 +4353,65 @@ fn make_small_nats() -> Vec<Arc<BigUint>> {
     (0u64..256).map(|n| Arc::new(BigUint::from(n))).collect()
 }
 
-/// Cache of translated nonempty `UniverseArgs` scoped to a live `Input`.
-/// Stored inside `KNode::Const(0, uargs)` because `UniverseArgs` is crate-private in `leap_kernel`.
+/// Common nodes shared by multiple module frames. Keys
+/// contain kernel handles, never frame-local wire indices. Only flat fresh
+/// replay retains them across modules. Duplicate-proof checkpoints start
+/// after translation and never populate this table.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum NodeKey {
+    Bound(u32),
+    Sort(kt::Level),
+    Constant(kt::Name),
+    Instance(kt::Name, kt::Level),
+    App(kt::Expr, kt::Expr),
+    Lam(kt::Expr, kt::Expr),
+    Pi(kt::Expr, kt::Expr),
+}
+
 #[derive(Default)]
-struct UArgsCache {
+enum NodeBuilder {
+    #[default]
+    Intern,
+    Append(Box<[Option<(NodeKey, kt::Expr)>]>),
+}
+
+impl NodeBuilder {
+    fn build(&mut self, input: &mut Input, node: KNode) -> kt::Expr {
+        use std::hash::BuildHasher;
+        let Self::Append(slots) = self else { return input.node(node) };
+        let key = match &node {
+            KNode::Bound(i) => NodeKey::Bound(*i),
+            KNode::Sort(l) => NodeKey::Sort(*l),
+            KNode::Const(n, us) if us.is_empty() => NodeKey::Constant(*n),
+            KNode::Const(n, us) if us.len() == 1 => NodeKey::Instance(*n, us[0]),
+            KNode::App(f, a) => NodeKey::App(*f, *a),
+            KNode::Lam(t, b) => NodeKey::Lam(*t, *b),
+            KNode::Pi(t, b) => NodeKey::Pi(*t, *b),
+            _ => return input.append_node(node),
+        };
+        let index = rustc_hash::FxBuildHasher.hash_one(key) as usize % slots.len();
+        let slot = &mut slots[index];
+        if let Some((old, expr)) = *slot
+            && old == key
+        {
+            return expr;
+        }
+        let expr = input.append_node(node);
+        *slot = Some((key, expr));
+        expr
+    }
+}
+
+/// Translation caches scoped to one live `Input`. Nonempty universe arguments are
+/// stored inside `KNode::Const(0, args)` because `UniverseArgs` is crate-private in `leap_kernel`.
+#[derive(Default)]
+struct TranslationCache {
+    nodes: NodeBuilder,
     single: FxHashMap<kt::Level, KNode>,
     multi: FxHashMap<SmallVec<[kt::Level; 4]>, KNode>,
 }
 
-impl UArgsCache {
+impl TranslationCache {
     #[inline]
     fn get_one(&mut self, kn: kt::Name, kl: kt::Level) -> KNode {
         let entry = self.single.entry(kl).or_insert_with(|| KNode::Const(0, kt::universe_args(&[kl])));
@@ -4311,7 +4438,7 @@ struct PipeTranslator<'a> {
     k_names: &'a [kt::Name],
     k_levels: &'a [kt::Level],
     small_nats: &'a [Arc<BigUint>],
-    uargs: &'a mut UArgsCache,
+    cache: &'a mut TranslationCache,
     in_view: bool,
     k_exprs: Vec<kt::Expr>,
     stack: Vec<(u32, bool)>,
@@ -4324,7 +4451,7 @@ impl<'a> PipeTranslator<'a> {
         k_names: &'a [kt::Name],
         k_levels: &'a [kt::Level],
         small_nats: &'a [Arc<BigUint>],
-        uargs: &'a mut UArgsCache,
+        cache: &'a mut TranslationCache,
         in_view: bool,
     ) -> Self {
         Self {
@@ -4332,7 +4459,7 @@ impl<'a> PipeTranslator<'a> {
             k_names,
             k_levels,
             small_nats,
-            uargs,
+            cache,
             in_view,
             k_exprs: vec![u32::MAX; pm.exprs.len()],
             stack: Vec::with_capacity(256),
@@ -4401,13 +4528,13 @@ impl<'a> PipeTranslator<'a> {
                         KNode::Const(kn, kt::universe_args(&[]))
                     } else if *len == 1 {
                         let kl = self.k_levels[self.pm.u32_pool[*start as usize] as usize];
-                        self.uargs.get_one(kn, kl)
+                        self.cache.get_one(kn, kl)
                     } else {
                         self.lv_buf.clear();
                         for idx in *start..(*start + *len) {
                             self.lv_buf.push(self.k_levels[self.pm.u32_pool[idx as usize] as usize]);
                         }
-                        self.uargs.get_slice(kn, &self.lv_buf)
+                        self.cache.get_slice(kn, &self.lv_buf)
                     }
                 }
                 ModExpr::App(f, a) => KNode::App(self.k_exprs[*f as usize], self.k_exprs[*a as usize]),
@@ -4431,7 +4558,7 @@ impl<'a> PipeTranslator<'a> {
                     KNode::Proj(kn, *i, self.k_exprs[*inner as usize])
                 }
             };
-            self.k_exprs[id as usize] = input.node(node);
+            self.k_exprs[id as usize] = self.cache.nodes.build(input, node);
         }
         self.k_exprs[root as usize]
     }
@@ -5027,21 +5154,19 @@ fn feed_module_flat(
     k_names: &[kt::Name],
     k_levels: &[kt::Level],
     small_nats: &[Arc<BigUint>],
-    uargs: &mut UArgsCache,
+    cache: &mut TranslationCache,
     input: &mut Input,
     post: &mut PostChecks,
     owners: &mut FlatOwners,
     trans_imports: &ModBitSet,
     quot_declared: &mut bool,
-    str_of_list: kt::Name,
-    char_of_nat: kt::Name,
     eq_name: kt::Name,
     is_fresh: bool,
     in_view: bool,
     emit_timing: bool,
     timings: &mut ParentTimings,
 ) -> Result<(), String> {
-    let mut tr = PipeTranslator::new(pm, k_names, k_levels, small_nats, uargs, in_view);
+    let mut tr = PipeTranslator::new(pm, k_names, k_levels, small_nats, cache, in_view);
 
     let mut by_kname: FxHashMap<kt::Name, u32> =
         FxHashMap::with_capacity_and_hasher(pm.consts.len(), Default::default());
@@ -5523,33 +5648,6 @@ fn feed_module_flat(
         }
     }
 
-    for prelude_kn in [str_of_list, char_of_nat] {
-        if let Some(&ci) = by_kname.get(&prelude_kn)
-            && state[ci as usize] == 0
-        {
-            replay_one(
-                prelude_kn,
-                ci as usize,
-                mod_idx,
-                mod_headers,
-                &pm.consts,
-                &mut tr,
-                input,
-                &by_kname,
-                &mut state,
-                post,
-                owners,
-                trans_imports,
-                quot_declared,
-                eq_name,
-                is_fresh,
-                in_view,
-                emit_timing,
-                timings,
-            )?;
-        }
-    }
-
     safe_order.sort_unstable_by_key(|&(kn, _)| kn);
     for (kn, ci) in safe_order {
         if state[ci as usize] == 0 {
@@ -5597,9 +5695,60 @@ fn feed_module_flat(
     Ok(())
 }
 
+type DecoderReader = WireReader<BufReader<std::process::ChildStdout>>;
+type DecoderStream = (std::process::Child, DecoderReader);
+
+/// Only the hashes come from the decoder. Paths and download locations come from the user's cache.
+fn complete_decoder_partials(mut child: Decoder, mut reader: DecoderReader) -> Result<(), String> {
+    let len = reader.u32()? as usize;
+    if len == 0 {
+        return Err("empty decoder artifact request".into());
+    }
+    if !len.is_multiple_of(size_of::<Hash>()) {
+        return Err("invalid decoder artifact hashes".into());
+    }
+    let count = len / size_of::<Hash>();
+    if count > MAX_PARTIAL_HASHES {
+        return Err(format!("too many decoder artifact hashes: {count} (limit {MAX_PARTIAL_HASHES})"));
+    }
+    let mut hashes = vec![Hash::default(); count];
+    reader.r.read_exact(bytemuck::cast_slice_mut(&mut hashes)).map_err(|e| format!("decoder stream truncated: {e}"))?;
+    finish_child(child.0.take().unwrap(), &mut reader)?;
+    super::partial::complete_requested(&crate::artifact::user_cache(), &hashes).map_err(|e| e.to_string())
+}
+
+/// A confined decoder may request one batch per check, including a restart with exact views.
+fn spawn_decoder_child(
+    req: &DecodeRequest,
+    requested: &mut bool,
+    spawn: &mut impl FnMut(&DecodeRequest) -> Result<DecoderStream, String>,
+) -> Result<(std::process::Child, DecoderReader, PipeHeader), String> {
+    use std::io::BufRead;
+    loop {
+        let (child, mut reader) = spawn(req)?;
+        let mut child = Decoder(Some(child));
+        if req.sandbox_ro_paths.is_some()
+            && reader.r.fill_buf().map_err(|e| format!("decoder pipe read: {e}"))?.first() == Some(&TAG_PARTIAL)
+        {
+            if *requested {
+                return Err("decoder requested artifact completion more than once per check".into());
+            }
+            *requested = true;
+            reader.u8()?;
+            complete_decoder_partials(child, reader)?;
+            continue;
+        }
+        let header = reader.read_header(&req.targets)?;
+        return Ok((child.0.take().unwrap(), reader, header));
+    }
+}
+
 /// Spawn the fresh isolated decoder child process and send `req` on its stdin.
-fn spawn_decoder_child(req: &DecodeRequest) -> Result<(std::process::Child, WireReader<BufReader<std::process::ChildStdout>>), String> {
+fn spawn_decoder_once(req: &DecodeRequest) -> Result<DecoderStream, String> {
+    #[cfg(not(test))]
     let exe = std::env::current_exe().map_err(|e| format!("locate current executable: {e}"))?;
+    #[cfg(test)]
+    let exe = tests::decoder_exe().ok_or("build leap-elab before running the sandboxed decoder")?;
     let mut child = Command::new(&exe)
         .arg("--leanchecker-decode-child")
         .stdin(Stdio::piped())
@@ -5616,13 +5765,29 @@ fn spawn_decoder_child(req: &DecodeRequest) -> Result<(std::process::Child, Wire
     Ok((child, WireReader::new(BufReader::with_capacity(256 * 1024, stdout))))
 }
 
+// Dropping the completion callback on an early return must unblock a pending pipe read
+// before leaving the thread scope, including on a restart with exact module views.
+struct Decoder(Option<std::process::Child>);
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        if let Some(child) = self.0.take() {
+            kill_child(child);
+        }
+    }
+}
+
 fn finish_child(mut child: std::process::Child, reader: &mut WireReader<BufReader<std::process::ChildStdout>>) -> Result<(), String> {
     // Confirm no trailing bytes after TAG_EOF.
     let mut extra = [0u8; 1];
-    if reader.r.read(&mut extra).map_err(|e| format!("decoder pipe read: {e}"))? != 0 {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("decoder child sent trailing bytes after EOF".into());
+    match reader.r.read(&mut extra) {
+        Ok(0) => {}
+        other => {
+            kill_child(child);
+            return Err(match other {
+                Err(e) => format!("decoder pipe read: {e}"),
+                Ok(_) => "decoder child sent trailing bytes after EOF".into(),
+            });
+        }
     }
     let status = child.wait().map_err(|e| format!("wait for decoder child: {e}"))?;
     if !status.success() {
@@ -5641,39 +5806,8 @@ fn kill_child(mut child: std::process::Child) {
 /// Skips empty non-cone import modules so large Mathlib closures only open/commit the small active cone,
 /// passing each active module's minimal direct active import frontier to `begin_module_artifact` so
 /// kernel views match Lean's exact import closure.
-fn replay_views_isolated(
-    req: &DecodeRequest,
-    verbose: bool,
-    silent: bool,
-    k_threads: std::num::NonZeroUsize,
-    allowed_axioms_opt: Option<&[&str]>,
-) -> Result<AxiomCheckResult, String> {
-    let t_total = Instant::now();
-    let emit_timing = std::env::var_os("LEAP_CHECKER_TIMING").is_some();
-    let (child, mut reader) = spawn_decoder_child(req)?;
-    let header = match reader.read_header(&req.targets) {
-        Ok(h) => h,
-        Err(e) => {
-            kill_child(child);
-            return Err(e);
-        }
-    };
-    replay_views_isolated_from(
-        child,
-        reader,
-        header,
-        req,
-        verbose,
-        silent,
-        t_total,
-        emit_timing,
-        k_threads,
-        allowed_axioms_opt,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
-fn replay_views_isolated_from(
+fn replay_views_isolated(
     child: std::process::Child,
     mut reader: WireReader<BufReader<std::process::ChildStdout>>,
     header: PipeHeader,
@@ -5723,17 +5857,14 @@ fn replay_views_stream<R: Read>(
     let mut k_names: Vec<kt::Name> = vec![0];
     let mut k_levels: Vec<kt::Level> = vec![input.level(KUniv::Zero)];
 
-    let string_n = input.str_name(0, "String");
-    let str_of_list = input.str_name(string_n, "ofList");
-    let char_n = input.str_name(0, "Char");
-    let char_of_nat = input.str_name(char_n, "ofNat");
     let eq_name = input.str_name(0, "Eq");
+    let lit_support = LiteralSupportKNames::new(&mut input);
     let quot_name = input.str_name(0, "Quot");
 
     let allowed_axiom_knames: FxHashSet<kt::Name> = allowed_axioms_opt
         .map(|list| list.iter().map(|s| intern_dotted_kname(&mut input, s)).collect())
         .unwrap_or_default();
-    let mut axiom_gids: FxHashMap<u32, SmallVec<[u32; 1]>> = FxHashMap::default();
+    let mut axiom_modules: FxHashMap<kt::Name, SmallVec<[u32; 1]>> = FxHashMap::default();
     let mut axiom_best_ref: FxHashMap<kt::Name, kt::Name> = FxHashMap::default();
     let mut has_illegal_axiom = false;
     let mut deferred_kernel_err: Option<String> = None;
@@ -5780,7 +5911,7 @@ fn replay_views_stream<R: Read>(
     }
 
     let small_nats = make_small_nats();
-    let mut uargs = UArgsCache::default();
+    let mut cache = TranslationCache::default();
     let toolchain = crate::artifact::toolchain();
     let mut section_hashes: Vec<Option<[u8; 32]>> = vec![None; n_mods];
     // For skipped empty non-cone modules, the minimal frontier of committed active modules in their
@@ -5811,7 +5942,8 @@ fn replay_views_stream<R: Read>(
                 &k_names,
                 &input,
                 &trans_imports[idx],
-                &mut axiom_gids,
+                &lit_support,
+                &mut axiom_modules,
                 &mut axiom_best_ref,
                 &allowed_axiom_knames,
                 &mut has_illegal_axiom,
@@ -5846,7 +5978,7 @@ fn replay_views_stream<R: Read>(
         }
         active_mods += 1;
 
-        compute_pipe_used_consts(&mut pm, &k_names, &owners, &trans_imports[idx]);
+        compute_pipe_used_consts(&mut pm, &k_names, &owners, &trans_imports[idx], &lit_support);
         if let Some(t) = t_r {
             timings.read_and_deps += t.elapsed();
         }
@@ -5909,14 +6041,12 @@ fn replay_views_stream<R: Read>(
             &k_names,
             &k_levels,
             &small_nats,
-            &mut uargs,
+            &mut cache,
             &mut input,
             &mut post,
             &mut owners,
             &trans_imports[idx],
             &mut quot_declared,
-            str_of_list,
-            char_of_nat,
             eq_name,
             false,
             true,
@@ -6083,31 +6213,29 @@ fn record_module_used_axioms(
     k_names: &[kt::Name],
     input: &Input,
     trans_imports: &ModBitSet,
-    axiom_gids: &mut FxHashMap<u32, SmallVec<[u32; 1]>>,
+    lit_support: &LiteralSupportKNames,
+    axiom_modules: &mut FxHashMap<kt::Name, SmallVec<[u32; 1]>>,
     axiom_best_ref: &mut FxHashMap<kt::Name, kt::Name>,
     allowed_axioms: &FxHashSet<kt::Name>,
     has_illegal_axiom: &mut bool,
 ) -> bool {
     for c in &pm.consts {
         if !c.unsafe_ && matches!(c.kind, ModKind::Axiom) {
-            axiom_gids.entry(c.name).or_default().push(mod_idx);
+            axiom_modules.entry(k_names[c.name as usize]).or_default().push(mod_idx);
         }
     }
-    if axiom_gids.is_empty() {
+    if axiom_modules.is_empty() {
         return false;
     }
-    let is_visible_ax = |n: u32| -> bool {
-        let Some(mods) = axiom_gids.get(&n) else {
-            return false;
-        };
-        mods.iter().any(|&m| m == mod_idx || trans_imports.contains(m))
-    };
+    let axiom = |n| axiom_modules.get(&n).map(|mods| (n, mods.as_slice()));
+    let string_axioms = lit_support.string.map(axiom);
     // Single forward pass over `pm.exprs` (wire order guarantees `child < parent`).
     let mut has_ax = vec![false; pm.exprs.len()];
     let mut any_ax = false;
     for (i, ex) in pm.exprs.iter().enumerate() {
         let hit = match ex {
-            ModExpr::Const(n, _, _) => axiom_gids.contains_key(n),
+            ModExpr::Const(n, ..) => axiom(k_names[*n as usize]).is_some(),
+            ModExpr::Str(s) => string_literal_refs(&string_axioms, s).next().is_some(),
             ModExpr::App(f, a) | ModExpr::Lam(f, a) | ModExpr::Pi(f, a) => {
                 has_ax[*f as usize] || has_ax[*a as usize]
             }
@@ -6160,34 +6288,25 @@ fn record_module_used_axioms(
             stamp = 1;
         }
         let ref_kn = k_names[c.name as usize];
+        let mut record = |(ax_kn, mods): (kt::Name, &[u32])| {
+            if !mods.iter().any(|&m| m == mod_idx || trans_imports.contains(m)) {
+                saw_out_of_scope_ax = true;
+            } else if ax_kn != ref_kn {
+                *has_illegal_axiom |= !allowed_axioms.contains(&ax_kn);
+                let best = axiom_best_ref.entry(ax_kn).or_insert(ref_kn);
+                if cmp_kname(input, ref_kn, *best).is_lt() {
+                    *best = ref_kn;
+                }
+            }
+        };
         while let Some(eid) = stack.pop() {
             if seen_expr[eid as usize] == stamp {
                 continue;
             }
             seen_expr[eid as usize] = stamp;
             match &pm.exprs[eid as usize] {
-                ModExpr::Const(n, _, _) => {
-                    if axiom_gids.contains_key(n) {
-                        if is_visible_ax(*n) {
-                            if *n != c.name {
-                                let ax_kn = k_names[*n as usize];
-                                if !allowed_axioms.contains(&ax_kn) {
-                                    *has_illegal_axiom = true;
-                                }
-                                axiom_best_ref
-                                    .entry(ax_kn)
-                                    .and_modify(|cur| {
-                                        if cmp_kname(input, ref_kn, *cur) == std::cmp::Ordering::Less {
-                                            *cur = ref_kn;
-                                        }
-                                    })
-                                    .or_insert(ref_kn);
-                            }
-                        } else {
-                            saw_out_of_scope_ax = true;
-                        }
-                    }
-                }
+                ModExpr::Const(n, ..) => axiom(k_names[*n as usize]).into_iter().for_each(&mut record),
+                ModExpr::Str(s) => string_literal_refs(&string_axioms, s).for_each(&mut record),
                 ModExpr::App(f, a) | ModExpr::Lam(f, a) | ModExpr::Pi(f, a) => {
                     if has_ax[*f as usize] {
                         stack.push(*f);
@@ -6239,10 +6358,12 @@ fn finalize_axioms(
     (used_axioms, illegal_axioms)
 }
 
-/// Complete any partial `.oleap` artifacts in `req.oleap_set_dir` that will need full theorem proofs,
-/// in the unsandboxed parent before spawning any decoder child (which `leap check` confines with
-/// read-only Landlock and no network).
+/// Complete partial artifacts in place only for trusted sets. Even the manifest and lock
+/// files of a sandboxed build can be symlinks chosen by the project.
 fn complete_oleap_set_for_request(req: &DecodeRequest) -> Result<(), String> {
+    if req.sandbox_ro_paths.is_some() {
+        return Ok(());
+    }
     let Some(ref set_dir) = req.oleap_set_dir else {
         return Ok(());
     };
@@ -6317,7 +6438,7 @@ pub(super) fn run_isolated_check(
     if !req.fresh && req.skip_import_thm_proofs && req.targets.len() >= 16 && total_threads.get() >= 2 {
         return run_isolated_check_sharded(req, verbose, silent, total_threads.get());
     }
-    let res = run_isolated_check_inner(req, verbose, silent, None, total_threads)?;
+    let res = run_isolated_check_inner(req, verbose, silent, None, total_threads, spawn_decoder_once)?;
     if let Some(err) = res.kernel_error {
         return Err(err);
     }
@@ -6435,7 +6556,7 @@ fn run_isolated_check_sharded(
                         decode_threads: Some(k_per_worker.get()),
                         ..req.clone()
                     };
-                    match run_isolated_check_inner(&shard_req, verbose, silent, None, k_per_worker) {
+                    match run_isolated_check_inner(&shard_req, verbose, silent, None, k_per_worker, spawn_decoder_once) {
                         Ok(res) => {
                             if let Some(err) = res.kernel_error {
                                 failed.store(true, Ordering::Release);
@@ -6489,7 +6610,7 @@ pub(super) fn run_isolated_check_for_lake_check(
         return Err("leap check requires fresh mode with all theorem proofs checked".into());
     }
     complete_oleap_set_for_request(req)?;
-    run_isolated_check_inner(req, false, true, Some(allowed_axioms), kernel_threads())
+    run_isolated_check_inner(req, false, true, Some(allowed_axioms), kernel_threads(), spawn_decoder_once)
 }
 
 fn intern_dotted_kname(input: &mut Input, dotted: &str) -> kt::Name {
@@ -6511,6 +6632,7 @@ fn run_isolated_check_inner(
     silent: bool,
     allowed_axioms_opt: Option<&[&str]>,
     k_threads: std::num::NonZeroUsize,
+    mut spawn: impl FnMut(&DecodeRequest) -> Result<DecoderStream, String>,
 ) -> Result<AxiomCheckResult, String> {
     if allowed_axioms_opt.is_some() && (!req.fresh || req.skip_import_thm_proofs) {
         return Err("axiom-checked replay requires fresh mode with all theorem proofs checked".into());
@@ -6518,20 +6640,14 @@ fn run_isolated_check_inner(
     let t_total = Instant::now();
     let emit_timing = std::env::var_os("LEAP_CHECKER_TIMING").is_some();
 
-    let (child, mut reader) = spawn_decoder_child(req)?;
-    let header = match reader.read_header(&req.targets) {
-        Ok(h) => h,
-        Err(e) => {
-            kill_child(child);
-            return Err(e);
-        }
-    };
-
+    let mut requested = false;
+    let mut start = || spawn_decoder_child(req, &mut requested, &mut spawn);
+    let (child, mut reader, header) = start()?;
     let any_module_target = !req.fresh && header.mods.iter().any(|m| m.is_target && m.is_module);
     // Module-system targets use exact per-module views directly (reusing the already-spawned
     // decoder child) so hidden definitions and `import all` visibility are checked in one pass.
     if allowed_axioms_opt.is_none() && any_module_target {
-        return replay_views_isolated_from(
+        return replay_views_isolated(
             child,
             reader,
             header,
@@ -6545,37 +6661,22 @@ fn run_isolated_check_inner(
         );
     }
 
-    let mut child = Some(child);
+    let mut decoder = Decoder(Some(child));
     match replay_flat_stream(
-        &mut reader,
-        header,
-        req,
-        verbose,
-        silent,
-        t_total,
-        emit_timing,
-        k_threads,
-        allowed_axioms_opt,
-        |r| finish_child(child.take().unwrap(), r),
-    ) {
-        Ok(FlatStreamOutcome::Done(res)) => Ok(res),
-        Ok(FlatStreamOutcome::NeedViewsFallback) => {
-            if let Some(c) = child.take() {
-                kill_child(c);
-            }
-            replay_views_isolated(req, verbose, silent, k_threads, allowed_axioms_opt)
-        }
-        Err(e) => {
-            if let Some(c) = child.take() {
-                kill_child(c);
-            }
-            Err(e)
+        &mut reader, header, req, verbose, silent, t_total, emit_timing, k_threads, allowed_axioms_opt,
+        move |r| finish_child(decoder.0.take().unwrap(), r),
+    )? {
+        FlatStreamOutcome::Done(res) => Ok(res),
+        FlatStreamOutcome::NeedViewsFallback => {
+            let t_total = Instant::now();
+            let (child, reader, header) = start()?;
+            replay_views_isolated(child, reader, header, req, verbose, silent, t_total, emit_timing, k_threads, allowed_axioms_opt)
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn replay_flat_stream<R: Read>(
+fn replay_flat_stream<R: Read + Send>(
     reader: &mut WireReader<R>,
     header: PipeHeader,
     req: &DecodeRequest,
@@ -6587,6 +6688,55 @@ fn replay_flat_stream<R: Read>(
     allowed_axioms_opt: Option<&[&str]>,
     on_eof: impl FnOnce(&mut WireReader<R>) -> Result<(), String>,
 ) -> Result<FlatStreamOutcome, String> {
+    // A rendezvous lets the reader prepare at most one more module while the caller
+    // replays this one. Only the replay thread installs definitions, in wire order.
+    std::thread::scope(|scope| {
+        let (send, events) = std::sync::mpsc::sync_channel(0);
+        let mods = &header.mods;
+        let worker = std::thread::Builder::new().name("leanchecker-reader".into()).spawn_scoped(scope, move || {
+            for idx in 0..=mods.len() {
+                let allow_omit = !req.fresh && req.skip_import_thm_proofs && mods.get(idx).is_some_and(|m| !m.is_target);
+                let mut defs = Vec::new();
+                let event = reader.read_event(idx as u32, allow_omit, |def| defs.push(def));
+                let stop = !matches!(event, Ok(StreamEvent::Module(_)));
+                if send.send(event.map(|e| (defs, e))).is_err() || stop {
+                    break;
+                }
+            }
+            reader
+        }).map_err(|e| format!("start decoder pipe reader: {e}"))?;
+        let mut worker = Some(worker);
+        let result = replay_flat_modules(
+            events, &header, req, verbose, silent, t_total, emit_timing, k_threads, allowed_axioms_opt,
+            || on_eof(worker.take().unwrap().join().map_err(|_| "decoder pipe reader panicked")?),
+        );
+        if let Some(worker) = worker {
+            worker.join().map_err(|_| "decoder pipe reader panicked")?;
+        }
+        result
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn replay_flat_modules(
+    events: std::sync::mpsc::Receiver<Result<(Vec<WireDef>, StreamEvent), String>>,
+    header: &PipeHeader,
+    req: &DecodeRequest,
+    verbose: bool,
+    silent: bool,
+    t_total: Instant,
+    emit_timing: bool,
+    k_threads: std::num::NonZeroUsize,
+    allowed_axioms_opt: Option<&[&str]>,
+    on_eof: impl FnOnce() -> Result<(), String>,
+) -> Result<FlatStreamOutcome, String> {
+    let receive = |input: &mut Input, names: &mut Vec<kt::Name>, levels: &mut Vec<kt::Level>| {
+        let (defs, event) = events.recv().map_err(|_| "decoder pipe reader stopped")??;
+        for def in defs {
+            def.install(input, names, levels);
+        }
+        Ok::<_, String>(event)
+    };
     let n_mods = header.mods.len();
     let total_imports = header.mods.iter().filter(|m| !m.is_target).count();
 
@@ -6604,22 +6754,19 @@ fn replay_flat_stream<R: Read>(
     let mut k_names: Vec<kt::Name> = vec![0];
     let mut k_levels: Vec<kt::Level> = vec![input.level(KUniv::Zero)];
 
-    let string_n = input.str_name(0, "String");
-    let str_of_list = input.str_name(string_n, "ofList");
-    let char_n = input.str_name(0, "Char");
-    let char_of_nat = input.str_name(char_n, "ofNat");
     let eq_name = input.str_name(0, "Eq");
+    let lit_support = LiteralSupportKNames::new(&mut input);
 
     let allowed_axiom_knames: FxHashSet<kt::Name> = allowed_axioms_opt
         .map(|list| list.iter().map(|s| intern_dotted_kname(&mut input, s)).collect())
         .unwrap_or_default();
-    let mut axiom_gids: FxHashMap<u32, SmallVec<[u32; 1]>> = FxHashMap::default();
+    let mut axiom_modules: FxHashMap<kt::Name, SmallVec<[u32; 1]>> = FxHashMap::default();
     let mut axiom_best_ref: FxHashMap<kt::Name, kt::Name> = FxHashMap::default();
     let mut has_illegal_axiom = false;
     let mut deferred_kernel_err: Option<String> = None;
 
     let small_nats = make_small_nats();
-    let mut uargs = UArgsCache::default();
+    let mut cache = TranslationCache::default();
     let mut post = PostChecks::default();
     let mut owners = FlatOwners::default();
     let mut quot_declared = false;
@@ -6632,9 +6779,8 @@ fn replay_flat_stream<R: Read>(
 
     for idx in 0..n_mods {
         let m = &header.mods[idx];
-        let allow_omit = !req.fresh && req.skip_import_thm_proofs && !m.is_target;
         let t_r = emit_timing.then(Instant::now);
-        let mut pm = match reader.next_module(&mut input, &mut k_names, &mut k_levels, idx as u32, allow_omit)? {
+        let mut pm = match receive(&mut input, &mut k_names, &mut k_levels)? {
             StreamEvent::Module(pm) => pm,
             StreamEvent::Eof { .. } => {
                 return Err("decoder stream ended before all modules were sent".into());
@@ -6647,7 +6793,8 @@ fn replay_flat_stream<R: Read>(
                 &k_names,
                 &input,
                 &mod_trans_imports[idx],
-                &mut axiom_gids,
+                &lit_support,
+                &mut axiom_modules,
                 &mut axiom_best_ref,
                 &allowed_axiom_knames,
                 &mut has_illegal_axiom,
@@ -6660,7 +6807,7 @@ fn replay_flat_stream<R: Read>(
                 continue;
             }
         }
-        compute_pipe_used_consts(&mut pm, &k_names, &owners, &mod_trans_imports[idx]);
+        compute_pipe_used_consts(&mut pm, &k_names, &owners, &mod_trans_imports[idx], &lit_support);
         if let Some(t) = t_r {
             timings.read_and_deps += t.elapsed();
         }
@@ -6682,14 +6829,12 @@ fn replay_flat_stream<R: Read>(
             &k_names,
             &k_levels,
             &small_nats,
-            &mut uargs,
+            &mut cache,
             &mut input,
             &mut post,
             &mut owners,
             &mod_trans_imports[idx],
             &mut quot_declared,
-            str_of_list,
-            char_of_nat,
             eq_name,
             req.fresh,
             false,
@@ -6735,6 +6880,11 @@ fn replay_flat_stream<R: Read>(
                     return Err(e);
                 }
                 timings.post += t_post.elapsed();
+                // Keep full sharing while the interner is small. Only allocate the
+                // bounded cache for streams that span multiple batches.
+                if matches!(cache.nodes, NodeBuilder::Intern) && idx + 1 < n_mods {
+                    cache.nodes = NodeBuilder::Append(vec![None; 1 << 16].into_boxed_slice());
+                }
                 post = PostChecks::default();
                 leap_sys::allocator::collect(true);
             }
@@ -6748,7 +6898,7 @@ fn replay_flat_stream<R: Read>(
     }
 
     let (discover_ms, decode_ms, child_rss_kib) =
-        match reader.next_module(&mut input, &mut k_names, &mut k_levels, n_mods as u32, false)? {
+        match receive(&mut input, &mut k_names, &mut k_levels)? {
             StreamEvent::Eof { n_mods: eof_n, discover_ms, decode_ms, child_rss_kib }
                 if eof_n as usize == n_mods =>
             {
@@ -6758,7 +6908,7 @@ fn replay_flat_stream<R: Read>(
                 return Err("decoder stream module count mismatch at EOF".into());
             }
         };
-    on_eof(reader)?;
+    on_eof()?;
 
     // Build sorted `usedAxioms` / `illegalAxioms` before freeing maps or flushing kernel.
     let (used_axioms, illegal_axioms) = if allowed_axioms_opt.is_some() {
@@ -6790,7 +6940,7 @@ fn replay_flat_stream<R: Read>(
     drop(mod_trans_imports);
     drop(k_names);
     drop(k_levels);
-    drop(uargs);
+    drop(cache);
     drop(small_nats);
     leap_sys::allocator::collect(true);
     let pre_flush_hwm_mib = if emit_timing { current_vm_hwm_kib() as f64 / 1024.0 } else { 0.0 };
@@ -6861,6 +7011,27 @@ fn replay_flat_stream<R: Read>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn fresh_node_cache_compares_complete_keys_on_collision() {
+        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        let mut builder = NodeBuilder::Append(vec![None].into_boxed_slice());
+        let prop = builder.build(&mut input, KNode::Sort(0));
+        assert_eq!(builder.build(&mut input, KNode::Sort(0)), prop);
+        let name = input.str_name(0, "C");
+        for node in [
+            KNode::Bound(0),
+            KNode::Const(name, kt::universe_args(&[])),
+            KNode::Const(name, kt::universe_args(&[0])),
+            KNode::App(prop, prop),
+            KNode::Lam(prop, prop),
+            KNode::Pi(prop, prop),
+            KNode::Let(prop, prop, prop),
+        ] {
+            let handle = builder.build(&mut input, node.clone());
+            assert_eq!(input.get_node(handle), node);
+        }
+    }
+
     fn encode_header(mods: &[(&str, bool, bool)]) -> Vec<u8> {
         let mut buf = Vec::new();
         buf.push(TAG_HEADER);
@@ -6874,6 +7045,119 @@ mod tests {
             buf.extend_from_slice(&0u32.to_le_bytes()); // n_imps
         }
         buf
+    }
+
+    #[test]
+    fn flat_replay_checks_the_last_event_before_finishing() {
+        let req = DecodeRequest {
+            fresh: true,
+            skip_import_thm_proofs: false,
+            targets: vec!["A".into()],
+            oleap_set_dir: None,
+            lean_path: vec![],
+            release_core_dir: None,
+            report_target_err: false,
+            decode_threads: Some(1),
+            sandbox_ro_paths: None,
+        };
+        #[cfg(panic = "unwind")]
+        {
+            struct PanickingReader;
+            impl Read for PanickingReader {
+                fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                    panic!("test reader failure")
+                }
+            }
+            let bytes = encode_header(&[("A", false, true)]);
+            let header = WireReader::new(&bytes[..]).read_header(&req.targets).unwrap();
+            let result = replay_flat_stream(
+                &mut WireReader::new(PanickingReader), header, &req, false, true, Instant::now(), false,
+                std::num::NonZeroUsize::MIN, None, |_| panic!("unexpected EOF"),
+            );
+            assert_eq!(result.err().unwrap(), "decoder pipe reader panicked");
+        }
+        let mut bytes = encode_header(&[("A", false, true)]);
+        let mut writer = WireWriter::new(&mut bytes);
+        writer.write_module(0, &DecodedMod { consts: vec![], arena: ModArena::new(), unexposed_defs: vec![] }).unwrap();
+        let check = |bytes: &[u8]| {
+            let mut reader = WireReader::new(bytes);
+            let header = reader.read_header(&req.targets).unwrap();
+            let result = replay_flat_stream(
+                &mut reader, header, &req, false, true, Instant::now(), false, std::num::NonZeroUsize::MIN, None,
+                |_| Err("decoder exit failure".into()),
+            );
+            result.err().expect("invalid stream or failed decoder must be refused")
+        };
+        assert!(check(&bytes).contains("truncated"));
+        let mut bad = bytes.clone();
+        WireWriter::new(&mut bad).write_error("late failure").unwrap();
+        assert_eq!(check(&bad), "late failure");
+        let mut wrong_count = bytes.clone();
+        WireWriter::new(&mut wrong_count).write_eof(2, 0, 0, 0).unwrap();
+        assert!(check(&wrong_count).contains("module count mismatch"));
+        WireWriter::new(&mut bytes).write_eof(1, 0, 0, 0).unwrap();
+        assert_eq!(check(&bytes), "decoder exit failure");
+    }
+
+    #[test]
+    fn fresh_replay_reuses_terms_after_duplicate_proof_rollback() {
+        fn replay(padding: usize, bad_duplicate: bool) -> Result<(), String> {
+            let mods = [("A", false, true), ("B", false, true), ("C", false, true)];
+            let mut bytes = encode_header(&mods);
+            let mut writer = WireWriter::new(&mut bytes);
+            for (idx, (module, _, _)) in mods.iter().enumerate() {
+                let mut arena = ModArena::new();
+                let prop = arena.push_expr(ModExpr::Sort(0));
+                let p = arena.push_expr(ModExpr::BVar(0));
+                let outer = arena.push_expr(ModExpr::BVar(1));
+                let imp = arena.push_expr(ModExpr::Pi(p, outer));
+                let ty = arena.push_expr(ModExpr::Pi(prop, imp));
+                let id = arena.push_expr(ModExpr::Lam(p, p));
+                let value = arena.push_expr(ModExpr::Lam(prop, id));
+                let mut consts = Vec::new();
+                // Flush A to enable sharing, then B to check the second proof and
+                // roll back its temporary declaration before C uses the same terms.
+                if idx < 2 {
+                    for i in 0..padding {
+                        let name = arena.intern_name(ModName::Str(0, format!("{module}{i}").into()));
+                        consts.push(ModConst {
+                            name, lparams: vec![], ty: prop, kind: ModKind::Axiom, unsafe_: false, used_consts: vec![],
+                        });
+                    }
+                }
+                let name = arena.intern_name(ModName::Str(0, if idx == 2 { "U" } else { "T" }.into()));
+                let proof = if idx == 1 && bad_duplicate { prop } else { value };
+                consts.push(ModConst {
+                    name, lparams: vec![], ty, kind: ModKind::Thm { value: proof, all: vec![name] },
+                    unsafe_: false, used_consts: vec![],
+                });
+                writer.write_module(idx as u32, &DecodedMod { consts, arena, unexposed_defs: vec![] }).unwrap();
+            }
+            writer.write_eof(3, 0, 0, 0).unwrap();
+            let req = DecodeRequest {
+                fresh: true,
+                skip_import_thm_proofs: false,
+                targets: mods.iter().map(|m| m.0.to_string()).collect(),
+                oleap_set_dir: None,
+                lean_path: vec![],
+                release_core_dir: None,
+                report_target_err: false,
+                decode_threads: Some(1),
+                sandbox_ro_paths: None,
+            };
+            let mut reader = WireReader::new(&bytes[..]);
+            let header = reader.read_header(&req.targets)?;
+            let threads = std::num::NonZeroUsize::MIN;
+            match replay_flat_stream(&mut reader, header, &req, false, true, Instant::now(), false, threads, None, |_| Ok(()))? {
+                FlatStreamOutcome::Done(result) => result.kernel_error.map_or(Ok(()), Err),
+                FlatStreamOutcome::NeedViewsFallback => panic!("unexpected views fallback"),
+            }
+        }
+
+        replay(7_999, false).unwrap();
+        let err = replay(0, true).unwrap_err();
+        assert!(err.contains("duplicate theorem"), "{err}");
+        assert_eq!(replay(7_999, true).unwrap_err(), err);
     }
 
     #[test]
@@ -7111,6 +7395,106 @@ mod tests {
         }
     }
 
+    // The unit-test executable runs libtest, not --leanchecker-decode-child.
+    pub(super) fn decoder_exe() -> Option<PathBuf> {
+        std::env::current_exe().ok()?.ancestors().map(|d| d.join("leap-elab")).find(|p| p.is_file())
+    }
+
+    #[test]
+    fn sandboxed_check_leaves_the_build_set_to_the_decoder() {
+        use std::os::unix::fs::symlink;
+        let root = leap_sys::fs::create_private_dir(&std::env::temp_dir(), "leap-check").unwrap();
+        let set = root.join("set");
+        fs::create_dir(&set).unwrap();
+        symlink("..", set.join("artifacts")).unwrap();
+        fs::write(set.join("format"), crate::artifact::hex(&crate::artifact::toolchain())).unwrap();
+        fs::write(set.join("head.jsonl"), "").unwrap();
+        fs::write(set.join(super::super::deps::BUILTIN_PARSER), "").unwrap();
+        fs::write(set.join("modules.txt"), "").unwrap();
+        symlink("../readers", set.join(".readers.lock")).unwrap();
+        symlink("../update", set.join(".update.lock")).unwrap();
+        let req = DecodeRequest {
+            fresh: true, skip_import_thm_proofs: false, targets: vec!["A".into()],
+            oleap_set_dir: Some(set.clone()), lean_path: vec![], release_core_dir: None,
+            report_target_err: false, decode_threads: None, sandbox_ro_paths: Some(vec![set.clone()]),
+        };
+        assert!(super::super::deps::DependencySet::is_complete(&set));
+        let sandbox = leap_sys::sandbox::probe_available().is_ok() && decoder_exe().is_some();
+        let check = || run_isolated_check_for_lake_check(&req, &[]).err().expect("check must fail");
+        let denied = io::Error::from_raw_os_error(libc::EACCES);
+        if sandbox {
+            // An empty manifest reaches the decoder without taking either lock.
+            assert_eq!(check(), "unknown module 'A'");
+
+            // Reading the external file would give a format error, not a denied open.
+            let hash = [1; 32];
+            fs::write(set.join("modules.txt"), format!("A {}\n", crate::artifact::hex(&hash))).unwrap();
+            fs::write(crate::artifact::path(&root, &hash), b"invalid artifact").unwrap();
+            let path = crate::artifact::path(&set.join("artifacts"), &hash);
+            assert_eq!(check(), format!("A: {}: {denied}", path.display()));
+        } else {
+            complete_oleap_set_for_request(&req).unwrap();
+        }
+        assert!(!root.join("readers").exists() && !root.join("update").exists());
+
+        // An incomplete set must not trigger even the fallback manifest read in the parent.
+        fs::remove_file(set.join("format")).unwrap();
+        fs::remove_file(set.join("modules.txt")).unwrap();
+        fs::write(root.join("outside"), "A outside-field").unwrap();
+        symlink("../outside", set.join("modules.txt")).unwrap();
+        if sandbox {
+            assert_eq!(check(), format!("{}: {denied}", set.join("modules.txt").display()));
+        } else {
+            complete_oleap_set_for_request(&req).unwrap();
+        }
+        let err = load_set_index(&set).unwrap_err();
+        assert!(err.contains("invalid artifact hash") && !err.contains("outside-field"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // A short scripted reply still goes through the child's pipe, exit check and restart logic.
+    fn decoder_reply(bytes: &[u8]) -> Result<DecoderStream, String> {
+        let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        let reader = WireReader::new(BufReader::new(child.stdout.take().unwrap()));
+        Ok((child, reader))
+    }
+
+    fn check_decoder_requests(req: &DecodeRequest, hash: Hash, module: &DecodedMod) {
+        let req = DecodeRequest { targets: vec!["Dep".into(), "Top".into()], ..req.clone() };
+        let rejected = |replies: &[&[u8]], reason: &str| {
+            let mut replies = replies.iter();
+            let result = run_isolated_check_inner(&req, false, true, Some(&["P", "h"]), std::num::NonZeroUsize::MIN,
+                |_| decoder_reply(replies.next().expect("unexpected decoder restart")));
+            let err = result.err().expect("decoder request accepted");
+            assert!(err.contains(reason), "{err}");
+            assert!(replies.next().is_none());
+        };
+        let request = |bytes: &[u8]| {
+            let mut buf = vec![TAG_PARTIAL];
+            WireWriter::new(&mut buf).bytes(bytes).unwrap();
+            buf
+        };
+        rejected(&[&request(&[])], "empty decoder artifact request");
+        rejected(&[&request(&hash[..31])], "invalid decoder artifact hashes");
+        rejected(&[&request(&[0; 32])], "no record of a partial artifact");
+        // Refuse the length before reading the payload or looking up any records.
+        let mut oversized = vec![TAG_PARTIAL];
+        WireWriter::new(&mut oversized).u32(((MAX_PARTIAL_HASHES + 1) * size_of::<Hash>()) as u32).unwrap();
+        rejected(&[&oversized], "too many decoder artifact hashes");
+
+        // The first request names an artifact completed concurrently. Two sibling modules
+        // declaring the same axiom force the flat replay to restart with exact views.
+        let known = request(&hash);
+        let mut siblings = encode_header(&[("Dep", false, true), ("Top", false, true)]);
+        let mut writer = WireWriter::new(&mut siblings);
+        writer.write_module(0, module).unwrap();
+        writer.write_module(1, module).unwrap();
+        writer.write_eof(2, 0, 0, 0).unwrap();
+        rejected(&[&known, &known], "more than once per check");
+        rejected(&[&known, &siblings, &known], "more than once per check");
+    }
+
     #[test]
     fn complete_oleap_set_completes_for_fresh_and_skips_import_proofs_in_default() {
         let name = "build::leanchecker_stream::tests::complete_oleap_set_completes_for_fresh_and_skips_import_proofs_in_default";
@@ -7243,8 +7627,7 @@ mod tests {
             let dm = decode_oleap_mod_direct("Dep", &dep_live, &dep_hash, true).unwrap();
             assert_eq!(dm.consts.len(), 3);
 
-            // 2. Fresh mode (`leap check` / `leanchecker --fresh`) completes `Dep` in the unsandboxed parent
-            //    before spawning any sandboxed decoder child.
+            // 2. `leanchecker --fresh` completes `Dep` in place before starting the decoder.
             std::fs::write(served.join("pack"), &frame).unwrap();
             let fresh_req = DecodeRequest { fresh: true, skip_import_thm_proofs: false, ..default_req.clone() };
             complete_oleap_set_for_request(&fresh_req).unwrap();
@@ -7261,6 +7644,42 @@ mod tests {
             complete_oleap_set_for_request(&stale_req).unwrap();
             assert!(!crate::artifact::Artifact::map(&dep_stale, &dep_hash).unwrap().is_partial());
             assert_eq!(std::fs::read(&dep_stale).unwrap(), dep_whole_bytes);
+
+            // 4. The sandboxed decoder requests the deferred proof by hash. The parent
+            //    completes only its cache, and replay uses it despite the stale set link.
+            super::super::partial::tests::install(&cache, &dep_hash, &url, false);
+            let check_set = root.join("set-check");
+            let dep_check = mk_set(&check_set);
+            let check_req = DecodeRequest {
+                targets: vec!["Dep".into()], oleap_set_dir: Some(check_set.clone()),
+                sandbox_ro_paths: Some(vec![check_set, cache.clone()]), ..stale_req
+            };
+            // Two names for the same prefix must cost the parent only one lookup.
+            let hex = crate::artifact::hex(&dep_hash);
+            fs::write(check_req.oleap_set_dir.as_ref().unwrap().join("modules.txt"), format!("Dep {hex}\nAlias {hex}\n")).unwrap();
+            let mut aliases = check_req.clone();
+            aliases.targets.push("Alias".into());
+            let mut request = Vec::new();
+            run_decode_child(aliases, &mut WireWriter::new(&mut request)).unwrap();
+            let mut reader = WireReader::new(&request[..]);
+            assert_eq!(reader.u8().unwrap(), TAG_PARTIAL);
+            assert_eq!(reader.bytes().unwrap(), dep_hash);
+            assert!(reader.r.is_empty());
+
+            fs::write(served.join("pack"), &frame).unwrap();
+            let result = if leap_sys::sandbox::probe_available().is_ok() && decoder_exe().is_some() {
+                run_isolated_check_for_lake_check(&check_req, &["P", "h"]).unwrap()
+            } else {
+                run_isolated_check_inner(&check_req, false, true, Some(&["P", "h"]), std::num::NonZeroUsize::MIN, |req| {
+                    let mut bytes = Vec::new();
+                    run_decode_child(req.clone(), &mut WireWriter::new(&mut bytes))?;
+                    decoder_reply(&bytes)
+                }).unwrap()
+            };
+            assert!(result.illegal_axioms.is_empty() && result.kernel_error.is_none());
+            assert_eq!(fs::read(&dep_partial_store).unwrap(), dep_whole_bytes);
+            assert!(Artifact::map(&dep_check, &dep_hash).unwrap().is_partial());
+            check_decoder_requests(&check_req, dep_hash, &dm_full);
         });
     }
 
@@ -7385,6 +7804,36 @@ mod tests {
         // 1. Crafted artifact: `A` declares unused `axiom cheat`, `M` (not importing `A`) declares
         //    `theorem bad := cheat`. Flat mode must fall back to views, and views must reject `bad`.
         let hostile = build_stream(&[("A", mk_unused_axiom_mod("cheat")), ("M", mk_crafted_use_mod("bad", "cheat"))]);
+        // A restart must close a stalled writer before joining the reader. The child
+        // emits a byte after a deadline so a missing cancellation fails instead of hanging.
+        {
+            struct StalledPipe(std::process::ChildStdout);
+            impl Read for StalledPipe {
+                fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                    let n = self.0.read(buf)?;
+                    assert_eq!(n, 0, "decoder was not cancelled");
+                    Ok(n)
+                }
+            }
+            let mut child = Command::new("python3").args(["-c", "import time; time.sleep(20); print(1)"])
+                .stdout(Stdio::piped()).spawn().unwrap();
+            let pipe = StalledPipe(child.stdout.take().unwrap());
+            let decoder = Decoder(Some(child));
+            let mut eof = Vec::new();
+            WireWriter::new(&mut eof).write_eof(2, 0, 0, 0).unwrap();
+            let mut reader = WireReader::new(hostile.strip_suffix(&eof[..]).unwrap().chain(pipe));
+            let req = DecodeRequest {
+                fresh: true, skip_import_thm_proofs: false, targets: vec!["A".into(), "M".into()],
+                oleap_set_dir: None, lean_path: vec![], release_core_dir: None, report_target_err: false,
+                decode_threads: Some(1), sandbox_ro_paths: None,
+            };
+            let header = reader.read_header(&req.targets).unwrap();
+            let outcome = replay_flat_stream(
+                &mut reader, header, &req, false, true, Instant::now(), false, one, Some(&[]),
+                move |_| { drop(decoder); panic!("unexpected EOF") },
+            ).unwrap();
+            assert!(matches!(outcome, FlatStreamOutcome::NeedViewsFallback));
+        }
         for allowed in [&[][..], &["cheat"][..]] {
             let (fell_back, res) = run_flat_and_views(&hostile, &["A", "M"], allowed);
             assert!(fell_back, "flat mode must fall back to views on out-of-scope axiom ref (allowed={allowed:?})");
@@ -7643,5 +8092,138 @@ mod tests {
             "Step 5 must reject file mutated on disk after Step 4"
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn canonical_quotient_k_declarations_match_kernel() {
+        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        let u = input.str_name(0, "u");
+        let lu = input.level(KUniv::Param(u));
+        let zero = input.level(KUniv::Zero);
+        let prop = input.node(KNode::Sort(zero));
+        let sort_u = input.node(KNode::Sort(lu));
+        let b0 = input.node(KNode::Bound(0));
+        let b1 = input.node(KNode::Bound(1));
+        let eq_n = input.str_name(0, "Eq");
+        let eq_refl_n = input.str_name(eq_n, "refl");
+        let eq_c = input.node(KNode::Const(eq_n, kt::universe_args(&[lu])));
+        let eq_ty = {
+            let p2 = input.node(KNode::Pi(b1, prop));
+            let p1 = input.node(KNode::Pi(b0, p2));
+            input.node(KNode::Pi(sort_u, p1))
+        };
+        let eq_refl_ty = {
+            let app1 = input.node(KNode::App(eq_c, b1));
+            let app2 = input.node(KNode::App(app1, b0));
+            let app3 = input.node(KNode::App(app2, b0));
+            let p1 = input.node(KNode::Pi(b0, app3));
+            input.node(KNode::Pi(sort_u, p1))
+        };
+        input
+            .declare(Declaration::Inductive(InductiveBlock {
+                params: 2,
+                types: vec![Inductive {
+                    signature: Signature { name: eq_n, params: vec![u], ty: eq_ty },
+                    indices: 1,
+                    constructors: vec![Constructor {
+                        signature: Signature { name: eq_refl_n, params: vec![u], ty: eq_refl_ty },
+                        fields: 0,
+                        unsafe_: false,
+                    }],
+                    unsafe_: false,
+                }],
+            }))
+            .unwrap();
+        declare_canonical_quotient_k(&mut input).expect("declare_canonical_quotient_k must match kernel");
+    }
+
+    #[test]
+    fn string_literal_axioms_respect_imports() {
+        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        let support = LiteralSupportKNames::new(&mut input);
+        let names = [0, intern_dotted_kname(&mut input, "Char.ofNat"), input.str_name(0, "witness")];
+        let decl = |name, kind| ModConst { name, kind, ty: 0, lparams: vec![], unsafe_: false, used_consts: vec![] };
+        let mut pm = PipeMod {
+            exprs: vec![ModExpr::Sort(0), ModExpr::Str("λ".into())],
+            consts: vec![decl(1, ModKind::Axiom)],
+            u32_pool: vec![],
+            unexposed_defs: vec![],
+        };
+        let mut axioms = FxHashMap::default();
+        let mut imports = ModBitSet::new(2);
+        let mut scan = |idx, pm: &PipeMod, imports: &ModBitSet| {
+            let mut refs = FxHashMap::default();
+            let mut illegal = false;
+            let fallback = record_module_used_axioms(
+                idx, pm, &names, &input, imports, &support, &mut axioms, &mut refs, &FxHashSet::default(), &mut illegal,
+            );
+            (fallback, illegal, refs.get(&names[1]).copied())
+        };
+        assert_eq!(scan(0, &pm, &imports), (false, false, None));
+        pm.consts = vec![decl(2, ModKind::Thm { value: 1, all: vec![2] })];
+        assert_eq!(scan(1, &pm, &imports), (true, false, None));
+        imports.insert(0);
+        assert_eq!(scan(1, &pm, &imports), (false, true, Some(names[2])));
+        pm.exprs[1] = ModExpr::Str("".into());
+        assert_eq!(scan(1, &pm, &imports), (false, false, None));
+    }
+
+    #[test]
+    fn literal_support_constants_ordered_before_literal_users() {
+        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        let lit_support = LiteralSupportKNames::new(&mut input);
+        let mut k_names = vec![0];
+        let mut intern = |s: &str| -> u32 {
+            let kn = intern_dotted_kname(&mut input, s);
+            let gid = k_names.len() as u32;
+            k_names.push(kn);
+            gid
+        };
+
+        let aaa_nat = intern("AAA_UsesNat");
+        let aaa_str = intern("AAA_UsesStr");
+        let nat_gids = ["Nat", "Nat.zero", "Nat.succ"].map(&mut intern);
+        let str_extra = ["List", "List.nil", "List.cons", "Char", "Char.ofNat", "String", "String.ofList"].map(&mut intern);
+
+        let exprs = vec![ModExpr::Sort(0), ModExpr::Nat(42), ModExpr::Str("hi".into())];
+        let mut consts = vec![
+            ModConst {
+                name: aaa_nat,
+                lparams: vec![],
+                ty: 0,
+                kind: ModKind::Def { value: 1, hints: Hints::Opaque, all: vec![aaa_nat], partial: false },
+                unsafe_: false,
+                used_consts: vec![],
+            },
+            ModConst {
+                name: aaa_str,
+                lparams: vec![],
+                ty: 0,
+                kind: ModKind::Def { value: 2, hints: Hints::Opaque, all: vec![aaa_str], partial: false },
+                unsafe_: false,
+                used_consts: vec![],
+            },
+        ];
+        for &g in nat_gids.iter().chain(&str_extra) {
+            consts.push(ModConst {
+                name: g,
+                lparams: vec![],
+                ty: 0,
+                kind: ModKind::Axiom,
+                unsafe_: false,
+                used_consts: vec![],
+            });
+        }
+        let mut pm = PipeMod { exprs, u32_pool: vec![], consts, unexposed_defs: vec![] };
+        let owners = FlatOwners::default();
+        let trans = ModBitSet::new(1);
+        compute_pipe_used_consts(&mut pm, &k_names, &owners, &trans, &lit_support);
+
+        for &g in &nat_gids {
+            assert!(pm.consts[0].used_consts.contains(&g), "Nat literal must depend on gid {g}");
+        }
+        for &g in nat_gids.iter().chain(&str_extra) {
+            assert!(pm.consts[1].used_consts.contains(&g), "String literal must depend on gid {g}");
+        }
     }
 }

@@ -5,7 +5,8 @@
 #![forbid(unsafe_code)]
 
 use crate::build::plan::{
-    ExeLinkSpec, ExeMeta, GlobMeta, LibMeta, NativeCompileSpec, PkgMeta, SeedModuleMeta, WorkspaceCatalog,
+    ExeLinkSpec, ExeMeta, GlobMeta, LibMeta, NativeCompileSpec, NeedsMeta, PkgMeta, SeedModuleMeta,
+    WorkspaceCatalog,
 };
 use crate::build::toml_parse::{self, Table, Value};
 use crate::parse::chars::{is_id_first, is_id_rest};
@@ -436,6 +437,80 @@ impl Default for LeanCfg {
     }
 }
 
+/// A Lake `BuildKey` parsed as a `PartialBuildKey` (`Lake.PartialBuildKey.parse`, `Lake/Build/Key.lean`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BuildKey {
+    Module(LeanName),
+    Package(LeanName),
+    PackageModule(LeanName, LeanName),
+    PackageTarget(LeanName, LeanName),
+    Facet(Box<BuildKey>, LeanName),
+}
+
+impl BuildKey {
+    /// Port of `Lake.PartialBuildKey.parse`.
+    fn parse_partial(s: &str) -> Option<Self> {
+        if s.is_empty() {
+            return None;
+        }
+        let mut parts = s.split(':');
+        let target_str = parts.next()?;
+        let mut key = Self::parse_target(target_str)?;
+        for facet in parts {
+            if facet.is_empty() {
+                return None;
+            }
+            key = Self::Facet(Box::new(key), LeanName::legal_or_simple(facet));
+        }
+        Some(key)
+    }
+
+    fn parse_target(s: &str) -> Option<Self> {
+        let mut slash = s.split('/');
+        let first = slash.next()?;
+        let Some(second) = slash.next() else {
+            if first.is_empty() {
+                return Some(Self::Package(LeanName::anonymous()));
+            }
+            if let Some(pkg) = first.strip_prefix('@') {
+                return Some(if pkg.is_empty() {
+                    Self::Package(LeanName::anonymous())
+                } else {
+                    Self::Package(LeanName::legal_or_simple(pkg))
+                });
+            }
+            if let Some(mod_name) = first.strip_prefix('+') {
+                if mod_name.is_empty() {
+                    return None;
+                }
+                return Some(Self::Module(LeanName::legal_or_simple(mod_name)));
+            }
+            return Self::parse_package_target(LeanName::anonymous(), first);
+        };
+        if slash.next().is_some() {
+            return None;
+        }
+        let pkg = first.strip_prefix('@').unwrap_or(first);
+        let owner = if pkg.is_empty() {
+            LeanName::anonymous()
+        } else {
+            LeanName::legal_or_simple(pkg)
+        };
+        Self::parse_package_target(owner, second)
+    }
+
+    fn parse_package_target(owner: LeanName, target: &str) -> Option<Self> {
+        if target.is_empty() {
+            return None;
+        }
+        if let Some(mod_name) = target.strip_prefix('+') {
+            Some(Self::PackageModule(owner, LeanName::legal_or_simple(mod_name)))
+        } else {
+            Some(Self::PackageTarget(owner, LeanName::legal_or_simple(target)))
+        }
+    }
+}
+
 #[derive(Clone)]
 struct ParsedLibCfg {
     name: LeanName,
@@ -444,7 +519,11 @@ struct ParsedLibCfg {
     globs: Vec<GlobMeta>,
     precompile_modules: bool,
     precompile_imports: bool,
+    precompile_library: bool,
+    is_plugin: bool,
     has_extra_deps: bool,
+    extra_dep_targets: Vec<LeanName>,
+    needs: Vec<BuildKey>,
     /// Its `defaultFacets` are `elabArts` alone: the library builds its modules without their IR.
     elab_only_default: bool,
     custom_native_facet: Option<String>,
@@ -458,6 +537,8 @@ struct ParsedExeCfg {
     root: LeanName,
     exe_name: String,
     has_extra_deps: bool,
+    extra_dep_targets: Vec<LeanName>,
+    needs: Vec<BuildKey>,
     support_interpreter: bool,
     shared_lean: bool,
     exe_only_link_args: Vec<String>,
@@ -497,6 +578,7 @@ struct ParsedPkgCfg {
     precompile_imports: bool,
     more_global_server_args: Vec<String>,
     has_extra_dep_targets: bool,
+    extra_dep_targets: Vec<LeanName>,
     has_extern_libs: bool,
     has_native_exe_meta: bool,
     enable_artifact_cache: Option<bool>,
@@ -685,6 +767,16 @@ fn decode_globs(v: &Value) -> Option<Vec<GlobMeta>> {
     match v {
         Value::Array(items) => items.iter().map(decode_glob).collect(),
         other => Some(vec![decode_glob(other)?]),
+    }
+}
+
+fn decode_partial_build_key_array(v: &Value) -> Option<Vec<BuildKey>> {
+    match v {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| BuildKey::parse_partial(&decode_string(item)?))
+            .collect(),
+        _ => None,
     }
 }
 
@@ -911,10 +1003,11 @@ fn parse_pkg_toml(
             _ => {}
         }
     }
-    let has_extra_dep_targets = match table.get("extraDepTargets") {
-        Some(v) => decode_nonempty_array(v)?,
-        None => false,
+    let extra_dep_targets = match table.get("extraDepTargets") {
+        Some(v) => decode_name_array(v)?,
+        None => Vec::new(),
     };
+    let has_extra_dep_targets = !extra_dep_targets.is_empty();
     let lean = decode_lean_cfg(&table)?;
     let default_targets = match table.get("defaultTargets") {
         Some(v) => decode_string_array(v)?
@@ -964,13 +1057,24 @@ fn parse_pkg_toml(
                 Some(v) => decode_bool(v)?,
                 None => false,
             };
-            let has_needs = match t.get("needs") {
-                Some(v) => decode_nonempty_array(v)?,
+            let lib_precompile_library = match t.get("precompileLibrary") {
+                Some(v) => decode_bool(v)?,
                 None => false,
             };
-            let has_extra = match t.get("extraDepTargets") {
-                Some(v) => decode_nonempty_array(v)?,
-                None => false,
+            // Custom `libName` changes `LeanLib.isPlugin` via `mkModuleInitializationStem`; fall back to Lake.
+            if let Some(v) = t.get("libName") {
+                if !decode_string(v)?.is_empty() {
+                    return None;
+                }
+            }
+            let lib_is_plugin = roots.len() == 1 && roots[0] == name;
+            let lib_needs = match t.get("needs") {
+                Some(v) => decode_partial_build_key_array(v)?,
+                None => Vec::new(),
+            };
+            let lib_extra_dep_targets = match t.get("extraDepTargets") {
+                Some(v) => decode_name_array(v)?,
+                None => Vec::new(),
             };
             // `decodeFacets`: each facet under the library facet kind; Lake's default is `leanArts`.
             let elab_only_default = match t.get("defaultFacets") {
@@ -985,7 +1089,11 @@ fn parse_pkg_toml(
                 globs,
                 precompile_modules: lib_precompile,
                 precompile_imports: lib_precompile_imports,
-                has_extra_deps: has_needs || has_extra,
+                precompile_library: lib_precompile_library,
+                is_plugin: lib_is_plugin,
+                has_extra_deps: !lib_needs.is_empty() || !lib_extra_dep_targets.is_empty(),
+                extra_dep_targets: lib_extra_dep_targets,
+                needs: lib_needs,
                 elab_only_default,
                 custom_native_facet: None,
                 lean: lib_lean,
@@ -1018,13 +1126,13 @@ fn parse_pkg_toml(
                 Some(v) => decode_string(v)?,
                 None => name.to_string_with_sep("-", false),
             };
-            let has_needs = match t.get("needs") {
-                Some(v) => decode_nonempty_array(v)?,
-                None => false,
+            let exe_needs = match t.get("needs") {
+                Some(v) => decode_partial_build_key_array(v)?,
+                None => Vec::new(),
             };
-            let has_extra = match t.get("extraDepTargets") {
-                Some(v) => decode_nonempty_array(v)?,
-                None => false,
+            let exe_extra_dep_targets = match t.get("extraDepTargets") {
+                Some(v) => decode_name_array(v)?,
+                None => Vec::new(),
             };
             let support_interpreter = match t.get("supportInterpreter") {
                 Some(v) => decode_bool(v)?,
@@ -1041,28 +1149,15 @@ fn parse_pkg_toml(
                 src_dir: exe_src_dir,
                 root,
                 exe_name,
-                has_extra_deps: has_needs || has_extra,
+                has_extra_deps: !exe_needs.is_empty() || !exe_extra_dep_targets.is_empty(),
+                extra_dep_targets: exe_extra_dep_targets,
+                needs: exe_needs,
                 support_interpreter,
                 shared_lean: false,
                 exe_only_link_args,
                 custom_native_facet: None,
                 lean: exe_lean,
             });
-        }
-    }
-
-    // Which Lean code of the workspace a target needs is Lake's to say.
-    let configs = std::iter::once(&table).chain(["lean_lib", "lean_exe"].iter().filter_map(|kw| table.get(kw)).flat_map(|v| match v {
-        Value::Array(items) => &items[..],
-        _ => &[],
-    }).filter_map(|item| match item { Value::Table(t) => Some(t), _ => None }));
-    for config in configs {
-        for target in ["needs", "extraDepTargets"].iter().filter_map(|key| config.get(key)) {
-            let lean = |target: &String| target.contains(['/', '@', '+', ':']) || {
-                let name = LeanName::legal_or_simple(target);
-                libs.iter().any(|lib| lib.name == name) || exes.iter().any(|exe| exe.name == name)
-            };
-            if decode_string_array(target)?.iter().any(lean) { return None; }
         }
     }
 
@@ -1098,6 +1193,7 @@ fn parse_pkg_toml(
         precompile_imports,
         more_global_server_args,
         has_extra_dep_targets,
+        extra_dep_targets,
         has_extern_libs: false,
         has_native_exe_meta: true,
         enable_artifact_cache,
@@ -1285,7 +1381,7 @@ fn canonicalize_observed(obs: &mut super::plan_cache::ObservedRecorder, path: &P
     obs.canonicalize(path)
 }
 
-const PKG_CONFIG_CACHE_VERSION: u32 = 1;
+const PKG_CONFIG_CACHE_VERSION: u32 = 2;
 
 /// Serialized `LeanConfig` extracted from a `lakefile.lean` package by `LakeOptions`.
 #[derive(Deserialize, Serialize, Clone)]
@@ -1312,6 +1408,25 @@ pub struct CachedLeanCfg {
     pub requires_module_system: bool,
 }
 
+/// A target that a library or executable needs first (`LakeOptions.neededTargetsJ`): of its own package when `package` is absent.
+#[derive(Deserialize, Serialize, Clone)]
+pub struct CachedNeed {
+    pub package: Option<String>,
+    pub name: String,
+    pub facet: Option<String>,
+}
+
+fn cached_needs_to_keys(needs: &[CachedNeed]) -> Option<Vec<BuildKey>> {
+    needs.iter().map(|need| {
+        let owner = need.package.as_deref().map_or(Some(LeanName::anonymous()), LeanName::parse)?;
+        let target = BuildKey::PackageTarget(owner, LeanName::parse(&need.name)?);
+        Some(match &need.facet {
+            Some(facet) => BuildKey::Facet(Box::new(target), LeanName::parse(facet)?),
+            None => target,
+        })
+    }).collect()
+}
+
 #[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct CachedLibCfg {
@@ -1323,7 +1438,13 @@ pub struct CachedLibCfg {
     /// Absent from the package configurations of toolchain sets published before it: Lake's default, `false`.
     #[serde(default)]
     pub precompile_imports: bool,
+    #[serde(default)]
+    pub precompile_library: bool,
+    #[serde(default)]
+    pub is_plugin: bool,
     pub has_extra_deps: bool,
+    /// Those of its package and `extraDepTargets` too.
+    pub needs: Vec<CachedNeed>,
     /// Absent from the package configurations of toolchain sets published before it: Lake's default, `leanArts`.
     #[serde(default)]
     pub elab_only_default: bool,
@@ -1340,6 +1461,8 @@ pub struct CachedExeCfg {
     pub root: String,
     pub exe_name: String,
     pub has_extra_deps: bool,
+    /// Those of its package and `extraDepTargets` too.
+    pub needs: Vec<CachedNeed>,
     #[serde(default)]
     pub support_interpreter: bool,
     #[serde(default)]
@@ -1400,10 +1523,6 @@ pub struct CachedPkgConfig {
     pub precompile_imports: bool,
     pub more_global_server_args: Vec<String>,
     pub has_extra_dep_targets: bool,
-    /// Whether a target may need Lean code of the workspace first (`needsJ?`), which is Lake's to say. Absent from the package
-    /// configurations of toolchain sets published before it.
-    #[serde(default)]
-    pub may_need_lean: bool,
     pub has_extern_libs: bool,
     /// Absent from package configurations of toolchain sets published before native executable metadata was added.
     #[serde(default)]
@@ -1427,6 +1546,8 @@ pub struct ExtractedPkgConfig {
     pub rel_config_file: String,
     #[serde(default)]
     pub lake_opts: Vec<(String, String)>,
+    /// The package's place in the workspace that was loaded ([`place_of`]).
+    pub place: String,
     pub pkg: CachedPkgConfig,
 }
 
@@ -1491,7 +1612,6 @@ fn cached_pkg_to_parsed(
     ws_idx: u64,
     assigned_name: Option<LeanName>,
 ) -> Option<ParsedPkgCfg> {
-    if c.may_need_lean { return None; }
     let orig_name = LeanName::parse(&c.orig_name)?;
     let base_name = assigned_name.unwrap_or_else(|| orig_name.clone());
     let key_name = base_name.push_num(ws_idx);
@@ -1514,7 +1634,11 @@ fn cached_pkg_to_parsed(
             globs: lib.globs.clone(),
             precompile_modules: lib.precompile_modules,
             precompile_imports: lib.precompile_imports,
+            precompile_library: lib.precompile_library,
+            is_plugin: lib.is_plugin,
             has_extra_deps: lib.has_extra_deps,
+            extra_dep_targets: Vec::new(),
+            needs: cached_needs_to_keys(&lib.needs)?,
             elab_only_default: lib.elab_only_default,
             custom_native_facet: lib.custom_native_facet.clone(),
             lean: cached_lean_cfg_to_parsed(&lib.lean)?,
@@ -1528,6 +1652,8 @@ fn cached_pkg_to_parsed(
             root: LeanName::parse(&exe.root)?,
             exe_name: exe.exe_name.clone(),
             has_extra_deps: exe.has_extra_deps,
+            extra_dep_targets: Vec::new(),
+            needs: cached_needs_to_keys(&exe.needs)?,
             support_interpreter: exe.support_interpreter,
             shared_lean: exe.shared_lean,
             exe_only_link_args: exe.exe_only_link_args.clone(),
@@ -1573,6 +1699,7 @@ fn cached_pkg_to_parsed(
         precompile_imports: c.precompile_imports,
         more_global_server_args: c.more_global_server_args.clone(),
         has_extra_dep_targets: c.has_extra_dep_targets,
+        extra_dep_targets: Vec::new(),
         has_extern_libs: c.has_extern_libs,
         has_native_exe_meta: c.has_native_exe_meta,
         enable_artifact_cache: c.enable_artifact_cache,
@@ -1589,9 +1716,20 @@ fn cached_pkg_to_parsed(
     })
 }
 
+/// A package's place in a workspace, as `LakeOptions.pkgConfigJ` says it: its name there and its number. A configuration can look at it
+/// (`__name__`), and be another one elsewhere. The root's is the same in every workspace.
+fn place_of(ws_idx: u64, assigned_name: Option<&LeanName>) -> String {
+    match assigned_name {
+        Some(name) if ws_idx > 0 => name.push_num(ws_idx).to_string_escaped(),
+        _ => String::from("0"),
+    }
+}
+
 /// Content key for a `lakefile.lean` package configuration: covers format version, toolchain key,
 /// host OS/arch, BLAKE3 of `lakefile.lean` bytes, and sorted `lakeOpts` passed by the parent `require`.
-pub fn package_config_key(toolchain_key: &str, source_bytes: &[u8], lake_opts: &[(String, String)]) -> String {
+/// `place` is where the package was evaluated ([`place_of`]), by the active Lean patch, whose version it can read too (`Lean.versionString`,
+/// `ELAN_TOOLCHAIN`) and which the toolchain key doesn't tell; none for a configuration that is the same everywhere.
+pub fn package_config_key(toolchain_key: &str, source_bytes: &[u8], lake_opts: &[(String, String)], place: Option<&str>) -> String {
     let mut sorted_opts = lake_opts.to_vec();
     sorted_opts.sort();
     let mut h = blake3::Hasher::new();
@@ -1605,6 +1743,7 @@ pub fn package_config_key(toolchain_key: &str, source_bytes: &[u8], lake_opts: &
         h.update(k.as_bytes()).update(b" ");
         h.update(v.as_bytes()).update(b" ");
     }
+    if let Some(place) = place { h.update(place.as_bytes()).update(b" ").update(lean_rt::patches::active().version.as_bytes()); }
     h.finalize().to_hex()[..32].to_owned()
 }
 
@@ -1679,25 +1818,22 @@ fn is_standard_lake_env(name: &str) -> bool {
     )
 }
 
-fn pkg_config_search_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(root) = crate::cli::exe_root() {
-        let p = root.join("programs/package-configs");
-        if p.is_dir() {
-            dirs.push(p);
-        }
-    }
-    if let Some(tc) = std::env::var_os("LEAP_TOOLCHAIN") {
-        let p = PathBuf::from(tc).join("package-configs");
-        if p.is_dir() && !dirs.contains(&p) {
-            dirs.push(p);
-        }
+/// Where evaluated configurations are, those of every place and those of their own.
+enum PkgConfigDir {
+    /// A release's: each for every place.
+    Shipped(PathBuf),
+    /// The user's cache: each for the place where it was evaluated ([`place_of`]).
+    Evaluated(PathBuf),
+}
+
+fn pkg_config_search_dirs() -> Vec<PkgConfigDir> {
+    let mut shipped: Vec<PathBuf> = Vec::new();
+    for root in [crate::cli::exe_root().map(|root| root.join("programs")), std::env::var_os("LEAP_TOOLCHAIN").map(PathBuf::from)].into_iter().flatten() {
+        let dir = root.join("package-configs");
+        if dir.is_dir() && !shipped.contains(&dir) { shipped.push(dir); }
     }
     let user = crate::elab::lean_meta::cache_dir().join("package-configs");
-    if user.is_dir() && !dirs.contains(&user) {
-        dirs.push(user);
-    }
-    dirs
+    shipped.into_iter().map(PkgConfigDir::Shipped).chain(std::iter::once(PkgConfigDir::Evaluated(user))).collect()
 }
 
 fn write_pkg_config_entry(dir: &Path, key: &str, entry: &LeanPkgCacheEntry) -> std::io::Result<()> {
@@ -1708,14 +1844,18 @@ fn write_pkg_config_entry(dir: &Path, key: &str, entry: &LeanPkgCacheEntry) -> s
 }
 
 /// Write a pre-evaluated bundled `lakefile.lean` package config entry (with no extra env/file dependencies)
-/// into `dir/<key>.json` during `bundle-programs`.
+/// into `dir/<key>.json` during `bundle-programs`: an error when a project would not take it, and start Lake instead.
 pub fn write_bundled_pkg_config(
     dir: &Path,
     toolchain_key: &str,
     source_bytes: &[u8],
     extracted: &ExtractedPkgConfig,
 ) -> std::io::Result<String> {
-    let key = package_config_key(toolchain_key, source_bytes, &extracted.lake_opts);
+    // It is evaluated once for every place.
+    for word in ["__name__", "_package", "nameExt", "keyName"] {
+        if source_bytes.windows(word.len()).any(|w| w == word.as_bytes()) { return Err(std::io::Error::other(format!("it can depend on its place, by `{word}`"))); }
+    }
+    let key = package_config_key(toolchain_key, source_bytes, &extracted.lake_opts, None);
     let entry = LeanPkgCacheEntry {
         version: PKG_CONFIG_CACHE_VERSION,
         pkg: extracted.pkg.clone(),
@@ -1723,6 +1863,12 @@ pub fn write_bundled_pkg_config(
         extra_files: Vec::new(),
     };
     write_pkg_config_entry(dir, &key, &entry)?;
+    let taken = (|| {
+        let opts = extracted.lake_opts.iter().map(|(k, v)| Some((LeanName::parse(k)?, v.clone()))).collect::<Option<Vec<_>>>()?;
+        let mut obs = super::plan_cache::ObservedRecorder::new();
+        lookup_lean_pkg_config(&mut obs, &[PkgConfigDir::Shipped(dir.to_path_buf())], toolchain_key, PathBuf::from(&extracted.pkg_dir), source_bytes, &opts, 1, None)
+    })();
+    if taken.is_none() { return Err(std::io::Error::other("no project would take this configuration")); }
     Ok(key)
 }
 
@@ -1864,7 +2010,7 @@ pub fn store_lean_pkg_configs(toolchain_key: &str, configs: &[ExtractedPkgConfig
         extra_files.sort_by(|a, b| a.0.cmp(&b.0));
         extra_files.dedup();
 
-        let key = package_config_key(toolchain_key, &source_bytes, &cfg.lake_opts);
+        let key = package_config_key(toolchain_key, &source_bytes, &cfg.lake_opts, Some(&cfg.place));
         let entry = LeanPkgCacheEntry {
             version: PKG_CONFIG_CACHE_VERSION,
             pkg: cfg.pkg.clone(),
@@ -1881,6 +2027,7 @@ fn read_observed_bytes(obs: &mut super::plan_cache::ObservedRecorder, path: &Pat
 
 fn lookup_lean_pkg_config(
     obs: &mut super::plan_cache::ObservedRecorder,
+    dirs: &[PkgConfigDir],
     toolchain_key: &str,
     pkg_dir: PathBuf,
     source_bytes: &[u8],
@@ -1899,10 +2046,13 @@ fn lookup_lean_pkg_config(
         .iter()
         .map(|(k, v)| (k.to_string_escaped(), v.clone()))
         .collect();
-    let key = package_config_key(toolchain_key, source_bytes, &opts_pairs);
-    let file_name = format!("{key}.json");
-    for dir in pkg_config_search_dirs() {
-        let candidate = dir.join(&file_name);
+    let place = place_of(ws_idx, assigned_name.as_ref());
+    for dir in dirs {
+        let (dir, place, shipped) = match dir {
+            PkgConfigDir::Shipped(dir) => (dir, None, true),
+            PkgConfigDir::Evaluated(dir) => (dir, Some(place.as_str()), false),
+        };
+        let candidate = dir.join(format!("{}.json", package_config_key(toolchain_key, source_bytes, &opts_pairs, place)));
         let Ok(bytes) = std::fs::read(&candidate) else { continue };
         let Ok(entry) = serde_json::from_slice::<LeanPkgCacheEntry>(&bytes) else { continue };
         if entry.version != PKG_CONFIG_CACHE_VERSION {
@@ -1928,7 +2078,10 @@ fn lookup_lean_pkg_config(
                 }
             }
         }
-        return cached_pkg_to_parsed(&entry.pkg, pkg_dir, ws_idx, assigned_name);
+        let mut parsed = cached_pkg_to_parsed(&entry.pkg, pkg_dir, ws_idx, assigned_name)?;
+        // Loaded alone, a package is the root, at another place than it has here, which its targets can read.
+        if ws_idx > 0 { parsed.standalone_safe = shipped && lean_lakefile_standalone_safe(source_str); }
+        return Some(parsed);
     }
     None
 }
@@ -1959,7 +2112,7 @@ fn resolve_config_file(obs: &mut super::plan_cache::ObservedRecorder, pkg_dir: &
     canonicalize_observed(obs, &toml_path).map(ConfigFile::Toml)
 }
 
-/// Whether a dependency `lakefile.lean` avoids workspace/root-sensitive APIs that behave
+/// Whether a shipped dependency `lakefile.lean` avoids workspace/root-sensitive APIs that behave
 /// differently when loaded as a standalone 1-package root workspace.
 fn lean_lakefile_standalone_safe(text: &str) -> bool {
     const WORKSPACE_TOKENS: &[&str] = &[
@@ -1995,11 +2148,7 @@ fn load_pkg_config(
         }
         ConfigFile::Lean(path) => {
             let bytes = read_observed_bytes(obs, &path)?;
-            let mut parsed = lookup_lean_pkg_config(obs, toolchain_key, pkg_dir.clone(), &bytes, lake_opts, ws_idx, assigned_name)?;
-            if ws_idx > 0 {
-                let text = std::str::from_utf8(&bytes).unwrap_or("");
-                parsed.standalone_safe = lean_lakefile_standalone_safe(text);
-            }
+            let parsed = lookup_lean_pkg_config(obs, &pkg_config_search_dirs(), toolchain_key, pkg_dir.clone(), &bytes, lake_opts, ws_idx, assigned_name)?;
             (path, parsed)
         }
     };
@@ -2572,7 +2721,7 @@ pub fn missing_for_lean_root(ws_dir: &Path, toolchain_key: &str, root: &Extracte
     }
     let (pkg_url_map, _) = compute_pkg_url_map(&mut obs)?;
     let root_pkg = cached_pkg_to_parsed(&root.pkg, ws_dir.to_path_buf(), 0, None)?;
-    match resolve_packages(&mut obs, ws_dir, toolchain_key, root_pkg, &pkg_url_map) {
+    match resolve_packages(&mut obs, ws_dir, toolchain_key, root_pkg, &pkg_url_map, false) {
         Packages::Missing(names) => Some(names),
         _ => None,
     }
@@ -2584,6 +2733,7 @@ fn resolve_packages(
     toolchain_key: &str,
     root_pkg: ParsedPkgCfg,
     pkg_url_map: &FxHashMap<LeanName, String>,
+    guesses: bool,
 ) -> Packages {
     // 2. Load `lake-manifest.json` and `.lake/package-overrides.json`.
     let manifest_path = ws_dir.join("lake-manifest.json");
@@ -2657,6 +2807,8 @@ fn resolve_packages(
                 return Packages::Fallback;
             }
             let Some(entry) = pkg_entries.get(&dep.name) else {
+                // Required under a condition, which a guess knows nothing of.
+                if guesses { continue; }
                 return Packages::Fallback;
             };
             let rel_pkg_dir = match &entry.src {
@@ -2701,12 +2853,12 @@ fn resolve_packages(
             let Some(dep_pkg) = load_pkg_config(
                 obs,
                 toolchain_key,
-                canon_pkg_dir,
+                canon_pkg_dir.clone(),
                 &entry.config_file,
                 &dep.opts,
                 ws_idx,
                 Some(dep.name.clone()),
-            ) else {
+            ).or_else(|| guesses.then(|| guess_pkg_config(obs, &canon_pkg_dir, &entry.config_file, ws_idx, Some(dep.name.clone())))?) else {
                 return Packages::Fallback;
             };
             pkgs.push(dep_pkg);
@@ -2715,6 +2867,91 @@ fn resolve_packages(
     }
 
     Packages::Ready { pkgs, git_checkouts }
+}
+
+/// Port of `LakeOptions.needsJ?` / `leanTarget?` / `neededTargets`: the workspace libraries and
+/// executables among what `lib_name` (a `lean_lib`, or a `lean_exe`'s `toLeanLib`) needs first.
+fn needs_meta_for(
+    pkgs: &[ParsedPkgCfg],
+    pkg: &ParsedPkgCfg,
+    lib_name: &LeanName,
+    lib_extra_dep_targets: &[LeanName],
+    lib_needs: &[BuildKey],
+) -> Option<NeedsMeta> {
+    let is_lean_facet = |f: &LeanName| -> bool {
+        matches!(
+            f.0.as_slice(),
+            [NamePart::Str(s)] if matches!(s.as_str(), "default" | "leanArts" | "elabArts" | "irArts" | "exe")
+        )
+    };
+    let resolve_key = |key: &BuildKey| -> Option<(String, Option<String>)> {
+        let (owner, target_name, facet_suffix) = match key {
+            BuildKey::PackageTarget(owner, name) => (owner, name, String::new()),
+            BuildKey::Facet(inner, facet) => {
+                if !is_lean_facet(facet) {
+                    return None;
+                }
+                let BuildKey::PackageTarget(owner, name) = inner.as_ref() else {
+                    return None;
+                };
+                let suffix = if matches!(facet.0.as_slice(), [NamePart::Str(s)] if s == "default") {
+                    String::new()
+                } else {
+                    format!(":{}", facet.to_string_unescaped())
+                };
+                (owner, name, suffix)
+            }
+            _ => return None,
+        };
+        let target_pkg = if owner.is_anonymous() {
+            pkg
+        } else {
+            pkgs.iter()
+                .find(|p| p.key_name == *owner || p.base_name == *owner)?
+        };
+        if let Some(exe) = target_pkg.exes.iter().find(|e| e.name == *target_name) {
+            return Some((
+                format!(
+                    "@{}/{}{facet_suffix}",
+                    target_pkg.base_name.to_string_unescaped(),
+                    exe.name.to_string_unescaped(),
+                ),
+                Some(exe.root.to_string_escaped()),
+            ));
+        }
+        if let Some(lib) = target_pkg.libs.iter().find(|l| l.name == *target_name) {
+            return Some((
+                format!(
+                    "@{}/{}{facet_suffix}",
+                    target_pkg.base_name.to_string_unescaped(),
+                    lib.name.to_string_unescaped(),
+                ),
+                None,
+            ));
+        }
+        None
+    };
+
+    let mut targets = Vec::new();
+    for name in pkg.extra_dep_targets.iter().chain(lib_extra_dep_targets) {
+        let key = BuildKey::PackageTarget(LeanName::anonymous(), name.clone());
+        if let Some(t) = resolve_key(&key) {
+            targets.push(t);
+        }
+    }
+    for key in lib_needs {
+        if let Some(t) = resolve_key(key) {
+            targets.push(t);
+        }
+    }
+    if targets.is_empty() {
+        return None;
+    }
+    Some(NeedsMeta {
+        package: pkg.base_name.to_string_escaped(),
+        library: lib_name.to_string_escaped(),
+        targets,
+    })
 }
 
 /// Resolve a workspace in pure Rust into a [`WorkspaceCatalog`] + [`Observed`], reading `lakefile.toml`
@@ -2743,8 +2980,53 @@ pub fn resolve_workspace(
     let Some(root_pkg) = load_pkg_config(&mut obs, toolchain_key, ws_dir.to_path_buf(), "lakefile", &[], 0, None) else {
         return NativeTomlResult::Fallback;
     };
+    resolve_from_root(obs, ws_dir, prefix, githash, toolchain_key, frontend_options, given, root_pkg, (pkg_url_map, pkg_url_map_json), false)
+}
 
-    let (pkgs, git_checkouts) = match resolve_packages(&mut obs, ws_dir, toolchain_key, root_pkg, &pkg_url_map) {
+/// What the text of a package's `lakefile.lean` says of its configuration.
+fn guess_pkg_config(obs: &mut super::plan_cache::ObservedRecorder, pkg_dir: &Path, rel_config: &str, ws_idx: u64, assigned_name: Option<LeanName>) -> Option<ParsedPkgCfg> {
+    let ConfigFile::Lean(lakefile) = resolve_config_file(obs, pkg_dir, rel_config)? else { return None };
+    // What it requires itself: a package without a manifest requires nothing.
+    let manifest: serde_json::Value = std::fs::read(pkg_dir.join("lake-manifest.json")).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+    let requires: Vec<String> = manifest.get("packages").and_then(serde_json::Value::as_array).into_iter().flatten()
+        .filter(|package| package.get("inherited").and_then(serde_json::Value::as_bool) == Some(false))
+        .filter_map(|package| package.get("name")?.as_str().map(str::to_owned)).collect();
+    let name = assigned_name.as_ref().map(LeanName::to_string_escaped);
+    let guess = super::lakefile_text::guess(&std::fs::read_to_string(lakefile).ok()?, &requires, name.as_deref())?;
+    let mut parsed = parse_pkg_toml(&guess.toml, pkg_dir.to_path_buf(), ws_idx, assigned_name)?;
+    parsed.has_extern_libs = guess.has_extern_libs;
+    Some(parsed)
+}
+
+/// The catalog of the workspace whose root's `lakefile.lean` is not evaluated yet, by what its text says ([`super::lakefile_text::guess`]), and that
+/// of each dependency of which no evaluated configuration is known, all of whose checkouts are there: none when it does not say enough. It is a
+/// guess, and no plan that is built may come of it.
+pub fn guess_workspace(ws_dir: &Path, prefix: &Path, githash: &str, toolchain_key: &str, frontend_options: Option<&FxHashSet<String>>, given: &[(&str, String)]) -> Option<WorkspaceCatalog> {
+    let mut obs = super::plan_cache::ObservedRecorder::new();
+    if get_env(&mut obs, "LAKE_OVERRIDE_LEAN").as_deref().and_then(env_to_bool).unwrap_or(false) { return None; }
+    let root = guess_pkg_config(&mut obs, ws_dir, "lakefile", 0, None)?;
+    let urls = compute_pkg_url_map(&mut obs)?;
+    match resolve_from_root(obs, ws_dir, prefix, githash, toolchain_key, frontend_options, given, root, urls, true) {
+        NativeTomlResult::Resolved { catalog, .. } => Some(catalog),
+        _ => None,
+    }
+}
+
+/// [`resolve_workspace`] from the root package's configuration `root_pkg` on, with the packages' URLs that the environment gives.
+#[allow(clippy::too_many_arguments)]
+fn resolve_from_root(
+    mut obs: super::plan_cache::ObservedRecorder,
+    ws_dir: &Path,
+    prefix: &Path,
+    githash: &str,
+    toolchain_key: &str,
+    frontend_options: Option<&FxHashSet<String>>,
+    given: &[(&str, String)],
+    root_pkg: ParsedPkgCfg,
+    (pkg_url_map, pkg_url_map_json): (FxHashMap<LeanName, String>, String),
+    guesses: bool,
+) -> NativeTomlResult {
+    let (pkgs, git_checkouts) = match resolve_packages(&mut obs, ws_dir, toolchain_key, root_pkg, &pkg_url_map, guesses) {
         Packages::Ready { pkgs, git_checkouts } => (pkgs, git_checkouts),
         Packages::Missing(names) => return NativeTomlResult::MissingSources(names),
         Packages::Fallback => return NativeTomlResult::Fallback,
@@ -2754,6 +3036,7 @@ pub fn resolve_workspace(
     let mut packages_meta: Vec<PkgMeta> = Vec::with_capacity(pkgs.len());
     let mut libs_meta: Vec<LibMeta> = Vec::new();
     let mut exes_meta: Vec<ExeMeta> = Vec::new();
+    let mut needs_meta: Vec<NeedsMeta> = Vec::new();
     let root_bootstrap = pkgs[0].bootstrap;
     let root_enable_artifact_cache = pkgs[0].enable_artifact_cache;
     let root_restore_all_artifacts = pkgs[0].restore_all_artifacts;
@@ -2857,7 +3140,7 @@ pub fn resolve_workspace(
             weak_lean_args.extend(lib.lean.weak_lean_args.iter().cloned());
 
             // Lake says what they are.
-            if pkg.lean.has_loaded_libs || lib.lean.has_loaded_libs { return NativeTomlResult::Fallback; }
+            if !guesses && (pkg.lean.has_loaded_libs || lib.lean.has_loaded_libs) { return NativeTomlResult::Fallback; }
             let has_natives = lib.has_extra_deps
                 || pkg.has_extra_dep_targets
                 || pkg.has_extern_libs
@@ -2880,6 +3163,8 @@ pub fn resolve_workspace(
                 server_options: Some(server_options),
                 precompile: pkg.precompile_modules || lib.precompile_modules,
                 precompile_imports: pkg.precompile_modules || lib.precompile_modules || pkg.precompile_imports || lib.precompile_imports,
+                precompile_library: lib.precompile_library,
+                is_plugin: lib.is_plugin,
                 allow_non_modules: lib.lean.allow_non_modules || pkg.lean.allow_non_modules,
                 requires_module_system: lib.lean.requires_module_system || pkg.lean.requires_module_system,
                 has_natives,
@@ -2887,9 +3172,15 @@ pub fn resolve_workspace(
                 elab_only_default: lib.elab_only_default,
                 native: make_native_spec(pkg, eff_bt, &lib.lean, &lib.custom_native_facet),
             });
+            if let Some(row) = needs_meta_for(&pkgs, pkg, &lib.name, &lib.extra_dep_targets, &lib.needs) {
+                needs_meta.push(row);
+            }
         }
 
         for exe in pkg.exes.iter().rev() {
+            if let Some(row) = needs_meta_for(&pkgs, pkg, &exe.name, &exe.extra_dep_targets, &exe.needs) {
+                needs_meta.push(row);
+            }
             let eff_bt = pkg.lean.build_type.min(exe.lean.build_type);
             let mut lean_opts = LeanOptionsMap::default();
             lean_opts.add_build_type(eff_bt);
@@ -2915,7 +3206,7 @@ pub fn resolve_workspace(
             weak_lean_args.extend(exe.lean.weak_lean_args.iter().cloned());
 
             // Lake says what they are.
-            if pkg.lean.has_loaded_libs || exe.lean.has_loaded_libs { return NativeTomlResult::Fallback; }
+            if !guesses && (pkg.lean.has_loaded_libs || exe.lean.has_loaded_libs) { return NativeTomlResult::Fallback; }
             let has_module_inputs = exe.has_extra_deps || pkg.has_extra_dep_targets;
             let has_natives = has_module_inputs
                 || pkg.has_extern_libs
@@ -2981,6 +3272,9 @@ pub fn resolve_workspace(
     }
 
     let root = &pkgs[0];
+    if root.lean.has_loaded_libs {
+        return NativeTomlResult::Fallback;
+    }
     let mut root_lean_opts = LeanOptionsMap::default();
     root_lean_opts.extend_from(&root.lean.lean_options);
     let Some(root_lean_options) = root_lean_opts.to_raw_json(frontend_options) else {
@@ -3003,12 +3297,12 @@ pub fn resolve_workspace(
         libs: libs_meta,
         exes: exes_meta,
         packages: packages_meta,
-        // A workspace that has some is Lake's to resolve (`may_need_lean`).
-        needs: Vec::new(),
+        needs: needs_meta,
         git_checkouts,
         env,
         root_lean_options: Some(root_lean_options),
         root_lean_args: root.lean.more_lean_args.clone(),
+        root_plugins: Vec::new(),
         more_global_server_args: root.more_global_server_args.clone(),
         root_server_options: Some(root_server_options),
         headers: Default::default(),
@@ -3130,7 +3424,6 @@ mod tests {
                 precompile_imports: false,
                 more_global_server_args: Vec::new(),
                 has_extra_dep_targets: false,
-                may_need_lean: false,
                 has_extern_libs: false,
                 has_native_exe_meta: true,
                 enable_artifact_cache: None,
@@ -3193,11 +3486,14 @@ mod tests {
         assert!(lakefile_imports_are_toolchain_only("import Lake\nopen Lake DSL\npackage foo where\n"));
         assert!(lakefile_imports_are_toolchain_only("import Lake\nimport Lean.Data.Json\nimport Init.System.IO\nimport Std\n"));
         assert!(!lakefile_imports_are_toolchain_only("import Lake\nimport MyLocalHelper\n"));
-        let k1 = package_config_key("tc1", b"package foo", &[("a".into(), "1".into()), ("b".into(), "2".into())]);
-        let k2 = package_config_key("tc1", b"package foo", &[("b".into(), "2".into()), ("a".into(), "1".into())]);
-        let k3 = package_config_key("tc2", b"package foo", &[("a".into(), "1".into()), ("b".into(), "2".into())]);
-        let k4 = package_config_key("tc1", b"package bar", &[("a".into(), "1".into()), ("b".into(), "2".into())]);
-        let k5 = package_config_key("tc1", b"package foo", &[]);
+        let k1 = package_config_key("tc1", b"package foo", &[("a".into(), "1".into()), ("b".into(), "2".into())], None);
+        let k2 = package_config_key("tc1", b"package foo", &[("b".into(), "2".into()), ("a".into(), "1".into())], None);
+        let k3 = package_config_key("tc2", b"package foo", &[("a".into(), "1".into()), ("b".into(), "2".into())], None);
+        let k4 = package_config_key("tc1", b"package bar", &[("a".into(), "1".into()), ("b".into(), "2".into())], None);
+        let k5 = package_config_key("tc1", b"package foo", &[], None);
+        let at = |place| package_config_key("tc1", b"package foo", &[], Some(place));
+        assert!(at("foo.1") != at("foo.2") && at("foo.1") != k5 && at("0") != k5);
+        assert_eq!((place_of(0, None), place_of(0, LeanName::parse("foo").as_ref()), place_of(3, LeanName::parse("foo").as_ref())), ("0".into(), "0".into(), "foo.3".into()));
         assert_eq!(k1, k2);
         assert_ne!(k1, k3);
         assert_ne!(k1, k4);
@@ -3432,6 +3728,7 @@ scope = "org"
             pkg_dir: root.display().to_string(),
             rel_config_file: String::from("lakefile.lean"),
             lake_opts: Vec::new(),
+            place: String::from("0"),
             pkg: CachedPkgConfig {
                 orig_name: String::from("RacePkg"),
                 bootstrap: false,
@@ -3446,7 +3743,6 @@ scope = "org"
                 precompile_imports: false,
                 more_global_server_args: Vec::new(),
                 has_extra_dep_targets: false,
-                may_need_lean: false,
                 has_extern_libs: false,
                 has_native_exe_meta: true,
                 enable_artifact_cache: None,
@@ -3484,8 +3780,8 @@ scope = "org"
         store_lean_pkg_configs(&tc_key, std::slice::from_ref(&cfg), &obs);
 
         let cache_dir = crate::elab::lean_meta::cache_dir().join("package-configs");
-        let edited_key = package_config_key(&tc_key, edited, &[]);
-        let orig_key = package_config_key(&tc_key, orig, &[]);
+        let edited_key = package_config_key(&tc_key, edited, &[], Some("0"));
+        let orig_key = package_config_key(&tc_key, orig, &[], Some("0"));
         let edited_cached = cache_dir.join(format!("{edited_key}.json"));
         let orig_cached = cache_dir.join(format!("{orig_key}.json"));
         assert!(!edited_cached.exists(), "must not cache old pkg config under edited lakefile.lean key");
@@ -3502,13 +3798,13 @@ scope = "org"
 
         let mut rec1 = crate::build::plan_cache::ObservedRecorder::new();
         assert!(
-            lookup_lean_pkg_config(&mut rec1, &tc_key, root.clone(), orig, &[], 0, None).is_some(),
+            lookup_lean_pkg_config(&mut rec1, &pkg_config_search_dirs(), &tc_key, root.clone(), orig, &[], 0, None).is_some(),
             "package config must hit while stat-only optional file remains absent"
         );
         std::fs::write(&opt_cfg, b"enabled = true\n").unwrap();
         let mut rec2 = crate::build::plan_cache::ObservedRecorder::new();
         assert!(
-            lookup_lean_pkg_config(&mut rec2, &tc_key, root.clone(), orig, &[], 0, None).is_none(),
+            lookup_lean_pkg_config(&mut rec2, &pkg_config_search_dirs(), &tc_key, root.clone(), orig, &[], 0, None).is_none(),
             "creating stat-only optional file must invalidate cached package config"
         );
 
@@ -3585,6 +3881,173 @@ scope = "org"
         };
         let dep_meta2 = catalog2.packages.iter().find(|p| p.base_name == "dep").unwrap();
         assert!(dep_meta2.standalone.is_some(), "matching cache settings should allow standalone");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn partial_build_key_parse_matches_lake() {
+        let n = LeanName::legal_or_simple;
+        assert_eq!(BuildKey::parse_partial(""), None);
+        assert_eq!(BuildKey::parse_partial("Foo:"), None);
+        assert_eq!(BuildKey::parse_partial("Foo::bar"), None);
+        assert_eq!(BuildKey::parse_partial("+"), None);
+        assert_eq!(BuildKey::parse_partial("pkg/"), None);
+        assert_eq!(BuildKey::parse_partial("a/b/c"), None);
+
+        assert_eq!(BuildKey::parse_partial("@"), Some(BuildKey::Package(LeanName::anonymous())));
+        assert_eq!(BuildKey::parse_partial("@pkg"), Some(BuildKey::Package(n("pkg"))));
+        assert_eq!(BuildKey::parse_partial("+Mod.A"), Some(BuildKey::Module(n("Mod.A"))));
+        assert_eq!(
+            BuildKey::parse_partial("Strata"),
+            Some(BuildKey::PackageTarget(LeanName::anonymous(), n("Strata")))
+        );
+        assert_eq!(
+            BuildKey::parse_partial("/Strata"),
+            Some(BuildKey::PackageTarget(LeanName::anonymous(), n("Strata")))
+        );
+        assert_eq!(
+            BuildKey::parse_partial("@/Strata"),
+            Some(BuildKey::PackageTarget(LeanName::anonymous(), n("Strata")))
+        );
+        assert_eq!(
+            BuildKey::parse_partial("dep/DepLib:leanArts"),
+            Some(BuildKey::Facet(
+                Box::new(BuildKey::PackageTarget(n("dep"), n("DepLib"))),
+                n("leanArts"),
+            ))
+        );
+        assert_eq!(
+            BuildKey::parse_partial("@dep/DepExe:default:exe"),
+            Some(BuildKey::Facet(
+                Box::new(BuildKey::Facet(
+                    Box::new(BuildKey::PackageTarget(n("dep"), n("DepExe"))),
+                    n("default"),
+                )),
+                n("exe"),
+            ))
+        );
+        assert_eq!(
+            BuildKey::parse_partial("@dep/+Mod"),
+            Some(BuildKey::PackageModule(n("dep"), n("Mod")))
+        );
+    }
+
+    #[test]
+    fn resolves_needs_and_extra_dep_targets_across_packages() {
+        let dir = std::env::temp_dir().join(format!("leap-toml-needs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dep = dir.join("dep");
+        std::fs::create_dir_all(&dep).unwrap();
+        std::fs::write(
+            dir.join("lakefile.toml"),
+            r#"
+name = "root"
+extraDepTargets = ["BaseLib", "nonLeanTarget"]
+defaultTargets = ["RootExe"]
+
+[[require]]
+name = "dep"
+path = "dep"
+
+[[lean_lib]]
+name = "BaseLib"
+
+[[lean_lib]]
+name = "MidLib"
+extraDepTargets = ["BaseLib"]
+needs = ["@dep/DepLib:leanArts", "dep/DepExe:exe", "@dep/DepLib:default", "@dep/DepLib:shared", "@dep/DepLib:default:leanArts", "+SomeMod", "unknownTarget"]
+
+[[lean_exe]]
+name = "RootExe"
+root = "Scripts.RootMain"
+needs = ["MidLib", "HelperExe", "@dep/DepExe"]
+
+[[lean_exe]]
+name = "HelperExe"
+root = "Scripts.Helper"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("lake-manifest.json"),
+            "{\"version\":\"1.3.0\",\"packagesDir\":\".lake/packages\",\"packages\":[{\"type\":\"path\",\"scope\":\"\",\"name\":\"dep\",\"manifestFile\":\"lake-manifest.json\",\"inherited\":false,\"dir\":\"dep\",\"copy\":false,\"configFile\":\"lakefile.toml\"}],\"name\":\"root\",\"lakeDir\":\".lake\",\"fixedToolchain\":false}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dep.join("lakefile.toml"),
+            r#"
+name = "dep"
+defaultTargets = ["DepLib"]
+
+[[lean_lib]]
+name = "DepLib"
+
+[[lean_exe]]
+name = "DepExe"
+root = "Dep.Main"
+"#,
+        )
+        .unwrap();
+        let prefix = dir.join("tc");
+        std::fs::create_dir_all(&prefix).unwrap();
+        let NativeTomlResult::Resolved { catalog, .. } =
+            resolve_workspace(&dir, &prefix, "leap-test", "tc", None, &[])
+        else {
+            panic!("expected native TOML resolution with needs");
+        };
+
+        // Order matches LakeOptions: `pkg.leanLibs.reverse` (MidLib, BaseLib), then `pkg.leanExes.reverse` (HelperExe, RootExe).
+        assert_eq!(
+            catalog.needs,
+            vec![
+                NeedsMeta {
+                    package: "root".into(),
+                    library: "MidLib".into(),
+                    targets: vec![
+                        ("@root/BaseLib".into(), None),
+                        ("@root/BaseLib".into(), None),
+                        ("@dep/DepLib:leanArts".into(), None),
+                        ("@dep/DepExe:exe".into(), Some("Dep.Main".into())),
+                        ("@dep/DepLib".into(), None),
+                    ],
+                },
+                NeedsMeta {
+                    package: "root".into(),
+                    library: "BaseLib".into(),
+                    targets: vec![("@root/BaseLib".into(), None)],
+                },
+                NeedsMeta {
+                    package: "root".into(),
+                    library: "HelperExe".into(),
+                    targets: vec![("@root/BaseLib".into(), None)],
+                },
+                NeedsMeta {
+                    package: "root".into(),
+                    library: "RootExe".into(),
+                    targets: vec![
+                        ("@root/BaseLib".into(), None),
+                        ("@root/MidLib".into(), None),
+                        ("@root/HelperExe".into(), Some("Scripts.Helper".into())),
+                        ("@dep/DepExe".into(), Some("Dep.Main".into())),
+                    ],
+                },
+            ]
+        );
+        let root_exe = catalog.exes.iter().find(|e| e.name == "RootExe").unwrap();
+        assert!(root_exe.root.has_natives);
+        assert!(root_exe.root.exe_inputs);
+
+        // Invalid PartialBuildKey in `needs` falls back cleanly to Lake for exact diagnostics.
+        std::fs::write(
+            dir.join("lakefile.toml"),
+            "name = \"root\"\n[[lean_lib]]\nname = \"BaseLib\"\nneeds = [\"bad::facet\"]\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            resolve_workspace(&dir, &prefix, "leap-test", "tc", None, &[]),
+            NativeTomlResult::Fallback
+        ));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

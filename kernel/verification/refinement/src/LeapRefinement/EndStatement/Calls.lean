@@ -306,6 +306,11 @@ def StepGraph (st : Leap.Statement.HostState) (ev : CallEvent) : Prop :=
       pre.inputs iid = some inp ∧
       Kernel.parse.Input.node inp e = Result.ok (ret, inp') ∧
       FrameUpdateInput pre post iid inp'
+  | ⟨.appendNode iid e, pre, ret, post, _⟩ =>
+    ∃ inp inp',
+      pre.inputs iid = some inp ∧
+      Kernel.parse.Input.append_node inp e = Result.ok (ret, inp') ∧
+      FrameUpdateInput pre post iid inp'
   | ⟨.declare iid d, pre, ret, post, obs⟩ =>
     ∃ inp inp',
       pre.inputs iid = some inp ∧
@@ -505,6 +510,10 @@ def LiveEvent (ev : CallEvent) : Prop :=
     ∃ inp, ev.pre.inputs iid = some inp ∧
       let sz := inputArenaSizes inp
       NodeHandlesLive sz.nameCount sz.levelCount sz.nodeCount e
+  | .appendNode iid e =>
+    ∃ inp, ev.pre.inputs iid = some inp ∧
+      let sz := inputArenaSizes inp
+      NodeHandlesLive sz.nameCount sz.levelCount sz.nodeCount e
   | .declare iid d =>
     ∃ inp, ev.pre.inputs iid = some inp ∧
       let sz := inputArenaSizes inp
@@ -568,6 +577,7 @@ def tier : Leap.Statement.Call → Nat
   | .mkNumName _ _ _       => 1
   | .level _ _           => 1
   | .node _ _            => 1
+  | .appendNode _ _      => 1
   | .declare _ _         => 1
   | .flush _             => 1
   | .checkpoint _        => 2

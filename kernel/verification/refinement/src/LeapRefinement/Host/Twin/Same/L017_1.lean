@@ -9,7 +9,7 @@ public import LeapRefinement.Host.Twin.Same.L002_2
 public import LeapRefinement.Host.Twin.Same.L003_1
 public import LeapRefinement.Host.Twin.Same.L006_1
 public import LeapRefinement.Host.Twin.Same.L010_0
-public import LeapRefinement.Host.Twin.Same.L011_0
+public import LeapRefinement.Host.Twin.Same.L011_1
 public import LeapRefinement.Host.Twin.Same.L012_0
 public import LeapRefinement.Host.Twin.Same.L012_1
 public import LeapRefinement.Host.Twin.Same.L013_0
@@ -24,6 +24,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L017_1 Kernel.native.Verifier.le
 derive_same_for LeapRefinement.Host.Twin.Bodies.L017_1 Kernel.native.Verifier.measure
 derive_same_for LeapRefinement.Host.Twin.Bodies.L017_1 Kernel.native.Verifier.reflects
 derive_same_for LeapRefinement.Host.Twin.Bodies.L017_1 Kernel.native.Verifier.reflects_decide
@@ -35,5 +36,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L017_1 Kernel.nbe.diagnostic.dia
 derive_same_for LeapRefinement.Host.Twin.Bodies.L017_1 Kernel.nbe.diagnostic.exception_loop0_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L017_1 Kernel.parse.Input.check_dependencies_monotonic
 derive_same_for LeapRefinement.Host.Twin.Bodies.L017_1 Kernel.parse.Input.check_universe_scope
-derive_same_for LeapRefinement.Host.Twin.Bodies.L017_1 Kernel.parse.query.open_loop0
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L017_1

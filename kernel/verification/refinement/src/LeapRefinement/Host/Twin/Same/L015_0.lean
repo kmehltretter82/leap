@@ -18,22 +18,21 @@ public import LeapRefinement.Host.Twin.Same.L002_6
 public import LeapRefinement.Host.Twin.Same.L002_7
 public import LeapRefinement.Host.Twin.Same.L003_1
 public import LeapRefinement.Host.Twin.Same.L003_2
-public import LeapRefinement.Host.Twin.Same.L003_4
 public import LeapRefinement.Host.Twin.Same.L003_6
 public import LeapRefinement.Host.Twin.Same.L003_7
 public import LeapRefinement.Host.Twin.Same.L004_2
 public import LeapRefinement.Host.Twin.Same.L004_3
 public import LeapRefinement.Host.Twin.Same.L005_2
 public import LeapRefinement.Host.Twin.Same.L005_3
-public import LeapRefinement.Host.Twin.Same.L005_4
 public import LeapRefinement.Host.Twin.Same.L005_7
 public import LeapRefinement.Host.Twin.Same.L006_1
 public import LeapRefinement.Host.Twin.Same.L006_2
+public import LeapRefinement.Host.Twin.Same.L006_5
 public import LeapRefinement.Host.Twin.Same.L007_2
 public import LeapRefinement.Host.Twin.Same.L008_1
 public import LeapRefinement.Host.Twin.Same.L009_0
 public import LeapRefinement.Host.Twin.Same.L009_1
-public import LeapRefinement.Host.Twin.Same.L011_0
+public import LeapRefinement.Host.Twin.Same.L011_1
 public import LeapRefinement.Host.Twin.Same.L012_0
 public import LeapRefinement.Host.Twin.Same.L013_0
 public import LeapRefinement.Host.Twin.Same.L014_0
@@ -47,6 +46,7 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.check.Checker.bind
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.error.Diagnostic.attach_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.error.ErrorDiagnostic.import_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.error.LocalDeclaration.import_exprs
+derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.inductive.expose_step_loop0_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.inductive.verify_rec
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.native.Verifier.app
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.native.Verifier.base_case
@@ -204,6 +204,8 @@ derive_same_mutual_member Kernel.nbe.reduction.Engine.scoped_whnf 147
 derive_same_mutual_member Kernel.nbe.reduction.Engine.scoped_whnf 148
 derive_same_mutual_member Kernel.nbe.reduction.Engine.scoped_whnf 149
 derive_same_mutual_member Kernel.nbe.reduction.Engine.scoped_whnf 150
+derive_same_mutual_member Kernel.nbe.reduction.Engine.scoped_whnf 151
+derive_same_mutual_member Kernel.nbe.reduction.Engine.scoped_whnf 152
 derive_same_mutual_finish Kernel.nbe.reduction.Engine.scoped_whnf
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.nbe.reduction.Engine.scoped_whnf Kernel.nbe.reduction.Engine.scoped_eval Kernel.nbe.reduction.Engine.scoped_eval.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once Kernel.nbe.Engine.under01Boolcongruent_stepclosure Kernel.nbe.Engine.eval Kernel.nbe.Engine.eval_leaf Kernel.nbe.Engine.eval_memo_keyed Kernel.nbe.Engine.eval_memo_keyed.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once Kernel.nbe.Engine.eval_memo_keyed.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once Kernel.nbe.Engine.eval_memo Kernel.nbe.Engine.eval_memo.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once Kernel.nbe.Engine.eval_memo.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.nbe.Engine.eval_under_args_mut Kernel.nbe.Engine.eval_under_args Kernel.nbe.Engine.local Kernel.nbe.Engine.make_local Kernel.nbe.Engine.eval_compound Kernel.nbe.Engine.apply Kernel.nbe.Engine.eval_app_loop0 Kernel.nbe.Engine.eval_app_loop1 Kernel.nbe.Engine.eval_app_loop2 Kernel.nbe.Engine.eval_app_loop3 Kernel.nbe.Engine.eval_app_loop3_loop0 Kernel.nbe.Engine.eval_app_loop3_loop1
@@ -215,8 +217,7 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.nbe.Engine.constru
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.nbe.Engine.checked_type Kernel.nbe.Engine.checked_type.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultVFail.call_once Kernel.nbe.Engine.checked_type.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once Kernel.nbe.Engine.checked_type.closure.closure_1.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultU32Fail.call_once Kernel.nbe.Engine.checked_type.closure.closure_2.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultU32Fail.call_once Kernel.nbe.Engine.value_sort_level Kernel.nbe.Engine.source_sort_level Kernel.nbe.Engine.sort_level Kernel.nbe.Engine.type_level Kernel.nbe.Engine.type_level.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultU32Fail.call_once Kernel.nbe.Engine.type_level.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultU32Fail.call_once Kernel.nbe.Engine.is_prop_type
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.nbe.Engine.is_prop_type.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once Kernel.nbe.Engine.is_prop_type.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once Kernel.nbe.Engine.projection_type_loop0 Kernel.nbe.Engine.projection_type_loop0_loop0 Kernel.nbe.Engine.projection_type Kernel.nbe.Engine.infer Kernel.nbe.Engine.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once Kernel.nbe.Engine.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once Kernel.nbe.Engine.infer.closure_2.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once Kernel.nbe.Engine.infer_wide Kernel.nbe.Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once Kernel.nbe.Engine.infer_compound_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.nbe.Engine.infer_compound_loop1 Kernel.nbe.Engine.infer_compound_loop1_loop1 Kernel.nbe.Engine.infer_compound_loop1_loop2 Kernel.nbe.Engine.infer_compound Kernel.nbe.Engine.infer_compound.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once Kernel.nbe.Engine.infer_compound.closure_1.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once Kernel.nbe.Engine.infer_compound.closure_2.Insts.CoreOpsFunctionFnOncePairMut5EngineVResultU32Fail.call_once Kernel.nbe.Engine.check_argument Kernel.nbe.Engine.conv_types Kernel.nbe.Engine.conv Kernel.nbe.Engine.conv_inner_loop0 Kernel.nbe.Engine.conv_inner
-derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.nbe.Engine.conv_inner.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultStepFail.call_once Kernel.nbe.Engine.infer_for_conv Kernel.nbe.Engine.conv_step Kernel.nbe.Engine.congruent Kernel.nbe.Engine.congruent_body Kernel.nbe.Engine.congruent_step_loop Kernel.nbe.Engine.congruent_step Kernel.nbe.Engine.congruent_step.closure.Insts.CoreOpsFunctionFnOncePairMut6EngineVResultBoolFail.call_once Kernel.nbe.Engine.conv_spines_loop Kernel.nbe.Engine.conv_spines Kernel.nbe.Engine.probe_spines_loop Kernel.nbe.Engine.probe_spines
-derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.nbe.Engine.conv_delta Kernel.nbe.Engine.conv_cold Kernel.nbe.Engine.proof_irrelevant Kernel.nbe.Engine.static_proof Kernel.nbe.Engine.signature Kernel.nbe.Engine.declared_signature Kernel.nbe.Engine.telescope_signature Kernel.nbe.Engine.telescope_signature.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultSignatureFail.call_once Kernel.nbe.Engine.conv_pis Kernel.nbe.Engine.conv_pis.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop Kernel.nbe.Engine.conv_pis.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut Kernel.nbe.Engine.conv_lambdas
-derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.nbe.Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop Kernel.nbe.Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut Kernel.nbe.Engine.conv_eta Kernel.nbe.Engine.conv_eta.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultBoolFail.call_once Kernel.nbe.Engine.conv_structure_eta_loop Kernel.nbe.Engine.conv_structure_eta Kernel.nbe.Engine.conv_unit
-derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.parse.Input.check_dependencies_loop_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.nbe.Engine.conv_inner.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultStepFail.call_once Kernel.nbe.Engine.infer_for_conv Kernel.nbe.Engine.conv_step Kernel.nbe.Engine.congruent Kernel.nbe.Engine.congruent_body Kernel.nbe.Engine.congruent_step_loop Kernel.nbe.Engine.congruent_step Kernel.nbe.Engine.congruent_step.closure.Insts.CoreOpsFunctionFnOncePairMut6EngineVResultBoolFail.call_once Kernel.nbe.Engine.conv_spines_loop Kernel.nbe.Engine.conv_spines Kernel.nbe.Engine.scoped_spines Kernel.nbe.Engine.retry_argument
+derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.nbe.Engine.probe_spines_loop Kernel.nbe.Engine.probe_spines Kernel.nbe.Engine.conv_delta Kernel.nbe.Engine.conv_cold Kernel.nbe.Engine.proof_irrelevant Kernel.nbe.Engine.static_proof Kernel.nbe.Engine.signature Kernel.nbe.Engine.declared_signature Kernel.nbe.Engine.telescope_signature Kernel.nbe.Engine.telescope_signature.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultSignatureFail.call_once Kernel.nbe.Engine.conv_pis Kernel.nbe.Engine.conv_pis.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.nbe.Engine.conv_pis.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut Kernel.nbe.Engine.conv_lambdas Kernel.nbe.Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop Kernel.nbe.Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut Kernel.nbe.Engine.conv_eta Kernel.nbe.Engine.conv_eta.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultBoolFail.call_once Kernel.nbe.Engine.conv_structure_eta_loop Kernel.nbe.Engine.conv_structure_eta Kernel.nbe.Engine.conv_unit
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L015_0

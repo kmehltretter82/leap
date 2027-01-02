@@ -36,7 +36,7 @@ inspections, `&mut Input` for mutating calls, `.none` for `newInput`). -/
 def receiverAccess : Leap.Statement.Call → ReceiverAccess
   | .newInput _ => .none
   | .inspect iid _ => .shared iid
-  | .mkStrName iid _ _ | .mkNumName iid _ _ | .level iid _ | .node iid _
+  | .mkStrName iid _ _ | .mkNumName iid _ _ | .level iid _ | .node iid _ | .appendNode iid _
   | .declare iid _ | .flush iid
   | .checkpoint iid | .commitCheckpoint iid _ | .rollbackCheckpoint iid _
   | .whnfUnder iid _ _ _ | .inferUnder iid _ _ _ | .defEqUnder iid _ _ _ _
@@ -51,7 +51,7 @@ def sessionUses : Leap.Statement.Call → List (SessionDrop × Leap.Statement.Us
   | .inspect iid _ => [(.input iid, .shared)]
   | .commitCheckpoint iid tid => [(.input iid, .exclusive), (.token tid, .shared)]
   | .rollbackCheckpoint iid tid => [(.input iid, .exclusive), (.token tid, .moved)]
-  | .mkStrName iid _ _ | .mkNumName iid _ _ | .level iid _ | .node iid _
+  | .mkStrName iid _ _ | .mkNumName iid _ _ | .level iid _ | .node iid _ | .appendNode iid _
   | .declare iid _ | .flush iid | .checkpoint iid
   | .whnfUnder iid _ _ _ | .inferUnder iid _ _ _ | .defEqUnder iid _ _ _ _
   | .viewOp iid _ | .releaseCheckingMemory iid | .takeRelease iid => [(.input iid, .exclusive)]
@@ -67,7 +67,7 @@ the call's receiver `Input` (never a borrowed `Checkpoint` token, and empty for 
 def sessionRetiredOnUnwind : Leap.Statement.Call → List SessionDrop
   | .newInput _ => []
   | .inspect iid _ | .commitCheckpoint iid _ | .rollbackCheckpoint iid _
-  | .mkStrName iid _ _ | .mkNumName iid _ _ | .level iid _ | .node iid _
+  | .mkStrName iid _ _ | .mkNumName iid _ _ | .level iid _ | .node iid _ | .appendNode iid _
   | .declare iid _ | .flush iid | .checkpoint iid
   | .whnfUnder iid _ _ _ | .inferUnder iid _ _ _ | .defEqUnder iid _ _ _ _
   | .viewOp iid _ | .releaseCheckingMemory iid | .takeRelease iid => [.input iid]
@@ -186,7 +186,7 @@ noncomputable def sessionLeaveState (st : Leap.Statement.HostState) (c : Leap.St
   | .mkStrName iid _ _, _, _, inp'
   | .mkNumName iid _ _, _, _, inp'
   | .level iid _, _, _, inp'
-  | .node iid _, _, _, inp'
+  | .node iid _, _, _, inp' | .appendNode iid _, _, _, inp'
   | .declare iid _, _, _, inp'
   | .flush iid, _, _, inp'
   | .whnfUnder iid _ _ _, _, _, inp'
@@ -445,7 +445,7 @@ private theorem sessionLeaveState_nextInputId_le {st st' : Leap.Statement.HostSt
       · split at h <;> cases h; exact Nat.le_refl _
       · cases h
     · cases h; exact Nat.le_refl _
-  | mkStrName _ _ _ | mkNumName _ _ _ | level _ _ | node _ _ | declare _ _ | flush _
+  | mkStrName _ _ _ | mkNumName _ _ _ | level _ _ | node _ _ | appendNode _ _ | declare _ _ | flush _
   | whnfUnder _ _ _ _ | inferUnder _ _ _ _ | defEqUnder _ _ _ _ _ | viewOp _ _
   | releaseCheckingMemory _ | takeRelease _ =>
     cases h; exact Nat.le_refl _
@@ -504,7 +504,7 @@ private theorem sessionLeaveState_none_ge {st st' : Leap.Statement.HostState} {c
       · cases h
     · cases h; intro id hid; dsimp only at hid ⊢
       rw [setKey_ne (Nat.ne_of_gt (Nat.lt_of_lt_of_le hlt hid))]; exact hge id hid
-  | mkStrName iid _ _ | mkNumName iid _ _ | level iid _ | node iid _ | declare iid _ | flush iid
+  | mkStrName iid _ _ | mkNumName iid _ _ | level iid _ | node iid _ | appendNode iid _ | declare iid _ | flush iid
   | whnfUnder iid _ _ _ | inferUnder iid _ _ _ | defEqUnder iid _ _ _ _ | viewOp iid _
   | releaseCheckingMemory iid | takeRelease iid =>
     have hlt : iid < st.nextInputId := hacc iid rfl
@@ -562,7 +562,7 @@ private theorem sessionLeaveState_preserves_input {st st' : Leap.Statement.HostS
       · split at h <;> cases h; dsimp only; exact setKey_ne hji
       · cases h
     · cases h; dsimp only; exact setKey_ne hji
-  | mkStrName j _ _ | mkNumName j _ _ | level j _ | node j _ | declare j _ | flush j
+  | mkStrName j _ _ | mkNumName j _ _ | level j _ | node j _ | appendNode j _ | declare j _ | flush j
   | whnfUnder j _ _ _ | inferUnder j _ _ _ | defEqUnder j _ _ _ _ | viewOp j _
   | releaseCheckingMemory j | takeRelease j =>
     have hji : iid ≠ j := fun heq => hne (by simp [receiverAccess, heq])

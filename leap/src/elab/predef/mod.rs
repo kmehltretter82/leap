@@ -22,6 +22,7 @@ mod fixpoint_induct;
 pub(crate) mod fun_ind;
 mod guess_lex;
 mod match_eqs;
+mod simp_h;
 mod match_rewrite;
 mod matcher_app;
 mod monotonicity;
@@ -470,7 +471,6 @@ impl<C: Core> Elab<C> {
             }
         }
         self.add_and_compile_partial_rec(clique)?;
-        let rec_fns: Vec<(Name, usize)> = clique.iter().zip(&nr.rec_arg_pos).map(|(p, &pos)| (p.name, pos)).collect();
         for (p, &pos) in clique.iter().zip(&nr.rec_arg_pos) {
             if p.kind == DeclKind::Theorem || self.m.is_prop(p.ty)? {
                 continue;
@@ -489,7 +489,7 @@ impl<C: Core> Elab<C> {
                 module: u32::MAX,
             });
             self.pend_entry(crate::record::Record::StructuralRec { name: p.name, rec_arg_pos: pos as u32 });
-            let su = self.smart_unfolding_pre_def(&p, &rec_fns)?;
+            let su = self.smart_unfolding_pre_def(&p, pos)?;
             group.realizations.extend([SaveOptions(su.name), Enable(su.name)]);
             // `addSmartUnfoldingDef`: `addNonRec … (cleanupValue := true)`.
             self.add_non_rec(su, target, Block::Alone, true, false, true)?;
@@ -711,7 +711,7 @@ impl<C: Core> Elab<C> {
     /// (`_recAppPos`), so that calls written alike at different places stay distinct (`assignSubsumed` compares the
     /// annotated goals).
     pub(super) fn mk_rec_app_with_syntax(&mut self, e: Expr, stx: &Syntax) -> Expr {
-        let source = self.parser_view.as_ref().map_or_else(|| "".into(), |view| view.src.clone());
+        let source = self.source_arc();
         let syntax = crate::expr::syntax_value::SyntaxValue::capture(stx, &self.m.st_ref().names, &source);
         let key = self.m.n("_recApp");
         let mut entries = vec![(key, crate::expr::KVal::Syntax(syntax.into()))];

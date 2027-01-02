@@ -17,6 +17,7 @@ private def relRoots : Array Name := #[
   `Leap.Host.Twin.Body.Kernel.parse.Input.num_name,
   `Leap.Host.Twin.Body.Kernel.parse.Input.level,
   `Leap.Host.Twin.Body.Kernel.parse.Input.node,
+  `Leap.Host.Twin.Body.Kernel.parse.Input.append_node,
   `Leap.Host.Twin.Body.Kernel.declaration.Input.declare,
   `Leap.Host.Twin.Body.Kernel.parse.Input.flush,
   `Leap.Host.Twin.Body.Kernel.parse.transaction.Input.checkpoint,

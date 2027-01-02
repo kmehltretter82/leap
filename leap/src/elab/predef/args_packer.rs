@@ -276,7 +276,8 @@ impl<C: Core> Elab<C> {
         let mut lv = vec![su];
         lv.extend_from_slice(&us);
         let sort = self.m.st().sort(u);
-        let motive = self.m.mk_lambda(&[x], sort)?;
+        let binder = self.m.n("_x");
+        let motive = self.m.st().lam(binder, BI::Default, xt, sort);
         let saved = self.m.lctx();
         let r = (|| {
             let n1 = self.macro_scoped("_x");
