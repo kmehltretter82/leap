@@ -495,8 +495,8 @@ impl<C: Core> Elab<C> {
         // A command of the file sees no auxiliary declaration of an earlier command's overlay, as a declaration starts
         // without one (`Meta::reset`): those the module keeps are its constants, the others left with the Lean
         // environments that had them (`#eval`'s matchers). A command Lean code runs keeps its caller's, which the
-        // caller's messages may still show.
-        if !super::lean_meta::in_forwarded_command::<C>() {
+        // caller's messages may still show, and those of a suspended task's native calls stay with their terms.
+        if !super::lean_meta::keeps_terms::<C>() {
             self.m.truncate_aux(0);
         }
         // The section variables' locals are the declaration's (`runTermElabM`'s `sectionFVars`).
@@ -874,7 +874,7 @@ impl<C: Core> Elab<C> {
             Schedule::Theorem { readers, finish } if stx.node_kind() == Some(self.k.declaration) => {
                 // An attribute can synchronously add a declaration that
                 // refers to any earlier theorem, including a private one.
-                if stx.args()[0].args().get(1).is_some_and(|attrs| !attrs.args().is_empty()) {
+                if super::syntax_cmds::arg(stx, 0).args().get(1).is_some_and(|attrs| !attrs.args().is_empty()) {
                     finish(self)?;
                 }
                 Some(readers)
@@ -892,10 +892,10 @@ impl<C: Core> Elab<C> {
             let ns = self.command.scope.ns;
             self.take_macro_scopes(3);
             self.push_scope(Name::ANON, ns)?;
-            let r = self.elab_nested_command(&stx.args()[0]).and_then(|_| {
+            let r = self.elab_nested_command(&super::syntax_cmds::arg(stx, 0)).and_then(|_| {
                 self.take_macro_scopes(1);
                 self.end_local_scope(1)?;
-                self.elab_nested_command(&stx.args()[2])
+                self.elab_nested_command(&super::syntax_cmds::arg(stx, 2))
             });
             self.take_macro_scopes(1);
             let ended = self.end_scopes(None);
@@ -920,7 +920,7 @@ impl<C: Core> Elab<C> {
         if let Some(r) = self.with_scope_options(|me| me.syntax_command(stx)) {
             return r;
         }
-        let kind = stx.node_kind().expect("a command node");
+        let Some(kind) = stx.node_kind() else { return err("unexpected command") };
         // Lean's `elabModuleDoc`: a Markdown or Verso module doc in the docstring extension, which the build's records
         // do not carry.
         if kind == self.k.module_doc {
@@ -1067,6 +1067,8 @@ impl<C: Core> Elab<C> {
         self.module = module;
         self.module_file = module_file;
         self.environment_scopes = Default::default();
+        self.realized_kernel_groups.clear();
+        self.realized_kernel_group_of.clear();
         self.new_entries.clear();
         self.module_matchers.clear();
         self.task_made.clear();
@@ -1193,7 +1195,7 @@ impl<C: Core> Elab<C> {
     /// Hide preloaded declarations while replaying a command. In a source build, earlier declarations
     /// under the new name's namespace are already in scope, including their generated auxiliaries.
     pub(super) fn hide_existing_file_targets(&mut self, names: &[Name]) {
-        let existing: Vec<_> = names.iter().copied().filter(|&n| self.m.env().index_of(n).is_some()).collect();
+        let existing: Vec<_> = names.iter().copied().filter(|&n| self.m.env().unseen_index_of(n).is_some()).collect();
         self.note_code_left(&existing);
         self.m.set_hidden(&existing);
     }
@@ -2859,6 +2861,7 @@ impl<C: Core> Elab<C> {
     pub(super) fn install_const_with_limit(
         &mut self, c: crate::env::Const, exported: crate::modules::Exported, limits: crate::kernel::worker::CheckLimit,
     ) -> R<()> {
+        self.ensure_free(c.name)?;
         self.note_added(c.name);
         self.supersede_hidden_names(&[c.name])?;
         // A deferred kernel check belongs to this declaration's scope, even after a
@@ -2869,10 +2872,17 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
+    /// The kernel's error when the environment has a constant `n` already.
+    fn ensure_free(&self, n: Name) -> R<()> {
+        if !self.m.sees_name_in_view(n) { return Ok(()); }
+        err(format!("(kernel) constant has already been declared '{}'", self.m.st_ref().names.display(n)))
+    }
+
     pub(super) fn install_const_held_with_limit(
         &mut self, c: crate::env::Const, exported: crate::modules::Exported,
         limits: crate::kernel::worker::CheckLimit, replacement: crate::env::Const,
     ) -> R<()> {
+        self.ensure_free(c.name)?;
         self.note_added(c.name);
         self.supersede_hidden_names(&[c.name])?;
         let name = c.name;
@@ -3591,6 +3601,7 @@ impl<C: Core> Elab<C> {
         if std::mem::take(&mut self.read_selected) { self.restore_frame_selection(); }
         self.new_entries.discard_hidden();
         super::lean_meta::end_scopes(self);
+        super::lean_meta::forget_converted_syntax::<C>();
         self.command.mod_uses.settle();
         self.command.file_namespaces.settle();
         self.command.extern_decls.settle();
@@ -3618,7 +3629,7 @@ impl<C: Core> Elab<C> {
             });
         }
         // `mkMapDeclarationExtension`'s export: the entries of the declarations the module's environment contains.
-        if !self.command.branch_only_realized.is_empty() {
+        if !self.command.unreserved_in_proof.is_empty() {
             effects.entries.retain(|r| self.command.exports_declaration_entry(r));
         }
         effects
@@ -3733,7 +3744,7 @@ impl<C: Core> Elab<C> {
             let vars = self.command.scope.vars.clone();
             self.reset();
             // `runTermElabM`'s universe names: the scope's.
-            self.level_names = self.command.scope.univs.clone();
+            self.start_level_names();
             let lctx = self.m.lctx();
             let before = self.aux_decls.len();
             let r = self.with_command_aux_names(|me| me.elab_section_vars(&vars, first_new, c.arg(1).tail_end_canonical()));
@@ -3763,7 +3774,7 @@ impl<C: Core> Elab<C> {
             self.with_ref(c, |me| me.lean_builtin_command_syntax("Lean.Elab.Command.elabSetOption", "set_option", false, c))?;
             let options: Vec<(String, String)> = self.command.scope.options.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
             for (key, value) in options {
-                self.m.opts_mut().set(&key, &value);
+                self.m.set_option(&key, &value);
             }
         } else {
             return Ok(false);
@@ -3778,9 +3789,9 @@ impl<C: Core> Elab<C> {
         for (k, v) in self.command.scope.options.iter() {
             opts.set(k, v);
         }
-        let saved = std::mem::replace(self.m.opts_mut(), opts);
+        let saved = self.m.replace_opts(opts);
         let r = f(self);
-        *self.m.opts_mut() = saved;
+        self.m.set_opts(saved);
         r
     }
 

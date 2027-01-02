@@ -163,9 +163,12 @@ pub(crate) fn split_module_text(text: &str) -> (Option<&str>, &str) {
 }
 
 /// The Lean name `n` of a module, spelled as [`Names::module_text`] spells it.
-pub(crate) fn lean_module_text(n: lean_rt::obj::Ref<'_, lean_rt::views::Name>) -> String {
+pub(crate) fn lean_module_text(n: lean_rt::obj::Ref<'_, lean_rt::views::Name>) -> String { module_text(&lean_rt::name::name_components(n)) }
+
+/// The name of these components, spelled the same.
+pub(crate) fn module_text(parts: &[lean_rt::name::Comp<'_>]) -> String {
     let mut out = String::new();
-    for part in lean_rt::name::name_components(n) {
+    for part in parts {
         match part {
             lean_rt::name::Comp::Str(s) => push_module_part(&mut out, s),
             lean_rt::name::Comp::Num(k) => {
@@ -215,6 +218,7 @@ impl PublishedNames {
             map: Default::default(),
             str_map: Default::default(),
             of_map,
+            private_prefixes: Default::default(),
             zygote_lean_hashes: Default::default(),
             lean_hashes: std::cell::RefCell::new(hashes),
         }
@@ -254,6 +258,8 @@ pub struct Names {
     zygote_str_map: Arc<HashTable<u32>>,
     /// The names `of` made, by their dotted strings, layered for lanes.
     of_map: crate::shared::LaneMap<Box<str>, Name>,
+    /// `private_prefix` by module.
+    private_prefixes: rustc_hash::FxHashMap<Name, Name>,
     /// Lean computed hashes for the immutable names whose hash has been read (layered for lanes).
     zygote_lean_hashes: LeanHashPages,
     lean_hashes: std::cell::RefCell<LeanHashPages>,
@@ -776,6 +782,20 @@ impl Names {
             n = self.prefix(n);
         }
         false
+    }
+    /// The prefix of `module`'s private names (`mkPrivateNameCore`).
+    pub fn private_prefix(&mut self, module: Name) -> Name {
+        if let Some(&p) = self.private_prefixes.get(&module) { return p; }
+        let p = self.of("_private");
+        let p = self.append(p, module);
+        let p = self.num(p, 0);
+        if self.is_stable(p) { self.private_prefixes.insert(module, p); }
+        p
+    }
+    /// Whether the table has a private name of the module with the private prefix `prefix` that begins as `n` does. Without
+    /// one, no constant with a name in the table is `n` made private in the module.
+    pub fn begins_private(&self, prefix: Name, n: Name) -> bool {
+        self.find(prefix, self.part(self.root(n))).is_some()
     }
     pub fn is_private(&self, n: Name) -> bool {
         let r = self.root(n);

@@ -367,15 +367,13 @@ impl<C: Core> Elab<C> {
                     cases.push((name, [alt.arg(0), alt.arg(2)], rhs.clone()));
                     Syntax::node(synth_k, vec![Syntax::atom("?"), Syntax::ident(name)])
                 };
-                let mut args = alt.args().to_vec();
-                args[1] = Syntax::node(Name::ANON, vec![group.clone()]);
-                args[3] = new_rhs;
-                new_alts.push(Syntax::node(alt_k, args));
+                let alt = alt.set_arg(1, Syntax::node(Name::ANON, vec![group.clone()])).set_arg(3, new_rhs);
+                new_alts.push(Syntax::node(alt_k, alt.args().to_vec()));
             }
         }
-        let mut args = stx.args().to_vec();
-        args[5] = Syntax::node(self.k.match_alts, vec![Syntax::node(Name::ANON, new_alts)]);
-        let term = Syntax::node(self.k.match_, args);
+        // A `match` that isn't complete can end before its alternatives.
+        let term = stx.set_arg(5, Syntax::node(self.k.match_alts, vec![Syntax::node(Name::ANON, new_alts)]));
+        let term = Syntax::node(self.k.match_, term.args().to_vec());
         let term = Syntax::node(self.k.no_implicit_lambda, vec![Syntax::atom("no_implicit_lambda%"), term]);
         let refine = Syntax::node(self.k.tactic_refine, vec![Syntax::atom("refine"), term]);
         // The node of `refine` and the `case`s.
@@ -881,7 +879,7 @@ impl<C: Core> Elab<C> {
             } else {
                 let fresh = self.fresh_macro_scope();
                 let hole = self.scoped_hole(tag, fresh);
-                cases.push((hole.arg(1).ident_name().expect("a hole's name"), token, branch));
+                cases.push((hole.arg(1).get_id(), token, branch));
                 holes.push(hole);
             }
         }
@@ -964,7 +962,7 @@ impl<C: Core> Elab<C> {
         config.native |= native;
         if config.revert {
             let g = self.main_goal_pub(goals)?;
-            let g = self.mvar_cleanup(g)?;
+            let g = self.mvar_cleanup(g, true)?;
             let locals = self.m.ctx_fvars(self.m.mdecl(g).lctx);
             goals[0] = self.revert_clearing_aux(g, &locals, false)?.1;
         }
@@ -1263,7 +1261,7 @@ impl<C: Core> Elab<C> {
     pub(super) fn tac_contradiction(&mut self, goals: &mut Goals) -> R<()> {
         let g = self.main_goal_pub(goals)?;
         if !self.contradiction_core(g)? {
-            return err("contradiction: failed");
+            return self.throw_tactic_ex("contradiction", g, MsgData::Text(String::new()));
         }
         goals.remove(0);
         Ok(())
@@ -1275,6 +1273,10 @@ impl<C: Core> Elab<C> {
     }
 
     pub(super) fn contradiction_with_gen_diseq(&mut self, g: u32, gen_diseq: bool) -> R<bool> {
+        self.contradiction_with_opts(g, true, true, gen_diseq)
+    }
+
+    pub(super) fn contradiction_with_opts(&mut self, g: u32, use_decide: bool, empty_type: bool, gen_diseq: bool) -> R<bool> {
         let target = self.goal_type(g);
         let u = self.m.get_level(target)?;
         if let Some(p) = self.nested_false_elim(target) {
@@ -1304,9 +1306,6 @@ impl<C: Core> Elab<C> {
                 self.m.assign(g, v);
                 return Ok(true);
             }
-            let tw = self.m.whnf_r(t)?;
-            let (f, args) = self.m.st_ref().app_args(tw);
-            let head = self.m.st_ref().const_name(f).map(|c| self.m.st_ref().names.display(c));
             // `(h : x ≠ x)`.
             if let Some((_, lhs, rhs)) = self.match_ne(t)? {
                 let s = self.m.save();
@@ -1319,15 +1318,28 @@ impl<C: Core> Elab<C> {
                 }
                 self.m.restore(s);
             }
-            let is_eq = head.as_deref() == Some("Eq") && args.len() == 3;
             // `(h : ctor₁ … = ctor₂ …)`.
-            if is_eq && self.different_ctors(args[1], args[2])? {
+            let eq = self.match_eq(t)?;
+            if let Some((_, lhs, rhs)) = eq && self.different_ctors(lhs, rhs)? {
                 let v = self.mk_no_confusion(target, h)?;
                 self.m.assign(g, v);
                 return Ok(true);
             }
+            // `(h : HEq (ctor₁ …) (ctor₂ …))` over one type.
+            let heq = self.match_heq(t)?;
+            if let Some((a, lhs, b, rhs)) = heq && self.different_ctors(lhs, rhs)? {
+                let s = self.m.save();
+                if self.m.is_def_eq(a, b)? {
+                    let u = self.m.get_level(a)?;
+                    let eq = self.mk_const_app("eq_of_heq", &[u], &[a, lhs, rhs, h]);
+                    let v = self.mk_no_confusion(target, eq)?;
+                    self.m.assign(g, v);
+                    return Ok(true);
+                }
+                self.m.restore(s);
+            }
             // `(h : p)` with `decide p` evaluating to `false`.
-            if !self.m.st_ref().has_fvar(t) && !self.m.st_ref().has_mvar(t) && self.m.is_prop(t)? {
+            if use_decide && !self.m.st_ref().has_fvar(t) && !self.m.st_ref().has_mvar(t) && self.m.is_prop(t)? {
                 let dec = self.mk_const_app("Decidable", &[], &[t]);
                 if let Ok(Some(inst)) = self.m.synth_instance(dec) {
                     let d = self.mk_const_app("Decidable.decide", &[], &[t, inst]);
@@ -1344,19 +1356,6 @@ impl<C: Core> Elab<C> {
                     }
                 }
             }
-            // `(h : HEq (ctor₁ …) (ctor₂ …))` over one type.
-            let is_heq = head.as_deref() == Some("HEq") && args.len() == 4;
-            if is_heq && self.different_ctors(args[1], args[3])? {
-                let s = self.m.save();
-                if self.m.is_def_eq(args[0], args[2])? {
-                    let u = self.m.get_level(args[0])?;
-                    let eq = self.mk_const_app("eq_of_heq", &[u], &[args[0], args[1], args[3], h]);
-                    let v = self.mk_no_confusion(target, eq)?;
-                    self.m.assign(g, v);
-                    return Ok(true);
-                }
-                self.m.restore(s);
-            }
             if gen_diseq && self.is_eqn_thm_hypothesis(t)?
                 && let Some(proof) = self.with_new_mctx_depth(|me| me.process_gen_diseq(h, t))?
             {
@@ -1365,7 +1364,7 @@ impl<C: Core> Elab<C> {
                 return Ok(true);
             }
             // `(h : T)` for an inductive `T` without constructors or with indices.
-            if !is_eq && !is_heq && self.elim_empty_candidate(t)? {
+            if empty_type && eq.is_none() && heq.is_none() && self.elim_empty_candidate(t)? {
                 let s = self.save_elab();
                 let g2 = self.exfalso_goal(g)?;
                 let mut fuel = 16;
@@ -1441,7 +1440,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `refutableHasNotBit?`: a proof that the bit `Nat.hasNotBit mask i` denies is set, for a closed `i`.
-    fn refutable_has_not_bit(&mut self, t: Expr) -> R<Option<Expr>> {
+    pub(super) fn refutable_has_not_bit(&mut self, t: Expr) -> R<Option<Expr>> {
         let (f, args) = self.m.st_ref().app_args(t);
         let hnb = self.m.n("Nat.hasNotBit");
         if self.m.st_ref().const_name(f) != Some(hnb) || args.len() != 2 {

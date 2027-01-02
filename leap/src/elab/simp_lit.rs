@@ -163,8 +163,8 @@ impl<C: Core> Elab<C> {
                     "And" => x & y,
                     "Or" => x | y,
                     "Xor" => x ^ y,
-                    "ShiftLeft" => x << y.to_usize()?,
-                    _ => x >> y.to_usize()?,
+                    "ShiftLeft" => if x.is_zero() { BigUint::zero() } else { x << y.to_usize()? },
+                    _ => y.to_usize().map_or_else(BigUint::zero, |s| x >> s),
                 };
                 return Some(self.nat_expr(r));
             }

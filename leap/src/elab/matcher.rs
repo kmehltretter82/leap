@@ -65,11 +65,13 @@ pub(super) struct Problem {
     pub(super) examples: Vec<Example>,
 }
 
+use crate::info::{Overlaps, insert_overlap, overlapping};
+
 /// Lean's `Match.State`.
 #[derive(Default)]
 struct MState {
     used: FxHashSet<usize>,
-    overlaps: FxHashMap<usize, Vec<usize>>,
+    overlaps: Overlaps,
     counter_examples: Vec<Vec<Example>>,
 }
 
@@ -786,10 +788,10 @@ impl<C: Core> Elab<C> {
         let mut ety = ety;
         for _ in &alt.not_alt_idxs {
             let t = self.whnf_forall_pub(ety)?;
-            let E::Pi(_, _, d, b) = self.m.st_ref().get(t) else {
+            let E::Pi(x, _, d, b) = self.m.st_ref().get(t) else {
                 return err(format!("Incorrect number of overlap hypotheses in the right-hand-side, expected {}", alt.not_alt_idxs.len()));
             };
-            let h = self.m.new_mvar(d, MKind::Natural);
+            let h = self.m.new_mvar_named(d, MKind::Natural, x);
             ety = self.m.st().instantiate1(b, h);
             not_alts.push(h);
         }
@@ -884,7 +886,7 @@ impl<C: Core> Elab<C> {
             Some((alt, overlapped)) => {
                 self.solve_cnstrs(p.g, alt, st)?;
                 for o in overlapped {
-                    st.overlaps.entry(o.idx).or_default().push(alt.idx);
+                    insert_overlap(&mut st.overlaps, alt.idx, o.idx);
                 }
                 Ok(())
             }
@@ -1203,7 +1205,8 @@ impl<C: Core> Elab<C> {
         let size = self.mk_app_m("Array.size", &[a])?;
         let nat = self.mk_const_app("Nat", &[], &[]);
         let name = self.m.n("aSize");
-        let g = self.assert_ext(p.g, name, nat, size)?;
+        let hname = self.m.n("h");
+        let g = self.assert_ext(p.g, name, nat, size, hname)?;
         let (hs, g) = self.intro_n(g, 2, &[], false, false)?;
         let values: Vec<Expr> = sizes.iter().map(|&n| self.m.st().nat_lit(n as u64)).collect();
         let subgoals = self.case_values(g, hs[0], &values, true)?;
@@ -1263,6 +1266,7 @@ impl<C: Core> Elab<C> {
         for (k, &v) in values.iter().enumerate() {
             let hname = self.m.n(&format!("h_{}", k + 1));
             let (then_g, else_g) = self.case_value(g, x, v, hname)?;
+            self.append_tag_suffix(then_g, &format!("case_{}", k + 1));
             let mut then_g = then_g;
             for &h in hs.iter().rev() {
                 then_g = self.try_clear(then_g, h);
@@ -1278,8 +1282,18 @@ impl<C: Core> Elab<C> {
             };
             g = else_g;
         }
+        self.append_tag_suffix(g, &format!("case_{}", values.len() + 1));
         out.push((g, FVarSubst::default()));
         Ok(out)
+    }
+
+    /// Lean's `appendTagSuffix`: goal `g`'s tag with `suffix` appended to its base name (`appendTag`).
+    fn append_tag_suffix(&mut self, g: u32, suffix: &str) {
+        let d = self.m.mdecl(g);
+        let (ty, lctx, kind, depth, tag) = (d.ty, d.lctx, d.kind, d.depth, d.user_name);
+        let suffix = self.m.n(suffix);
+        let tag = super::hygiene::append_tag(&mut self.m.st().names, tag, suffix);
+        self.m.redeclare_mvar(g, ty, lctx, kind, depth, tag);
     }
 
     /// Lean's `MVarId.intro1_`: the goal `β → α` as `fun h => ?g` with `?g : α` in the goal's context, `h` not
@@ -1315,8 +1329,9 @@ impl<C: Core> Elab<C> {
         let neq = self.mk_const_app("Not", &[], &[eq]);
         let tt = self.m.st().pi(hname, BI::Default, eq, target);
         let et = self.m.st().pi(hname, BI::Default, neq, target);
-        let tm = self.m.new_mvar(tt, MKind::SyntheticOpaque);
-        let em = self.m.new_mvar(et, MKind::SyntheticOpaque);
+        let tag = self.m.mdecl(g).user_name;
+        let tm = self.m.new_mvar_named(tt, MKind::SyntheticOpaque, tag);
+        let em = self.m.new_mvar_named(et, MKind::SyntheticOpaque, tag);
         let u = self.m.get_level(target)?;
         let dec = self.mk_const_app("Decidable", &[], &[eq]);
         let Some(inst) = self.m.synth_instance(dec)? else { return err("caseValue: no decidable equality") };
@@ -1337,7 +1352,15 @@ impl<C: Core> Elab<C> {
             }
         }
     }
+    /// `mvarId.withContext`: the new goal is made in `g`'s context, which keeps the substituted variable.
     fn intro_subst_eq_core(&mut self, g: u32, subst_lhs: bool) -> R<(FVarSubst, u32)> {
+        let saved = self.m.lctx();
+        self.m.set_lctx(self.m.mdecl(g).lctx);
+        let r = self.intro_subst_eq_in_context(g, subst_lhs);
+        self.m.set_lctx(saved);
+        r
+    }
+    fn intro_subst_eq_in_context(&mut self, g: u32, subst_lhs: bool) -> R<(FVarSubst, u32)> {
         let gt = self.goal_type(g);
         let gt = self.m.whnf(gt)?;
         let E::Pi(_, _, heq, body) = self.m.st_ref().get(gt) else { return err("not an arrow type") };
@@ -1366,10 +1389,11 @@ impl<C: Core> Elab<C> {
         if reverted.len() != 1 {
             return err("variable has forward dependencies");
         }
-        self.goal_type(g2);
+        // Lean's `revert` leaves the ambient context as it is: the new goal is made in `g`'s.
+        self.m.set_lctx(self.m.mdecl(g).lctx);
         let motive = self.m.mk_lambda(&[b], body)?;
         let goal = self.m.st().beta(motive, &[a]);
-        let e = self.m.new_mvar(goal, MKind::SyntheticOpaque);
+        let e = self.m.new_mvar_named(goal, MKind::SyntheticOpaque, self.m.mdecl(g).user_name);
         let u1 = self.m.get_level(goal)?;
         let u2 = self.m.get_level(alpha)?;
         let v = self.mk_const_app(ndrec, &[u1, u2], &[alpha, a, motive, e]);
@@ -1646,7 +1670,7 @@ impl<C: Core> Elab<C> {
                         let mut q = p.clone();
                         let first = q.alts[0].idx;
                         for o in &q.alts[1..] {
-                            st.overlaps.entry(o.idx).or_default().push(first);
+                            insert_overlap(&mut st.overlaps, first, o.idx);
                         }
                         q.alts.truncate(1);
                         return self.process(q, st);
@@ -1769,9 +1793,7 @@ impl<C: Core> Elab<C> {
         let patterns: Vec<Expr> = lhs.patterns.iter().map(|p| self.pattern_expr_annotated(p)).collect();
         let mut hs = Vec::new();
         let mut idxs = Vec::new();
-        let overlapping = overlaps.iter().find(|(k, _)| *k as usize == idx).map(|(_, js)| js.clone()).unwrap_or_default();
-        for j in overlapping {
-            let j = j as usize;
+        for j in overlapping(overlaps, idx) {
             let Some(not_alt) = not_alts[j] else { return err("match: overlapping alternative without its notAlt") };
             let h = self.instantiate_forall(not_alt, &patterns)?;
             if let Some(h) = self.simp_h(h, patterns.len())? {
@@ -2138,18 +2160,7 @@ impl<C: Core> Elab<C> {
                     .collect(),
                 uelim_pos,
                 discr_hnames: input.discr_infos.iter().map(|i| i.h_name).collect(),
-                overlaps: {
-                    let mut o: Vec<(u32, Vec<u32>)> = (st.overlaps.iter())
-                        .map(|(&i, js)| {
-                            let mut js: Vec<u32> = js.iter().map(|&j| j as u32).collect();
-                            js.sort_unstable();
-                            js.dedup();
-                            (i as u32, js)
-                        })
-                        .collect();
-                    o.sort_unstable();
-                    o
-                },
+                overlaps: std::mem::take(&mut st.overlaps),
             };
             let _ = mname;
             pending = Some(mi);

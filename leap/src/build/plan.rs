@@ -1065,11 +1065,11 @@ impl Plan {
     fn module_settings_raw<'a, 'b>(
         &'a self,
         m: &'a Module,
-        sync: bool,
+        sync: &rustc_hash::FxHashSet<&str>,
         memo: &'b mut rustc_hash::FxHashMap<SettingsMemoKey<'a>, Box<RawValue>>,
     ) -> &'b RawValue {
         let package = self.package_of.get(&m.name).unwrap_or(&m.package);
-        let sync_root = sync && !m.raw_lean && *package == self.root;
+        let sync_root = !m.raw_lean && *package == self.root && sync.contains(m.name.as_str());
         let key = SettingsMemoKey {
             raw_lean: m.raw_lean,
             precompile: m.precompile,
@@ -1120,21 +1120,29 @@ impl Plan {
         })
     }
 
+    /// The modules that the heartbeat report's synchronous pass is asked for, none in another build. What they import is
+    /// the normal build's, as on stock's side of the report: a module elaborated synchronously can export more than in a
+    /// normal build, and then two of them can clash in an importer (`… already contains … from …`).
+    fn synchronous_modules(&self) -> rustc_hash::FxHashSet<&str> {
+        if !synchronous_pass() { return Default::default(); }
+        self.targets.iter().flat_map(|t| &t.modules).map(String::as_str).collect()
+    }
+
     /// Visit each module in `modules` with its computed Lake settings JSON string without building a
     /// per-module `HashMap<String, Box<RawValue>>`, memoizing identical settings tuples across modules.
     pub(crate) fn for_each_settings<'a>(&'a self, modules: &[&'a Module], mut visit: impl FnMut(&'a Module, &str)) {
-        let sync = synchronous_pass();
+        let sync = self.synchronous_modules();
         let mut memo: rustc_hash::FxHashMap<SettingsMemoKey<'a>, Box<RawValue>> = Default::default();
         for &m in modules {
-            let row = self.module_settings_raw(m, sync, &mut memo);
+            let row = self.module_settings_raw(m, &sync, &mut memo);
             visit(m, row.get());
         }
     }
 
     /// Each module's Lake settings, as the meta layer reads a module's (`lean_meta::begin_module`): its options, its
     /// package, whether Lake precompiles it, and any `-D` defines extracted from `mod.weakLeanArgs ++ mod.leanArgs`
-    /// (`Lake/Build/Module.lean:1107`); in the heartbeat report's synchronous pass ([`synchronous`]) the root package's
-    /// with `Elab.async` false.
+    /// (`Lake/Build/Module.lean:1107`); in the heartbeat report's synchronous pass ([`synchronous`]) those of the
+    /// root package's that it is asked for with `Elab.async` false.
     pub fn settings(&self) -> std::collections::HashMap<String, Box<RawValue>> {
         self.settings_filtered(|_| true)
     }
@@ -1146,10 +1154,10 @@ impl Plan {
     }
 
     fn settings_filtered(&self, mut keep: impl FnMut(&Module) -> bool) -> std::collections::HashMap<String, Box<RawValue>> {
-        let sync = synchronous_pass();
+        let sync = self.synchronous_modules();
         let mut memo: rustc_hash::FxHashMap<SettingsMemoKey<'_>, Box<RawValue>> = Default::default();
         self.modules.iter().filter(|m| keep(m)).map(|m| {
-            let row = self.module_settings_raw(m, sync, &mut memo).to_owned();
+            let row = self.module_settings_raw(m, &sync, &mut memo).to_owned();
             (m.name.clone(), row)
         }).collect()
     }
@@ -1397,9 +1405,9 @@ pub(crate) fn synchronous_pass() -> bool {
     std::env::var_os("LEAP_ELAB_SYNC").is_some()
 }
 
-/// A root module's Lake settings `row` (none: no Lake settings) as the synchronous pass elaborates it: `Elab.async` false
-/// unless Lake sets it, so that a command's proofs and linters run inside the command, as on stock's side of the report
-/// (`bench/heartbeats/stock-heartbeats.lean`). Its module key changes with its settings; other modules' do not.
+/// The Lake settings `row` (none: no Lake settings) of a root module that the synchronous pass is asked for, as the pass
+/// elaborates it: `Elab.async` false unless Lake sets it, so that a command's proofs and linters run inside the command,
+/// as on stock's side of the report (`bench/heartbeats/stock-heartbeats.lean`). Its module key changes with its settings; other modules' do not.
 pub(crate) fn synchronous(row: Option<&RawValue>) -> Box<RawValue> {
     let mut row: serde_json::Value = row.map_or_else(
         || serde_json::json!({"settings": [], "package": null, "precompile": false}),
@@ -3660,24 +3668,31 @@ pub fn resolve_targets_from_catalog(
     }
 }
 
-/// Dependency modules `deps` in canonical topological order ([`crate::artifact::canonical_order`]), of those among them that
-/// are built before each ([`Module::dependencies`]) and their names: the same order whatever order they come in.
-fn canonical(deps: Vec<&Module>) -> Vec<&Module> {
-    if deps.len() <= 1 {
-        return deps;
+/// Dependency modules `deps` in their canonical order ([`dependency_order`]).
+fn canonical(deps: Vec<&Module>) -> Vec<&Module> { dependency_order(&deps).into_iter().map(|k| deps[k]).collect() }
+
+/// The canonical order of the dependency modules `deps`, by their indices: the same whatever order they come in. First come the modules of the
+/// package that has the most of them (the first by name of several) and what these are built over, then the others, each part in topological
+/// order ([`crate::artifact::canonical_order`]) of what is built before each ([`Module::dependencies`]). So the dependencies of a workspace that
+/// takes a small package beside Mathlib start with those of one that takes Mathlib alone, and what was derived from these serves it.
+pub(crate) fn dependency_order(deps: &[&Module]) -> Vec<usize> {
+    let index: rustc_hash::FxHashMap<&str, usize> = deps.iter().enumerate().map(|(k, m)| (m.name.as_str(), k)).collect();
+    let imports = |k: usize| -> Vec<usize> { deps[k].dependencies().filter_map(|m| index.get(m).copied()).collect() };
+    let mut sizes: std::collections::BTreeMap<Option<&str>, usize> = Default::default();
+    for m in deps { *sizes.entry(m.package.as_deref()).or_default() += 1; }
+    let largest = sizes.into_iter().max_by_key(|&(package, n)| (n, std::cmp::Reverse(package))).map(|(package, _)| package);
+    let mut is_first = vec![false; deps.len()];
+    let mut todo: Vec<usize> = (0..deps.len()).filter(|&k| Some(deps[k].package.as_deref()) == largest).collect();
+    while let Some(k) = todo.pop() {
+        if !std::mem::replace(&mut is_first[k], true) { todo.extend(imports(k)); }
     }
-    let index: rustc_hash::FxHashMap<&str, usize> = deps
-        .iter()
-        .enumerate()
-        .map(|(k, m)| (m.name.as_str(), k))
-        .collect();
-    let ids: Vec<usize> = (0..deps.len()).collect();
-    let order = crate::artifact::canonical_order(
-        &ids,
-        &|k| deps[k].dependencies().filter_map(|m| index.get(m).copied()).collect(),
-        &|k| deps[k].name.clone(),
-    );
-    order.into_iter().map(|k| deps[k]).collect()
+    let part = |first: bool| {
+        let ids: Vec<usize> = (0..deps.len()).filter(|&k| is_first[k] == first).collect();
+        crate::artifact::canonical_order(&ids, &imports, &|k| deps[k].name.clone())
+    };
+    let mut order = part(true);
+    order.extend(part(false));
+    order
 }
 
 #[cfg(test)]
@@ -5182,6 +5197,18 @@ mod tests {
         let d2: Vec<&str> = p2.dependencies().into_iter().map(|m| m.name.as_str()).collect();
         assert_eq!(d1, vec!["Dep.A", "Dep.Z", "Dep.M"]);
         assert_eq!(d1, d2);
+        // A package of fewer modules comes after the largest one and what that one is built over, wherever its modules' names stand.
+        let p3 = make_plan(vec![
+            mk_mod("A.More", "more", &["Base"]),
+            mk_mod("Base", "base", &[]),
+            mk_mod("Dep.A", "dep", &["Base"]),
+            mk_mod("Dep.M", "dep", &["Dep.Z"]),
+            mk_mod("Dep.Z", "dep", &[]),
+            mk_mod("Base.Other", "base", &[]),
+            mk_mod("Root.Three", "root", &["A.More", "Dep.M"]),
+        ]);
+        let d3: Vec<&str> = p3.dependencies().into_iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(d3, vec!["Base", "Dep.A", "Dep.Z", "Dep.M", "A.More", "Base.Other"]);
 
         // Verify compact binary Plan round-trip preserves JSON equivalence, including NativeFiles
         // with empty hash/inputs (which serde `skip_serializing_if` would omit under positional bincode).

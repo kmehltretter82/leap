@@ -372,7 +372,7 @@ impl Meta {
                 let p = self.st.lv.param(self.k.fun_info_param);
                 let mut v: SmallVec<[Level; 8]> = SmallVec::from_slice(self.st.lv.list_get(us));
                 for l in &mut v {
-                    *l = self.st.lv.replace_mvars(*l, p);
+                    if self.st.lv.has_mvar(*l) { *l = self.st.lv.replace_mvars(*l, p); }
                 }
                 self.st.cnst(c, &v)
             }
@@ -1328,10 +1328,16 @@ impl Meta {
     }
     /// Type-check `e` (Lean's `Meta.check`, at its default transparency `all`).
     pub fn check(&mut self, e: Expr) -> R<()> {
-        let mut seen = self.take_set();
-        let r = self.with_transparency(super::Transparency::All, |m| m.check_go(e, &mut seen));
-        self.give_set(seen);
-        r
+        self.trace_action(
+            super::trace::Class::Check,
+            |m| {
+                let mut seen = m.take_set();
+                let r = m.with_transparency(super::Transparency::All, |m| m.check_go(e, &mut seen));
+                m.give_set(seen);
+                r
+            },
+            |m, res| (m.instantiate_mvars(e).into(), res.is_ok()),
+        )
     }
     fn check_go(&mut self, e: Expr, seen: &mut super::mpool::ExprSet) -> R<()> {
         if !seen.insert(e) {
