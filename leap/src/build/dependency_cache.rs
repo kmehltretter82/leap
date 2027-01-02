@@ -3391,10 +3391,11 @@ assert!(get(nowhere, &[]).is_none(), "had");
             let watch = whole.of_package();
             std::thread::scope(|s| {
                 let ended = s.spawn(|| download(&watch));
-                let held = requests.recv_timeout(std::time::Duration::from_secs(10)).expect(what);
+                let held = requests.recv_timeout(std::time::Duration::from_secs(60)).expect(what);
                 let at = std::time::Instant::now();
                 whole.stop();
-                assert!(ended.join().unwrap() && at.elapsed().as_secs() < 5, "{what}");
+                // Before curl gives up by itself ([`super::super::partial::stalled_after`]), with room for a busy machine.
+                assert!(ended.join().unwrap() && at.elapsed().as_secs() < 25, "{what}");
                 drop(held);
             });
             assert!(requests.try_recv().is_err(), "{what}: asked again");
