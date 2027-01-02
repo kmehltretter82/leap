@@ -664,8 +664,14 @@ impl Reader<'_> {
                 Handle::InteractiveDiagnostics => Obj::<lean_rt::view::StRef<Any>>::unattached(Obj::scalar(0)).erase(),
                 Handle::Header(module) => header(self.rt, *module).map_err(|Trap(t)| t)?.into_obj(),
                 Handle::ModuleData(source, private) => match source {
-                    ModuleDataSource::Image(i) => artifact_module_data(self.rt, *i, *private).to_owned(),
-                    ModuleDataSource::Build(m) => build_module_data(self.rt, *m, *private).map_err(|Trap(t)| t)?.into_obj(),
+                    ModuleDataSource::Image(i) => artifact_module_data(self.rt, *i, Some(OLeanLevel::declaration(*private))).to_owned(),
+                    ModuleDataSource::ImageIr(i) => artifact_module_data(self.rt, *i, None).to_owned(),
+                    ModuleDataSource::Build(m) => build_module_data(
+                        self.rt, *m, ModuleId(0), Some(OLeanLevel::declaration(*private)),
+                    ).map_err(|Trap(t)| t)?.into_obj(),
+                    ModuleDataSource::Ir(m, id) => build_module_data(
+                        self.rt, *m, *id, None,
+                    ).map_err(|Trap(t)| t)?.into_obj(),
                 },
                 Handle::Server(data) => Obj::external_word(K_SERVER_EXTS, *data),
                 Handle::Opaque(data) => Obj::external_word(K_OPAQUE, *data),
@@ -1066,7 +1072,7 @@ mod tests {
                 assert!(values[1].borrow().same(local.borrow().erase()));
                 assert_eq!(handles::to_expr_closed(&mut rt.host, values[1].borrow()).unwrap(), ty);
                 assert_eq!(handles::case_tag(rt, values[1].borrow()).unwrap(), handles::tags::SORT);
-                with_command_context(rt, values[0].borrow(), |_, _| {}, |rt| {
+                with_command_context(rt, values[0].borrow(), false, |_, _| {}, |rt| {
                     let e = rt.elab();
                     assert_eq!(e.module, module);
                     assert!(e.m.find(name).is_some());

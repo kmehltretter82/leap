@@ -3056,3 +3056,9 @@ fn declarations_of_each_kind_are_stocks() {
 fn mutual_structural_smart_unfolding_matches_stock_436() {
     check_project(&[("CompPoly", include_str!("../fixtures/mutual_structural_sunfold.lean"))]);
 }
+
+/// `AbstractNestedProofs` does not abstract `Lean.Grind.nestedProof` wrappers, matching stock's `_proof_N` numbering.
+#[test]
+fn grind_nested_proof_not_abstracted() {
+    check_project(&[("Aeneas", include_str!("../fixtures/nested_proof_grind.lean"))]);
+}
