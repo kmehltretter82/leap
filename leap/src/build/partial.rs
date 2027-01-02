@@ -1125,7 +1125,8 @@ pub(crate) mod tests {
         let server = Served { address, stop, thread: Some(thread) };
         std::thread::scope(|s| {
             let stalled = s.spawn(|| stalling(0..u32::MAX, || fetch_range(&format!("http://{}/stalled", server.address), 0, 8)));
-            assert_eq!(stalling(0..1, || fetch_range(&format!("http://{}/slow", server.address), 0, 8)).unwrap(), b"12345678");
+            // With the short limit on each try, so that one on the whole time would show.
+            assert_eq!(stalling(0..u32::MAX, || fetch_range(&format!("http://{}/slow", server.address), 0, 8)).unwrap(), b"12345678");
             let error = stalled.join().unwrap().unwrap_err();
             assert!(error.contains("too slow"), "{error}");
         });
