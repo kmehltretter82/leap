@@ -23,6 +23,7 @@ derive_l014_rec Engine.eval_under_args
 derive_l014_rec Engine.eval_under_args_mut
 derive_l014_rec Engine.eval_memo
 split_l014_rec Engine.eval_memo_keyed 16
+split_l014_rec Engine.eval_memo_keyed 16
 derive_l014_rec Engine.eval_memo_keyed
 derive_l014_rec Engine.eval_memo_keyed.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once
 derive_l014_rec Engine.eval_memo_keyed.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once

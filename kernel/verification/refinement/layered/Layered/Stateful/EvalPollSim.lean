@@ -17,7 +17,7 @@ import LeapRefinement.Host.Twin.Bodies.L028_0
 # Shared Evaluator False-Poll Simulation, Cancellation, Physical Frame, and Name Preservation Interface (`EvalPollSim`)
 
 Specification and helper module (placed strictly below `Layered.Stateful.Inductive`) for the
-shared `Body.mutual_spec` run induction over the 151-member evaluator mutual group
+shared `Body.mutual_spec` run induction over the 153-member evaluator mutual group
 (`Leap.Host.Twin.Body.Kernel.nbe.*`, `L014_0`), the `check.Checker` wrappers above it, and the
 four polling `check.Checker.telescope` instantiations.
 
@@ -30,11 +30,11 @@ four polling `check.Checker.telescope` instantiations.
    (`EngineEqModToken` / `CheckerEqModToken` / `InEqModToken` / `OutEqModToken`), preserving
    `EvalTransferWF`, `TermsPrefix`, `env`, `context`, and `RecordedModeOK`. No entry restriction on
    `probe`/`aborted`/`wanted`/`native`.
-3. **Token comparison across the 151-member group (`InEqModToken` / `OutEqModToken`):**
+3. **Token comparison across the 153-member group (`InEqModToken` / `OutEqModToken`):**
    - `limits.CancelToken` sits only at `budget.cancel` within `nbe.Engine` / `check.Checker`, and
      inside the two `def` closure aliases `conv_pis.closure` and `conv_lambdas.closure`. Explicit `EqModToken` instances on both closure aliases cover all
-     151 member inputs (`InEqModToken`).
-   - For 149 of the 151 member outputs, `OutEqModToken` is structural `EqModToken.rel` synthesized
+     153 member inputs (`InEqModToken`).
+   - For 151 of the 153 member outputs, `OutEqModToken` is structural `EqModToken.rel` synthesized
      at each concrete member type, matching `Result`, `Option`, and all 20 `Sum` outputs tagwise
      (including the engine on each exit from `probe_spines_loop`, and the
      6 range-loop identity writebacks).
@@ -250,7 +250,7 @@ private abbrev EvaluatorIn := Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.sc
 private abbrev EvaluatorOut := Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.Out
 
 /-- Structural token equality on each concrete evaluator input type. -/
-def InEqModToken (i : Fin 151) :
+def InEqModToken (i : Fin 153) :
     EvaluatorIn i →
     EvaluatorIn i → Prop :=
   @EqModToken.rel _ ((key_carrier% EqModToken
@@ -258,7 +258,7 @@ def InEqModToken (i : Fin 151) :
 
 /-- Structural token equality on evaluator outputs, with the `back2` relations
 for the two conversion closure writebacks. -/
-def OutEqModToken (i : Fin 151) :
+def OutEqModToken (i : Fin 153) :
     EvaluatorOut i →
     EvaluatorOut i → Prop :=
   if h : i = Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut.index then
@@ -305,19 +305,17 @@ theorem outEqModToken_probe_spines_loop_inl (b₁ b₂ : Bool) (e₁ e₂ : nbe.
 
 theorem outEqModToken_probe_spines_loop_inr
     {r₁ r₂ : core.result.Result Bool nbe.Fail} {en₁ en₂ : nbe.Engine}
-    {it₁ it₂ : core.ops.range.Range Usize}
-    {bk₁ bk₂ : core.ops.range.Range Usize → core.ops.range.Range Usize}
     (h : OutEqModToken Engine.probe_spines_loop.index
-      (.inr (r₁, en₁, it₁, bk₁)) (.inr (r₂, en₂, it₂, bk₂))) :
+      (.inr (r₁, en₁)) (.inr (r₂, en₂))) :
     EngineEqModToken en₁ en₂ :=
-  h.2.1
+  h.2
 
 /-- Chained recorded-mode invariant for M3 / non-`OnDemand` checker invocations:
 established by `Checker.{with_safety, new, continuing}` (`nbe.rs:1941-1952`) and preserved
-across consecutive calls so `aborted = false` holds at every step. Separate from `OnDemand`
+across consecutive calls so `aborted = none` holds at every step. Separate from `OnDemand`
 worker retries. -/
 def RecordedModeOK (en : nbe.Engine) : Prop :=
-  en.aborted = false ∧ en.native = .Recorded ∧ en.wanted = none ∧ en.probe = none
+  en.aborted = none ∧ en.native = .Recorded ∧ en.wanted = none ∧ en.probe = none
 
 /-- Basic step frame preserved on both acceptance and cancellation. Distinct from
 `EnginePhysRunPost`, `CkStep`, `StoreInv`, re-entry names backing, and the outer stage
@@ -577,7 +575,7 @@ def EngineFalsePollPost {α : Type} (en en' : nbe.Engine) (res : α)
 
 /-- Helper predicate for a true-poll cancellation postcondition on an internal `nbe.Engine` member. -/
 def EngineTruePollPost {α : Type} (en en' : nbe.Engine) (res : core.result.Result α nbe.Fail) : Prop :=
-  res = .Err () ∧ en'.aborted = false ∧ en'.budget.reached = some .Cancelled ∧
+  res = .Err () ∧ en'.aborted = none ∧ en'.budget.reached = some .Cancelled ∧
     (RecordedModeOK en → RecordedModeOK en') ∧
     EvalTransferWF en' ∧ EngineStepFrame en en'
 
@@ -601,7 +599,7 @@ def EngineEvalFalsePollSimSpec : Prop :=
 def EngineEvalTruePollRefusalSpec : Prop :=
   ∀ {own : Option InputId} {used : Cursor pureSignature}
     {en en' : nbe.Engine} {env1 : nbe.EnvId} {e : U32} {res : core.result.Result nbe.V nbe.Fail},
-    EvalTransferWF en → en.aborted = false →
+    EvalTransferWF en → en.aborted = none →
     AllReplies (LegalReply pureClosures own) used →
     (Leap.Host.Twin.Body.Kernel.nbe.Engine.eval en env1 e).eval
       (Leap.Host.Twin.Body.Kernel.nbe.Engine.eval en env1 e).entry used = .ok ((res, en'), []) →
@@ -620,7 +618,7 @@ def EngineWhnfFalsePollSimSpec : Prop :=
 def EngineWhnfTruePollRefusalSpec : Prop :=
   ∀ {own : Option InputId} {used : Cursor pureSignature}
     {en en' : nbe.Engine} {v : nbe.V} {res : core.result.Result nbe.V nbe.Fail},
-    EvalTransferWF en → en.aborted = false →
+    EvalTransferWF en → en.aborted = none →
     AllReplies (LegalReply pureClosures own) used →
     (Leap.Host.Twin.Body.Kernel.nbe.Engine.whnf en v).eval
       (Leap.Host.Twin.Body.Kernel.nbe.Engine.whnf en v).entry used = .ok ((res, en'), []) →
@@ -639,7 +637,7 @@ def EngineQuoteFalsePollSimSpec : Prop :=
 def EngineQuoteTruePollRefusalSpec : Prop :=
   ∀ {own : Option InputId} {used : Cursor pureSignature}
     {en en' : nbe.Engine} {v : nbe.V} {res : core.result.Result U32 nbe.Fail},
-    EvalTransferWF en → en.aborted = false →
+    EvalTransferWF en → en.aborted = none →
     AllReplies (LegalReply pureClosures own) used →
     (Leap.Host.Twin.Body.Kernel.nbe.Engine.quote en v).eval
       (Leap.Host.Twin.Body.Kernel.nbe.Engine.quote en v).entry used = .ok ((res, en'), []) →
