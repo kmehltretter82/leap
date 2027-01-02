@@ -67,7 +67,7 @@ def publish(revision, runner, folder):
     sums.write_text("".join(f"{h}  {n}\n" for n, h in sorted(hashes.items())))
     if target is None:
         gh("release", "create", tag, "--target", revision, "--title", f"leap {tag}",
-           "--notes", NOTES, "--latest", *map(str, files), str(sums))
+           "--notes", NOTES, "--latest=false", *map(str, files), str(sums))
     else:
         missing = [str(p) for p in files if p.name not in existing]
         if missing:
