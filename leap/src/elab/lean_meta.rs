@@ -331,6 +331,7 @@ pub struct MetaHost<C: Core> {
     simp_runs: Vec<simp::ActiveRun>,
     /// Native simproc tables by their immutable roots and their default-set interpretation. Source states are held.
     simprocs_cache: rustc_hash::FxHashMap<([usize; 4], bool), (Obj<lean_rt::views::MetaSimpSimprocs>, std::rc::Rc<simp::SimprocsOf>)>,
+    /// Default-simproc classification cache keyed by `(simproc_bases Rc ptr, MetaSimpSimprocs address)` while retaining key objects.
     simproc_defaults: simp::SimprocDefaults,
     /// Cached `Sum Simproc DSimproc` callbacks from `builtinSimprocDeclsRef.procs` for the natively-ported
     /// `Lean.Meta.Grind` builtin simprocs, keyed by the immutable `BuiltinSimprocs` object pointer.
@@ -847,6 +848,7 @@ impl<C: Core> TaskContext<C> {
             simp_bases_cache: _,
             simp_closest_cache: _,
             simproc_bases_cache: _,
+            // Keyed by `(simproc_bases Rc ptr, MetaSimpSimprocs address)` while retaining cached key objects.
             simproc_defaults: _,
             runs: _,
             diagnostic_runs: _,
@@ -1157,6 +1159,7 @@ impl<C: Core> SavedScopeHost<C> {
             simp_closest_cache: _,
             simproc_bases_cache: _,
             simprocs_cache: _,
+            // Keyed by `(simproc_bases Rc ptr, MetaSimpSimprocs address)` while retaining cached key objects.
             simproc_defaults: _,
             simp_congr_cache: _,
             simp_state_caches: _,
