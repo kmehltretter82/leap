@@ -366,7 +366,7 @@ fn lookup_ext<C: Core>(
     // bypass `imported_memo` and `kept_query` so self-imported entries stay isolated from the
     // normal module caches and can resolve through `lean_ir_self_entries`.
     let self_view_active = rt.host.exts.lean_ir_self.as_ref().is_some_and(|v| !v.suspended);
-    let memo_key = (ei << 2) | (entry_kind as usize);
+    let memo_key = (ei << 1) | entry_kind.is_sig() as usize;
     let imported: Obj = if active_scope && !name.is_scalar() && !self_view_active {
         let current = rt.elab().module;
         if rt.host.exts.compiler_entries.mod_key != Some(current) {
@@ -1209,49 +1209,122 @@ mod tests {
         names.push((42, c2));
         names.sort_by(|a, b| lean_rt::name::name_quick_cmp(a.1.borrow(), b.1.borrow()));
 
-        // Both signature entries (`LcnfSignature`) and decl entries (`LcnfDecl`).
+        // All four `EntryKind` variants: `Signature`, `Decl`, `IrDecl` (both `fdecl` and `extern_`), and `SpecEntry`.
         let dummy_expr = Obj::<lean::Expr>::bvar_impl(0, Obj::<lean_rt::view::Nat>::small(0));
         let dummy_val = Obj::<lean::LcnfDeclValue>::code(Obj::<lean::LcnfCode>::unreach(dummy_expr.clone()));
-        for entry_kind in [EntryKind::Signature, EntryKind::Decl] {
+        let dummy_ir_body = Obj::<lean::IrFnBody>::unreachable();
+        let dummy_ir_info = Obj::<lean::IrDeclInfo>::new(
+            Obj::<lean_rt::view::Opt<lean::Name>>::none(),
+            Obj::<lean_rt::view::Nat>::small(0),
+            Obj::<lean_rt::view::Nat>::small(0),
+        );
+        for entry_kind in [
+            EntryKind::Signature,
+            EntryKind::Decl,
+            EntryKind::IrDecl,
+            EntryKind::SpecEntry,
+        ] {
             for count in [0usize, 1, 5, 8, 9, names.len()] {
                 let slice = &names[..count];
                 let arr = Obj::array(slice.iter().map(|&(id, ref n)| {
-                    let level_params = Obj::<lean_rt::view::List<lean::Name>>::list_of(
-                        std::iter::once(lean_rt::name::mk_num(Obj::<lean::Name>::anonymous_impl(), id as u64)),
-                    );
-                    let sig = Obj::<lean::LcnfSignature>::new(
-                        n.borrow().downcast::<lean::Name>().unwrap().to_owned(),
-                        level_params,
-                        dummy_expr.clone(),
-                        Obj::empty(),
-                        true,
-                    );
+                    let typed_name = n.borrow().downcast::<lean::Name>().unwrap().to_owned();
                     match entry_kind {
-                        EntryKind::Signature => sig.erase(),
-                        EntryKind::Decl => Obj::<lean::LcnfDecl>::new(
-                            sig,
-                            dummy_val.clone(),
-                            false,
-                            Obj::<lean_rt::view::Opt<lean::LcnfInlineAttributeKind>>::none(),
+                        EntryKind::Signature | EntryKind::Decl => {
+                            let level_params = Obj::<lean_rt::view::List<lean::Name>>::list_of(
+                                std::iter::once(lean_rt::name::mk_num(Obj::<lean::Name>::anonymous_impl(), id as u64)),
+                            );
+                            let sig = Obj::<lean::LcnfSignature>::new(
+                                typed_name,
+                                level_params,
+                                dummy_expr.clone(),
+                                Obj::empty(),
+                                true,
+                            );
+                            if matches!(entry_kind, EntryKind::Signature) {
+                                sig.erase()
+                            } else {
+                                Obj::<lean::LcnfDecl>::new(
+                                    sig,
+                                    dummy_val.clone(),
+                                    false,
+                                    Obj::<lean_rt::view::Opt<lean::LcnfInlineAttributeKind>>::none(),
+                                )
+                                .erase()
+                            }
+                        }
+                        EntryKind::IrDecl => {
+                            let params = Obj::array_of(std::iter::once(Obj::<lean::IrParam>::new(
+                                Obj::<lean_rt::view::Nat>::small(id),
+                                false,
+                                Obj::<lean::IrType>::uint8(),
+                            )));
+                            if id % 2 == 0 {
+                                Obj::<lean::IrDecl>::fdecl(
+                                    typed_name,
+                                    params,
+                                    Obj::<lean::IrType>::uint8(),
+                                    dummy_ir_body.clone(),
+                                    dummy_ir_info.clone(),
+                                )
+                                .erase()
+                            } else {
+                                Obj::<lean::IrDecl>::extern_(
+                                    typed_name,
+                                    params,
+                                    Obj::<lean::IrType>::uint8(),
+                                    Obj::<lean_rt::view::List<Any>>::list_of(std::iter::empty()),
+                                )
+                                .erase()
+                            }
+                        }
+                        EntryKind::SpecEntry => Obj::<lean::LcnfSpecEntry>::new(
+                            typed_name,
+                            Obj::empty(),
+                            id % 2 == 1,
                         )
                         .erase(),
-                        _ => unreachable!(),
                     }
                 }));
                 for &(id, ref n) in slice {
                     let found = Entries::find_sorted(arr.borrow(), n.borrow(), entry_kind)
                         .unwrap_or_else(|| panic!("missing id={id} count={count}"));
-                    let got_sig = match entry_kind {
-                        EntryKind::Signature => found.borrow().downcast::<lean::LcnfSignature>().unwrap(),
-                        EntryKind::Decl => found.borrow().downcast::<lean::LcnfDecl>().unwrap().to_signature(),
-                        _ => unreachable!(),
-                    };
-                    let head = got_sig.level_params().uncons().unwrap().0;
-                    let got_id = match head.view() {
-                        lean::NameView::Num(u) => u.i().small().unwrap(),
-                        _ => panic!("expected numeric tag"),
-                    };
-                    assert_eq!(got_id, id);
+                    match entry_kind {
+                        EntryKind::Signature | EntryKind::Decl => {
+                            let got_sig = match entry_kind {
+                                EntryKind::Signature => found.borrow().downcast::<lean::LcnfSignature>().unwrap(),
+                                EntryKind::Decl => found.borrow().downcast::<lean::LcnfDecl>().unwrap().to_signature(),
+                                _ => unreachable!(),
+                            };
+                            let head = got_sig.level_params().uncons().unwrap().0;
+                            let got_id = match head.view() {
+                                lean::NameView::Num(u) => u.i().small().unwrap(),
+                                _ => panic!("expected numeric tag"),
+                            };
+                            assert_eq!(got_id, id);
+                        }
+                        EntryKind::IrDecl => {
+                            let decl = found.borrow().downcast::<lean::IrDecl>().unwrap();
+                            let params = match decl.view() {
+                                lean::IrDeclView::Fdecl(d) => {
+                                    assert_eq!(id % 2, 0);
+                                    d.xs()
+                                }
+                                lean::IrDeclView::Extern(e) => {
+                                    assert_eq!(id % 2, 1);
+                                    e.xs()
+                                }
+                            };
+                            assert_eq!(params.get(0).unwrap().x().small(), Some(id));
+                        }
+                        EntryKind::SpecEntry => {
+                            let se = found.borrow().downcast::<lean::LcnfSpecEntry>().unwrap();
+                            assert_eq!(se.already_specialized(), id % 2 == 1);
+                            assert!(lean_rt::name::eq(
+                                se.decl_name(),
+                                n.borrow().downcast::<lean::Name>().unwrap()
+                            ));
+                        }
+                    }
                 }
                 for absent in ["absent_a", "decl_99", "zzz"] {
                     let miss = mk_name(&["Test", "Mod", absent]);
