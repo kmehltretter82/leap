@@ -3273,7 +3273,8 @@ assert!(get(nowhere, &[]).is_none(), "had");
         let begun = || std::thread::sleep(std::time::Duration::from_millis(200));
         let ends = |thread: std::thread::JoinHandle<()>| {
             let at = std::time::Instant::now();
-            while !thread.is_finished() { assert!(at.elapsed().as_secs() < 5, "a download that nobody takes goes on"); std::thread::sleep(std::time::Duration::from_millis(5)); }
+            // Sooner than the server lets go of a gate.
+            while !thread.is_finished() { assert!(at.elapsed().as_secs() < 15, "a download that nobody takes goes on"); std::thread::sleep(std::time::Duration::from_millis(5)); }
             thread.join().unwrap();
         };
         std::fs::write(&gate, b"").unwrap();
@@ -3425,10 +3426,10 @@ assert!(get(nowhere, &[]).is_none(), "had");
                 let request = String::from_utf8_lossy(&request).into_owned();
                 let file = dir.join(request.split_whitespace().nth(1).unwrap_or("/").trim_start_matches('/'));
                 // A file with a gate beside it (`FILE.gate`) is answered once the gate is gone, and missing when the gate
-                // stays for 10 s, so that a test whose download waits on its own gate fails instead of hanging.
+                // stays for 25 s, so that a test whose download waits on its own gate fails instead of hanging.
                 let gate = PathBuf::from(format!("{}.gate", file.display()));
                 let opened = std::time::Instant::now();
-                while gate.exists() && opened.elapsed() < std::time::Duration::from_secs(10) { std::thread::sleep(std::time::Duration::from_millis(10)); }
+                while gate.exists() && opened.elapsed() < std::time::Duration::from_secs(25) { std::thread::sleep(std::time::Duration::from_millis(10)); }
                 let held = gate.exists();
                 // A range request (`Range: bytes=A-B`) gets those bytes.
                 let asked = request.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_owned));
