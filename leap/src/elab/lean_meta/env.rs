@@ -2820,6 +2820,8 @@ pub(super) struct Imported {
     from_modules: bool,
     /// Each module and its main olean level, or `None` when only its IR is imported.
     srcs: Vec<(Src, Option<OLeanLevel>)>,
+    /// Whether each imported module's `.ir` part is loaded and selected (`ImportedModule.irData?`).
+    ir_loaded: Vec<bool>,
     /// The position of each image among `srcs`.
     image_pos: FxHashMap<usize, usize>,
     /// The position of each build module among `srcs`.
@@ -2883,6 +2885,17 @@ fn imported_module_cached<C: Core>(
     e
 }
 
+/// Whether an imported module's `.ir` part is loaded and selected by Lean's `ImportedModule.irData?`
+/// (so its `extraConstNames` includes all IR declarations via `mkIRData`, `includeDecls := true`).
+fn ir_part_loaded(
+    e: &crate::modules::EffectiveImport,
+    above_exported: bool,
+    target_is_module: bool,
+    has_ir_part: bool,
+) -> bool {
+    target_is_module && has_ir_part && (e.import_all || e.needs_ir_trans || above_exported || !e.has_data)
+}
+
 fn build_imported<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Imported> {
     use crate::modules::IrPhases;
     module_indices(rt);
@@ -2894,6 +2907,7 @@ fn build_imported<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Imported> {
     };
     let (mut modules, mut module_names, mut all, mut data) = (Vec::with_capacity(cap), Vec::with_capacity(cap), Vec::new(), Vec::with_capacity(cap));
     let mut srcs: Vec<(Src, Option<OLeanLevel>)> = Vec::with_capacity(cap);
+    let mut ir_loaded: Vec<bool> = Vec::with_capacity(cap);
     let resolved_imgs: Vec<Option<usize>> = match &known {
         Some(h) => h.modules.iter().map(|(name, _)| {
             match rt.host.exts.image_by_name.get(name) {
@@ -2922,6 +2936,7 @@ fn build_imported<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Imported> {
     let mut builds_without_data = Vec::new();
     let (is_module, imports) = match &known {
         Some(h) => {
+            let above_exported = import_level(rt, module, h.is_module) != OLeanLevel::Exported;
             for (k, ((name, e), &img)) in h.modules.iter().zip(resolved_imgs.iter()).enumerate() {
                 let src = match img {
                     Some(i) => Src::Image(u32::try_from(i).expect("image module index")),
@@ -2952,30 +2967,36 @@ fn build_imported<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Imported> {
                         Src::Build(_, id) => builds_without_data.push((k, id)),
                     }
                 }
-                data.push(match src {
+                let (mod_data, target_is_module, has_ir_part) = match src {
                     Src::Image(i) => {
                         let i = i as usize;
                         image_pos.insert(i, k);
+                        let has_ir_part = rt.host.im.modules()[i].has_ir_part;
                         if e.has_data {
                             if rt.host.exts.is_artifact_module[i] {
-                                artifact_module_data(rt, i, Some(OLeanLevel::declaration(e.import_all))).to_owned()
+                                let target_is_module = rt.host.im.modules()[i].is_module
+                                    .expect("artifact image records is_module");
+                                (artifact_module_data(rt, i, Some(OLeanLevel::declaration(e.import_all))).to_owned(), target_is_module, has_ir_part)
                             } else {
                                 let parts = rt.host.im.olean(i).map_err(|err| lean_rt::interp::Trap(format!("{err}")))?;
-                                parts[if e.import_all { 2 } else { 0 }].root().to_owned()
+                                let root = parts[if e.import_all { 2 } else { 0 }].root();
+                                let target_is_module = root.scalar_field::<u8>(5, 0) != 0;
+                                (root.to_owned(), target_is_module, has_ir_part)
                             }
                         } else {
-                            if super::artifact_ir(&rt.host.im.module_name(i).to_string()) {
-                                artifact_module_data(rt, i, None).to_owned()
-                            } else {
-                                rt.host.im.ir(i).root().to_owned()
-                            }
+                            let root = rt.host.im.ir(i).root();
+                            let d = if super::artifact_ir(&rt.host.im.module_name(i).to_string()) { artifact_module_data(rt, i, None).to_owned() } else { root.to_owned() };
+                            (d, root.scalar_field::<u8>(5, 0) != 0, has_ir_part)
                         }
                     }
                     Src::Build(n, id) => {
                         build_pos.insert(id, k);
-                        build_module_data(rt, n, id, srcs[k].1)?.into_obj()
+                        let target_is_module = rt.elab().m.module_is_module(n).unwrap_or(false);
+                        (build_module_data(rt, n, id, srcs[k].1)?.into_obj(), target_is_module, true)
                     }
-                });
+                };
+                ir_loaded.push(ir_part_loaded(e, above_exported, target_is_module, has_ir_part));
+                data.push(mod_data);
             }
             let imports: Vec<Obj> = h.imports.iter().map(|&(m, public, all, meta)| {
                 import_obj(super::syntax::lean_name_owned(&mut rt.host, m).erase(), all, public, meta)
@@ -2995,10 +3016,15 @@ fn build_imported<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Imported> {
                 srcs.push((src, Some(OLeanLevel::declaration(true))));
                 image_pos.insert(i, i);
                 if rt.host.exts.is_artifact_module[i] {
+                    let m = &rt.host.im.modules()[i];
+                    let is_mod = m.is_module.expect("artifact image records is_module");
+                    ir_loaded.push(m.has_ir_part && is_mod);
                     data.push(artifact_module_data(rt, i, Some(OLeanLevel::Private)).to_owned());
                 } else {
                     let parts = rt.host.im.olean(i).map_err(|err| lean_rt::interp::Trap(format!("{err}")))?;
-                    data.push(parts[2].root().to_owned());
+                    let root = parts[2].root();
+                    ir_loaded.push(rt.host.im.modules()[i].has_ir_part && root.scalar_field::<u8>(5, 0) != 0);
+                    data.push(root.to_owned());
                 }
             }
             (true, Vec::new())
@@ -3012,7 +3038,7 @@ fn build_imported<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Imported> {
     h.set_scalar_field::<u32>(8, 0, 1);
     h.set_scalar_field::<u8>(8, 4, is_module as u8);
     realize::certify_pure_root(rt, h.borrow());
-    Ok(Imported { header: State::from(h), from_modules: known.is_some(), srcs, image_pos, build_pos, images_without_data, builds_without_data, by_native_module, ir_unknown_checked_len: 0 })
+    Ok(Imported { header: State::from(h), from_modules: known.is_some(), srcs, ir_loaded, image_pos, build_pos, images_without_data, builds_without_data, by_native_module, ir_unknown_checked_len: 0 })
 }
 
 /// The `ModuleData` of build module `m` at the level imported (private or exported): its imports, constants and the
@@ -7402,7 +7428,7 @@ pub fn warm_restored_module_caches<C: Core>(rt: &mut Rt<H<C>>, module: &str) {
     let src = Src::Build(native, id);
     let _ = imported_module_cached(rt, src, native, true, true, false, IrPhases::All, true);
     if rt.elab().m.module_is_module(native).is_some() {
-        let _ = build_module_data(rt, native, true);
+        let _ = build_module_data(rt, native, id, Some(OLeanLevel::Private));
     }
 }
 
