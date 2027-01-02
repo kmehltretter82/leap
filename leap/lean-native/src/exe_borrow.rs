@@ -238,7 +238,6 @@ pub const PURE_TOTAL_C_EXTERNS: &[(&str, &str, &str)] = &[
     ("Nat.xor", "lean_nat_lxor", "pure bitwise Nat XOR"),
     ("Nat.gcd", "lean_nat_gcd", "pure Nat GCD"),
     ("Nat.log2", "lean_nat_log2", "pure Nat log2"),
-    ("Lean.Literal.natHash", "lean_nat_hash", "pure Nat hash"),
     ("Int.ofNat", "lean_nat_to_int", "pure Nat to Int conversion"),
     // Int pure total arithmetic and comparisons.
     ("Int.decEq", "lean_int_dec_eq", "pure Int equality"),
