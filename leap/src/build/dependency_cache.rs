@@ -3737,7 +3737,8 @@ assert!(get(nowhere, &[]).is_none(), "had");
             let resumed = root.join(format!("cache-{how}"));
             std::fs::create_dir_all(&resumed).unwrap();
             let get = || get_from(&serve(dir), &key, &resumed, true, || {});
-            let got = if how == "stall" { super::super::partial::tests::stalling(get) } else { get() };
+            // The pack's first request, after the manifest's.
+            let got = if how == "stall" { super::super::partial::tests::stalling(1..2, get) } else { get() };
             assert!(matches!(got, Ok(Got::Unpacked { modules: 1, bytes: b }) if b == bytes.len() as u64), "{how}: {:?}", got.err());
             assert_eq!(std::fs::read(resumed.join(&artifact)).unwrap(), &whole[..record.cut as usize], "{how}");
         }
