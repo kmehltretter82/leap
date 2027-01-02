@@ -3,7 +3,7 @@ import Layered.Nbe.Physical.Contracts
 import LeapRefinement.Host.PureRun
 import LeapRefinement.Host.Twin.Bodies.L015_0
 
-/-! The evaluator group's knot on the twin: each of the 151 members' contract is its `Proof.Core` field's spec read
+/-! The evaluator group's knot on the twin: each of the 153 members' contract is its `Proof.Core` field's spec read
 pointwise (one input, one returning value), and `Body.mutual_spec` gives every member's run its contract from the
 members' step obligations. -/
 
@@ -393,6 +393,14 @@ def Post.Engine_conv_delta (W : World) (x : In Engine.conv_delta.index) (w : Out
 def Post.Engine_conv_spines (W : World) (x : In Engine.conv_spines.index) (w : Out Engine.conv_spines.index) : Prop :=
   ConvSpinesSpec W (fun a1 a2 a3 => point x w (show In Engine.conv_spines.index from (a1, a2, a3)))
 
+/-- `scoped_spines` satisfies `ConvSpinesSpec` at one call. -/
+def Post.Engine_scoped_spines (W : World) (x : In Engine.scoped_spines.index) (w : Out Engine.scoped_spines.index) : Prop :=
+  ConvSpinesSpec W (fun a1 a2 a3 => point x w (show In Engine.scoped_spines.index from (a1, a2, a3)))
+
+/-- `retry_argument` satisfies `ConvTypesSpec` at one call. -/
+def Post.Engine_retry_argument (W : World) (x : In Engine.retry_argument.index) (w : Out Engine.retry_argument.index) : Prop :=
+  ConvTypesSpec W (fun a1 a2 a3 => point x w (show In Engine.retry_argument.index from (a1, a2, a3)))
+
 /-- `probe_spines` satisfies `ConvSpinesSpec` at one call. -/
 def Post.Engine_probe_spines (W : World) (x : In Engine.probe_spines.index) (w : Out Engine.probe_spines.index) : Prop :=
   ConvSpinesSpec W (fun a1 a2 a3 => point x w (show In Engine.probe_spines.index from (a1, a2, a3)))
@@ -672,7 +680,7 @@ elab "knot_dispatch " family:ident args:ident* : tactic => withMainContext do
   closeMainGoal `knot_dispatch proof
 
 /-- Each member's contract read at one call. -/
-def memberPost (W : World) : (i : Fin 151) → In i → Out i → Prop := by
+def memberPost (W : World) : (i : Fin 153) → In i → Out i → Prop := by
   knot_dispatch Post W
 
 theorem post_of.reduction_Engine_scoped_whnf {W : World} {F : In reduction.Engine.scoped_whnf.index → Core pureSignature (Out reduction.Engine.scoped_whnf.index)}
@@ -2722,6 +2730,52 @@ theorem of_post.Engine_conv_spines {W : World} {F : In Engine.conv_spines.index 
   apply hP <;> (try exact point_self _ _)
   all_goals assumption
 
+theorem post_of.Engine_scoped_spines {W : World} {F : In Engine.scoped_spines.index → Core pureSignature (Out Engine.scoped_spines.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.scoped_spines.index} {w : Out Engine.scoped_spines.index}
+    (hS : ConvSpinesSpec W (fun a1 a2 a3 => atCursor F q (show In Engine.scoped_spines.index from (a1, a2, a3)))) (hF : F x q = ok (w, mid)) : Post.Engine_scoped_spines W x w := by
+  unfold Post.Engine_scoped_spines ConvSpinesSpec at *
+  intros
+  rename_i hp
+  obtain ⟨hx, hw⟩ := point_ok hp
+  subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF)
+  all_goals assumption
+
+theorem of_post.Engine_scoped_spines {W : World} {F : In Engine.scoped_spines.index → Core pureSignature (Out Engine.scoped_spines.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.scoped_spines.index x w) : ConvSpinesSpec W (fun a1 a2 a3 => atCursor F q (show In Engine.scoped_spines.index from (a1, a2, a3))) := by
+  unfold ConvSpinesSpec
+  intros
+  rename_i hfn
+  obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_scoped_spines W _ _ := h _ _ _ hF
+  unfold Post.Engine_scoped_spines ConvSpinesSpec at hP
+  apply hP <;> (try exact point_self _ _)
+  all_goals assumption
+
+theorem post_of.Engine_retry_argument {W : World} {F : In Engine.retry_argument.index → Core pureSignature (Out Engine.retry_argument.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.retry_argument.index} {w : Out Engine.retry_argument.index}
+    (hS : ConvTypesSpec W (fun a1 a2 a3 => atCursor F q (show In Engine.retry_argument.index from (a1, a2, a3)))) (hF : F x q = ok (w, mid)) : Post.Engine_retry_argument W x w := by
+  unfold Post.Engine_retry_argument ConvTypesSpec at *
+  intros
+  rename_i hp
+  obtain ⟨hx, hw⟩ := point_ok hp
+  subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF)
+  all_goals assumption
+
+theorem of_post.Engine_retry_argument {W : World} {F : In Engine.retry_argument.index → Core pureSignature (Out Engine.retry_argument.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.retry_argument.index x w) : ConvTypesSpec W (fun a1 a2 a3 => atCursor F q (show In Engine.retry_argument.index from (a1, a2, a3))) := by
+  unfold ConvTypesSpec
+  intros
+  rename_i hfn
+  obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_retry_argument W _ _ := h _ _ _ hF
+  unfold Post.Engine_retry_argument ConvTypesSpec at hP
+  apply hP <;> (try exact point_self _ _)
+  all_goals assumption
+
 theorem post_of.Engine_probe_spines {W : World} {F : In Engine.probe_spines.index → Core pureSignature (Out Engine.probe_spines.index)}
     {q mid : Cursor pureSignature} {x : In Engine.probe_spines.index} {w : Out Engine.probe_spines.index}
     (hS : ConvSpinesSpec W (fun a1 a2 a3 => atCursor F q (show In Engine.probe_spines.index from (a1, a2, a3)))) (hF : F x q = ok (w, mid)) : Post.Engine_probe_spines W x w := by
@@ -4143,7 +4197,7 @@ theorem of_post.Engine_constructor_of_family_loop {W : World} {F : In Engine.con
 /-- A member's run specification: it consumes a prefix, and on a legal cursor its value satisfies the member's
 contract. -/
 def memberSpec (W : World) (c : PureClosures)
-    (o : Option InputId) (i : Fin 151) (x : In i) (q : Cursor pureSignature) (w : Out i)
+    (o : Option InputId) (i : Fin 153) (x : In i) (q : Cursor pureSignature) (w : Out i)
     (mid : Cursor pureSignature) : Prop :=
   (∃ u, q = u ++ mid) ∧ (AllReplies (LegalReply c o) q → memberPost W i x w)
 
@@ -4151,7 +4205,7 @@ def memberSpec (W : World) (c : PureClosures)
 theorem evaluator_knot {W : World} {c : PureClosures}
     {o : Option InputId}
     (hstep : ∀ i x, MBodySpec (memberSpec W c o) (memberSpec W c o i x) (members i x))
-    (i : Fin 151) (x : In i) :
+    (i : Fin 153) (x : In i) :
     CoreSpec (memberSpec W c o i x) ((Body.mutual members i x).eval (Body.mutual members i x).entry) :=
   Body.mutual_spec members hstep i x
 

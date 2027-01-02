@@ -937,7 +937,7 @@ private meta partial def solveMBodySim (parts : ProofParts) (fuel : Nat) (ctx : 
       let h1 := mkApp2 himp (mkFVar hleg) (mkFVar hfalse)
       let h1Ty ← whnf (← inferType h1)
       -- Keep the frame instance visible so trivial tuple components can be skipped.
-      let inTeuc ← reduceFin151Table h1Ty.bindingDomain!
+      let inTeuc ← reduceFin153Table h1Ty.bindingDomain!
       let some hTeucPrf ← proveTEUC inTeuc
         | throwError "solveMBodySim: MBody.call {j}: cannot prove L014InTEUC:\n  {inTeuc}"
       let prf := mkApp h1 hTeucPrf
@@ -1005,11 +1005,11 @@ private meta partial def solveMBodySim (parts : ProofParts) (fuel : Nat) (ctx : 
 private meta def startSimProof (splitLifts : Bool) (parts : ProofParts) (owner : Name) : TermElabM (Expr × Expr) := do
   let memName := owner ++ `member
   let srcName := owner.replacePrefix `Leap.Host.Twin.Body .anonymous
-  let fin151 := mkApp (mkConst ``Fin) (mkNatLit 151)
+  let fin153 := mkApp (mkConst ``Fin) (mkNatLit 153)
   let kFin := mkConst (owner ++ `index)
   let outK := mkApp (mkConst ``Out) kFin
   let memK := mkApp (mkConst ``members) kFin
-  let ccTy ← withLocalDeclD `i fin151 fun i => do
+  let ccTy ← withLocalDeclD `i fin153 fun i => do
     mkForallFVars #[i] (← mkArrow (mkApp (mkConst ``In) i)
       (mkApp2 (mkConst ``Core) (mkConst ``pureSignature) (mkApp (mkConst ``Out) i)))
   let thmTy ←
@@ -1022,7 +1022,7 @@ private meta def startSimProof (splitLifts : Bool) (parts : ProofParts) (owner :
     withLocalDeclD `x (mkApp (mkConst ``In) kFin) fun x =>
     withLocalDeclD `cc ccTy fun cc => do
       let hccTy ←
-        withLocalDeclD `j fin151 fun j =>
+        withLocalDeclD `j fin153 fun j =>
         withLocalDeclD `y (mkApp (mkConst ``In) j) fun y =>
         withLocalDeclD `q (mkApp (mkConst ``Cursor) (mkConst ``pureSignature)) fun q =>
         withLocalDeclD `w (mkApp (mkConst ``Out) j) fun w =>
@@ -1079,12 +1079,12 @@ private meta def startSimProof (splitLifts : Bool) (parts : ProofParts) (owner :
     let m2 ← match ← unfoldDefinition? m1 with | some v => pure v | none => pure m1
     let (hrun1, gMain) ← replaceMBodyInRun gMain hrunFV m2
     -- Unfold `L014InTEUC` in `hteucFV`
-    let teucTy ← whnf (← reduceFin151Table (← instantiateMVars (← hteucFV.getType)))
+    let teucTy ← whnf (← reduceFin153Table (← instantiateMVars (← hteucFV.getType)))
     let (_, gMain) ← retypeReducedHyp gMain hteucFV teucTy
     -- Unfold `L014OutPost` in `gMain`, then unfold `srcName` one step via `.eq_def`!
     -- Build `srcArgs` directly per component (only wrapping token-bearing components with `setTok`)
     -- so 50+ tuple members like `projection_type_loop0` never create giant nested `setTok` projections!
-    let gTy0 ← whnf (← reduceFin151Table (← instantiateMVars (← gMain.getType)))
+    let gTy0 ← whnf (← reduceFin153Table (← instantiateMVars (← gMain.getType)))
     let gMain ← gMain.withContext do gMain.change gTy0 (checkDefEq := false)
     let xSrcArgs ← unpackTuple (mkFVar xFV) arity
     let srcArgs ← xSrcArgs.mapM fun xi => do
