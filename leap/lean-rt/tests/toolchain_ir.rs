@@ -37,8 +37,8 @@ fn core_call_signatures_and_layouts() {
     let count = pending.len();
     let mut errors = Vec::new();
     let mut bodies = 0;
-    for module in images.modules() {
-        let Some(decls) = Images::ir_decls(module) else { continue };
+    for index in 0..images.modules().len() {
+        let Some(decls) = images.ir_decls(index) else { continue };
         for decl in decls.iter() {
             let head = ir::decode_head(decl);
             if head.body().is_some() {

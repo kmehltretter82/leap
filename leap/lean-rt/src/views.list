@@ -91,6 +91,7 @@ Lean.Meta.Simp.Stats as MetaSimpStats
 Lean.Meta.InstanceEntry
 Lean.Meta.Instances
 Leap.FrameSpec as FrameSpec
+Leap.SimpCallbackFrame as SimpCallbackFrame
 Leap.Out as FrameOut
 EST.Out as EstOut
 Except
@@ -260,3 +261,4 @@ IO.Process.StdioConfig as IoStdioConfig
 IO.Process.SpawnArgs as IoSpawnArgs
 IO.Process.Output as IoProcessOutput
 Lean.Meta.Tactic.BVDecide.External.TimedOut as BvTimedOut
+Lean.Parser.InputContext as InputContext

@@ -43,6 +43,23 @@ use std::path::{Path, PathBuf};
 
 pub(super) const STOCK_TOOLCHAIN: Toolchain<'static> =
     Toolchain { version: env!("LEAN_VERSION"), githash: env!("LEAN_GITHASH") };
+/// Literal-support constant names matching `kernel/src/term.rs` (`NAT_LITERAL_NAMES`,
+/// `STRING_LITERAL_NAMES`). Shared by both `leanchecker.rs` and `leanchecker_stream.rs`.
+pub(super) const NAT_LITERAL_SUPPORT_NAMES: [&str; 3] = ["Nat", "Nat.zero", "Nat.succ"];
+pub(super) const STRING_LITERAL_SUPPORT_NAMES: [&str; 10] = [
+    "String", "String.ofList", "Char", "Char.ofNat",
+    "List", "List.nil", "List.cons",
+    "Nat", "Nat.zero", "Nat.succ",
+];
+
+/// Select the direct references in a string expansion from `STRING_LITERAL_SUPPORT_NAMES`.
+/// Only nonempty strings apply List.cons and Char.ofNat (kernel's `recursor_dependency_names`).
+pub(super) fn string_literal_refs<T: Copy>(support: &[Option<T>; 10], s: &str) -> impl Iterator<Item = T> {
+    let [_, of_list, char_, of_nat, _, nil, cons, ..] = *support;
+    let names = [of_list, nil, char_, cons, of_nat];
+    names.into_iter().take(if s.is_empty() { 3 } else { 5 }).flatten()
+}
+
 const CORE_ROOTS: &[&str] = &["Init", "Std", "Lean", "Lake"];
 
 const HELP: &str = "\
@@ -878,10 +895,7 @@ fn replay_consts(
         }
     }
 
-    let string_n = st.names.str(Name::ANON, "String");
-    let str_of_list = st.names.str(string_n, "ofList");
-    let char_n = st.names.str(Name::ANON, "Char");
-    let char_of_nat = st.names.str(char_n, "ofNat");
+    let literal_support: [Name; 10] = STRING_LITERAL_SUPPORT_NAMES.map(|s| st.names.of(s));
     let eq_name = st.names.str(Name::ANON, "Eq");
 
     #[allow(clippy::too_many_arguments)]
@@ -1080,8 +1094,9 @@ fn replay_consts(
         res.map_err(|e| format!("while replaying declaration '{dname}':\n{e}"))
     }
 
-    // String literals unfold to `String.ofList [Char.ofNat n, ...]`, so replay them first if present.
-    for prelude_n in [str_of_list, char_of_nat] {
+    // Literal checking requires the canonical Nat/String support constants before declarations
+    // containing literals in the same module (e.g. `Init.Prelude`), so replay them first if present.
+    for prelude_n in literal_support {
         replay_one(
             prelude_n,
             st,
@@ -1830,10 +1845,19 @@ fn cmp_st_name(names: &crate::name::Names, a: Name, b: Name) -> std::cmp::Orderi
 /// Collect all axioms referenced by any other constant in an exported environment, sorted by Lean `Name.cmp`,
 /// each paired with the least referring constant by Lean `Name.cmp` (`Lake/Check/Axioms.lean:62-75`).
 fn export_used_axioms(st: &Store, consts: &FxHashMap<Name, Const>) -> Vec<(Name, Name)> {
+    let support = STRING_LITERAL_SUPPORT_NAMES.map(|s| find_dotted_st_name(&st.names, s));
     let mut best_ref: FxHashMap<Name, Name> = FxHashMap::default();
     let mut stack: Vec<Expr> = Vec::new();
     let mut seen: FxHashSet<Expr> = FxHashSet::default();
     for (&cname, c) in consts {
+        let mut record = |n| {
+            if n != cname && matches!(consts.get(&n).map(|x| &x.kind), Some(Kind::Axiom)) {
+                let best = best_ref.entry(n).or_insert(cname);
+                if cmp_st_name(&st.names, cname, *best).is_lt() {
+                    *best = cname;
+                }
+            }
+        };
         stack.clear();
         seen.clear();
         stack.push(c.ty);
@@ -1854,18 +1878,8 @@ fn export_used_axioms(st: &Store, consts: &FxHashMap<Name, Const>) -> Vec<(Name,
                 continue;
             }
             match st.get(e) {
-                E::Const(ref_n, _) => {
-                    if ref_n != cname && matches!(consts.get(&ref_n).map(|x| &x.kind), Some(Kind::Axiom)) {
-                        best_ref
-                            .entry(ref_n)
-                            .and_modify(|cur| {
-                                if cmp_st_name(&st.names, cname, *cur) == std::cmp::Ordering::Less {
-                                    *cur = cname;
-                                }
-                            })
-                            .or_insert(cname);
-                    }
-                }
+                E::Const(n, _) => record(n),
+                E::Str(i) => string_literal_refs(&support, &st.ex.strs[i as usize]).for_each(&mut record),
                 E::App(f, a) | E::Lam(_, _, f, a) | E::Pi(_, _, f, a) => {
                     stack.push(f);
                     stack.push(a);
@@ -2042,6 +2056,35 @@ mod tests {
     }
 
     #[test]
+    fn string_literal_axioms_match_explicit_references() {
+        // Audit before replay. Only the selected proof term contributes references.
+        let export = r#"{"meta":{"format":{"version":"3.1.1"}}}
+{"in":1,"str":{"pre":0,"str":"List"}}
+{"in":2,"str":{"pre":1,"str":"nil"}}
+{"in":3,"str":{"pre":1,"str":"cons"}}
+{"in":4,"str":{"pre":0,"str":"witness"}}
+{"ie":0,"sort":0}
+{"ie":1,"strVal":""}
+{"ie":2,"strVal":"λ"}
+{"ie":3,"const":{"name":2,"us":[]}}
+{"ie":4,"const":{"name":3,"us":[]}}
+{"ie":5,"app":{"fn":4,"arg":3}}
+{"axiom":{"name":2,"levelParams":[],"type":0,"isUnsafe":false}}
+{"axiom":{"name":3,"levelParams":[],"type":0,"isUnsafe":false}}
+{"thm":{"name":4,"levelParams":[],"type":0,"value":$proof,"all":[4]}}
+"#;
+        let audit = |proof: u32| {
+            let data = export.replace("$proof", &proof.to_string());
+            check_export_reader_for_lake_check(data.as_bytes(), &[]).unwrap().illegal_axioms
+        };
+        for (literal, explicit, count) in [(1, 3, 1), (2, 5, 2)] {
+            let illegal = audit(literal);
+            assert_eq!(illegal.len(), count);
+            assert_eq!(illegal, audit(explicit));
+        }
+    }
+
+    #[test]
     fn export_replay_accepts_valid_and_rejects_bad_proof() {
         let good = "\
 {\"meta\":{\"formatVersion\":\"3.1.0\"}}\n\
@@ -2180,5 +2223,52 @@ mod tests {
         let res_ok = check_export_reader_for_lake_check(structured_ok.as_bytes(), &["Foo.bar"]).unwrap();
         assert!(res_ok.illegal_axioms.is_empty(), "structured Foo.bar should be allowed: {:?}", res_ok.illegal_axioms);
         assert!(res_ok.kernel_error.is_none(), "unexpected kernel error: {:?}", res_ok.kernel_error);
+    }
+
+    #[test]
+    fn canonical_quotient_declarations_match_kernel() {
+        let mut st = Store::empty();
+        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        let mut to = ToKernel::new();
+        let u = st.names.of("u");
+        let lu = st.lv.param(u);
+        let sort_u = st.sort(lu);
+        let prop = st.prop();
+        let b0 = st.bvar(0);
+        let b1 = st.bvar(1);
+        let eq_n = st.names.of("Eq");
+        let eq_refl_n = st.names.of("Eq.refl");
+        let eq_p2 = st.pi(Name::ANON, BI::Default, b1, prop);
+        let eq_p1 = st.pi(Name::ANON, BI::Default, b0, eq_p2);
+        let eq_ty = st.pi(Name::ANON, BI::Implicit, sort_u, eq_p1);
+        let eq_c = st.cnst(eq_n, &[lu]);
+        let eq_a1 = st.app(eq_c, b1);
+        let eq_a2 = st.app(eq_a1, b0);
+        let eq_app = st.app(eq_a2, b0);
+        let eq_refl_p1 = st.pi(Name::ANON, BI::Default, b0, eq_app);
+        let eq_refl_ty = st.pi(Name::ANON, BI::Implicit, sort_u, eq_refl_p1);
+        let eq_ind = Declaration::Inductive(InductiveBlock {
+            params: 2,
+            types: vec![Inductive {
+                signature: Signature {
+                    name: to.name(&st, &mut input, eq_n),
+                    params: vec![to.name(&st, &mut input, u)],
+                    ty: to.expr(&st, &mut input, eq_ty),
+                },
+                indices: 1,
+                constructors: vec![Constructor {
+                    signature: Signature {
+                        name: to.name(&st, &mut input, eq_refl_n),
+                        params: vec![to.name(&st, &mut input, u)],
+                        ty: to.expr(&st, &mut input, eq_refl_ty),
+                    },
+                    fields: 0,
+                    unsafe_: false,
+                }],
+                unsafe_: false,
+            }],
+        });
+        input.declare(eq_ind).unwrap();
+        declare_canonical_quotient(&mut st, &mut input, &mut to).expect("declare_canonical_quotient must match kernel");
     }
 }

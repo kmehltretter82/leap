@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# bench/ci/elan.sh: elan, Lean's toolchain manager, at the version below in the caller's HOME, with this checkout's stock
-# toolchain installed. What HOME has already (a CI cache's) is kept. The version is pinned with its archives' SHA-256: elan's
+# bench/ci/elan.sh [pin-file] installs elan in the caller's HOME and the toolchain named by the pin file.
+# The default is this port's toolchain. What HOME has already (a CI cache's) is kept. The version is pinned with its archives' SHA-256: elan's
 # own installer asks GitHub for the latest release on every run. A download that fails is tried again for about five
 # minutes, as GitHub refuses or drops one now and then.
 set -euo pipefail
@@ -56,4 +56,5 @@ if [[ $("$elan" --version 2> /dev/null) != "elan $version "* ]]; then
   tar -xzf "$work/elan.tar.gz" -C "$work"
   "$work/elan-init" -y --default-toolchain none
 fi
-again "$elan" toolchain install "$(cat leap/lean-meta/lean-toolchain)"
+pin=$(cat "${1:-leap/lean-meta/lean-toolchain}")
+again "$elan" toolchain install "$pin"

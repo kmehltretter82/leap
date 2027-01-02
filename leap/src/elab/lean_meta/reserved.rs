@@ -58,6 +58,11 @@ pub(super) fn realize<C: Core, T>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, lean_rt
     // What the realizations found made already, in the caller's environment too (`realizeConst`'s replay).
     let replays: Vec<Name> = { let e = rt.elab(); let at = replayed.min(e.replayed.len()); e.replayed.drain(at..).collect() };
     super::env::replayed_constants(rt, &replays, csref)?;
+    if rt.elab().isolated_realization && rt.elab().in_file && rt.host.realizing.is_empty()
+        && (rt.elab().effects.consts.len() > consts || !rt.elab().aux_decls.is_empty())
+    {
+        super::env::flush_isolated_kernel_refusals(rt, csref, consts)?;
+    }
     Ok(r)
 }
 
@@ -114,7 +119,7 @@ lean_rt::prim! {
         }
         let native = {
             let e = rt.elab();
-            e.m.find(name).is_none() && e.reserved_name(name).is_some()
+            e.m.find(name).is_none() && e.is_reserved_in(name, checked_env.exporting())
         };
         let parent = rt.elab().m.st_ref().names.prefix(name);
         if !native || super::env::hidden(rt, checked_env, parent) {
@@ -399,7 +404,7 @@ pub(in crate::elab) fn could_match_builtin_reserved_suffix(s: &[u8]) -> bool {
 }
 
 #[inline]
-fn could_match_builtin_reserved_name(lname: Ref<'_, lean_rt::views::Name>) -> bool {
+pub(super) fn could_match_builtin_reserved_name(lname: Ref<'_, lean_rt::views::Name>) -> bool {
     let lean_rt::views::NameView::Str(v) = lname.view() else { return false };
     could_match_builtin_reserved_suffix(v.str().bytes())
 }
@@ -466,7 +471,7 @@ fn verify_builtin_pred_array<C: Core>(rt: &Rt<MetaHost<C>>, arr: Ref<'_, lean_rt
     true
 }
 
-fn only_builtin_reserved_predicates<C: Core>(rt: &mut Rt<MetaHost<C>>, env: Ref<'_>) -> R<bool> {
+pub(super) fn only_builtin_reserved_predicates<C: Core>(rt: &mut Rt<MetaHost<C>>, env: Ref<'_>) -> R<bool> {
     if rt.host.reserved_preds.handles.is_none() {
         let ext_id = super::fun(rt, "Lean.reservedNamePredicatesExt");
         let ref_id = super::fun(rt, "Lean.reservedNamePredicatesRef");
@@ -548,7 +553,8 @@ fn reserved_in<C: Core>(rt: &mut Rt<MetaHost<C>>, env: Obj<Any>, lname: Obj<lean
     }
     let name = native_name_ref(&mut rt.host, lname.borrow());
     let parent = rt.elab().m.st_ref().names.prefix(name);
-    if rt.elab().reserved_name(name).is_some() && !super::env::hidden(rt, super::env::Env::of(env.borrow())?, parent) {
+    let checked = super::env::Env::of(env.borrow())?;
+    if rt.elab().is_reserved_in(name, checked.exporting()) && !super::env::hidden(rt, checked, parent) {
         return Ok(true);
     }
     rt.fallback_fn((env, lname))

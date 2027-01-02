@@ -30,7 +30,7 @@ enum Handle {
     InteractiveDiagnostics,
     Header(Name),
     Trie(lazy::Prefix),
-    ModuleData(ModuleDataSource, bool, Persistent),
+    ModuleData(ModuleDataSource, bool),
     Server(usize),
     Opaque(usize),
     Ir(usize),
@@ -453,23 +453,23 @@ impl<C: Core> Writer<'_, C> {
                 let context = self.rt.host.exts.realizations.context(id);
                 let body = context.body();
                 let view = &body.view;
-                if view.forwarded_exts.is_some() || !view.layered_bases.is_empty() {
+                if view.states.forwarded_exts.is_some() || !view.states.layered_bases.is_empty() {
                     return Err("an active extension transaction".into());
                 }
                 let mut roots = Roots::default();
                 let template = roots.state(&context.template);
-                if let Some(map) = &view.declared { self.declare(map)?; }
-                let declared = view.declared.as_ref().map(|s| roots.state(s));
-                let base = self.extensions(&view.base, &mut roots)?;
+                if let Some(map) = &view.constants.declared { self.declare(map)?; }
+                let declared = view.constants.declared.as_ref().map(|s| roots.state(s));
+                let base = self.extensions(&view.states.base, &mut roots)?;
                 // An applied extension stores its registration and the last
                 // record it consumed. Both runtimes use the same registry.
-                let applied = view.applied.iter().map(|(&i, (_, n))| (i, *n)).collect();
+                let applied = view.states.applied.iter().map(|(&i, (_, n))| (i, *n)).collect();
                 let values = self.graph(&roots)?;
                 Resource::Context(Box::new(ContextImage {
                     id, identity: context._slot.identity.clone(), native: body.native.clone(), module: context.module, module_file: context.module_file,
                     extensions_loaded: context.extensions_loaded, epoch: body.epoch,
                     records: body.records.clone(), enabled: body.realizations_enabled.clone(),
-                    barriers: body.realization_barriers.clone(), selection: view.selection.clone(),
+                    barriers: body.realization_barriers.clone(), selection: view.selection(),
                     template, declared, base, applied, values,
                 }))
             }
@@ -571,7 +571,7 @@ impl<C: Core> Writer<'_, C> {
             K_SERVER_EXTS => Handle::Server(data),
             K_MODULE_DATA => {
                 let v = &rt.host.exts.module_data_views[data];
-                Handle::ModuleData(v.source, v.private, Persistent::of(v.root).expect("permanent module data"))
+                Handle::ModuleData(v.source, v.private)
             }
             K_CONSTS => {
                 let c = constants_ref(o);
@@ -663,9 +663,15 @@ impl Reader<'_> {
                 }
                 Handle::InteractiveDiagnostics => Obj::<lean_rt::view::StRef<Any>>::unattached(Obj::scalar(0)).erase(),
                 Handle::Header(module) => header(self.rt, *module).map_err(|Trap(t)| t)?.into_obj(),
-                Handle::ModuleData(source, private, root) => match source {
-                    ModuleDataSource::Image(i) => artifact_module_data(self.rt, *i, *private, root.get()).to_owned(),
-                    ModuleDataSource::Build(m) => build_module_data(self.rt, *m, *private).map_err(|Trap(t)| t)?.into_obj(),
+                Handle::ModuleData(source, private) => match source {
+                    ModuleDataSource::Image(i) => artifact_module_data(self.rt, *i, Some(OLeanLevel::declaration(*private))).to_owned(),
+                    ModuleDataSource::ImageIr(i) => artifact_module_data(self.rt, *i, None).to_owned(),
+                    ModuleDataSource::Build(m) => build_module_data(
+                        self.rt, *m, ModuleId(0), Some(OLeanLevel::declaration(*private)),
+                    ).map_err(|Trap(t)| t)?.into_obj(),
+                    ModuleDataSource::Ir(m, id) => build_module_data(
+                        self.rt, *m, *id, None,
+                    ).map_err(|Trap(t)| t)?.into_obj(),
                 },
                 Handle::Server(data) => Obj::external_word(K_SERVER_EXTS, *data),
                 Handle::Opaque(data) => Obj::external_word(K_OPAQUE, *data),
@@ -813,13 +819,7 @@ impl Reader<'_> {
                     applied.insert(i, (p, revision));
                 }
                 let base = self.extensions(&ctx.base, &values)?;
-                let view = View {
-                    selection: ctx.selection.clone(),
-                    declared: ctx.declared.map(state),
-                    base,
-                    applied: applied.into(),
-                    ..Default::default()
-                };
+                let view = View::translated(ctx.selection.clone(), ctx.declared.map(state), base, applied);
                 let body = ContextBody {
                     native: ctx.native.clone(), records: ctx.records.clone(), realizations_enabled: ctx.enabled.clone(),
                     realization_barriers: ctx.barriers.clone(), view, epoch: ctx.epoch,
@@ -1072,7 +1072,7 @@ mod tests {
                 assert!(values[1].borrow().same(local.borrow().erase()));
                 assert_eq!(handles::to_expr_closed(&mut rt.host, values[1].borrow()).unwrap(), ty);
                 assert_eq!(handles::case_tag(rt, values[1].borrow()).unwrap(), handles::tags::SORT);
-                with_command_context(rt, values[0].borrow(), |_, _| {}, |rt| {
+                with_command_context(rt, values[0].borrow(), false, |_, _| {}, |rt| {
                     let e = rt.elab();
                     assert_eq!(e.module, module);
                     assert!(e.m.find(name).is_some());

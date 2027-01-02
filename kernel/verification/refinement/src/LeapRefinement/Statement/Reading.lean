@@ -83,6 +83,8 @@ def BuilderAgrees (m : InputId → HandleInterp) (ev : Event) (m' : InputId → 
       ∃ l, (m iid).readUniv u = some l ∧ (m' iid).level h = some l
   | .node iid nd, h =>
       ∃ t, (m iid).readNode nd = some t ∧ (m' iid).term h = some t
+  | .appendNode iid nd, h =>
+      ∃ t, (m iid).readNode nd = some t ∧ (m' iid).term h = some t
   | _, _ => True
 
 /-- An inspection of a name, level, or node returns the key/level/node matching the handle's

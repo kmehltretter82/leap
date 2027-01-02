@@ -1,6 +1,7 @@
 import Layered.Check.TermArenasEq
 import Layered.Sim.RepModel
 import Layered.Terms.Store
+import Layered.Terms.Import
 import Layered.Check.InstantiationInvariant
 import Layered.Check.NameTables
 import Layered.Check.Instantiate
@@ -1068,6 +1069,22 @@ theorem terms_level_phys_frame {t t' : term.Terms}
   · exact hu
   · exact hn.levels j x hold
 
+/-- A checked node write preserves `TermsPhysOK`, `TermNamesIn`, and `TermsPrefix` when `NodeNamesIn`. -/
+theorem node_write_phys_frame {t t' : term.Terms} {hints : Bool}
+    {names : verified_arena.Arena (alloc.sync.Arc Str)} {nd : expr_ast.Node} {e : U32}
+    (ht : TermsPhysOK t) (hn : TermNamesIn t names)
+    (hnd : NodeNamesIn (arenaLen names) nd)
+    (hcall : NodeWrite t nd e t' hints) :
+    TermsPhysOK t' ∧ TermNamesIn t' names ∧ TermsPrefix t t' ∧ e.val < termLen t'.scope := by
+  obtain ⟨hok', hu, hspec⟩ := hcall.store ht.store
+  obtain ⟨_, hx, ⟨_, hold, _⟩, _⟩ := id hspec
+  have hs : ScopeOnly t t' := hcall.1
+  refine ⟨⟨hok', by rw [hu]; exact ht.levels, ht.inst.scope_grow hs hx⟩,
+    ⟨by rw [hu]; exact hn.levels, node_push_names_ph ht.store hspec hn.nodes hnd⟩,
+    termsPrefix_of_extend_ph ht.store.terms.store hok'.terms.store hx ht.levels.mem
+      (by rw [hu]; exact ht.levels.mem) (by rw [hu]; exact ArenaExtends.refl _),
+    termCell_some_lt hok'.terms.store.packed hold⟩
+
 /-- `Terms.node` preserves `TermsPhysOK`, `TermNamesIn`, and `TermsPrefix` when `NodeNamesIn`. -/
 theorem terms_node_phys_frame {t t' : term.Terms}
     {names : verified_arena.Arena (alloc.sync.Arc Str)} {nd : expr_ast.Node} {e : U32}
@@ -1075,14 +1092,7 @@ theorem terms_node_phys_frame {t t' : term.Terms}
     (hnd : NodeNamesIn (arenaLen names) nd)
     (hcall : term.Terms.node t nd = .ok (e, t')) :
     TermsPhysOK t' ∧ TermNamesIn t' names ∧ TermsPrefix t t' ∧ e.val < termLen t'.scope := by
-  obtain ⟨hok', hx, hu, ⟨old, hold, -⟩⟩ := terms_node_store_ok ht.store hcall
-  obtain ⟨-, hspec⟩ := terms_node_spec ht.store.terms.store hcall
-  have hs : ScopeOnly t t' := terms_node_scope hcall
-  refine ⟨⟨hok', by rw [hu]; exact ht.levels, ht.inst.scope_grow hs hx⟩,
-    ⟨by rw [hu]; exact hn.levels, node_push_names_ph ht.store hspec hn.nodes hnd⟩,
-    termsPrefix_of_extend_ph ht.store.terms.store hok'.terms.store hx ht.levels.mem
-      (by rw [hu]; exact ht.levels.mem) (by rw [hu]; exact ArenaExtends.refl _),
-    termCell_some_lt hok'.terms.store.packed hold⟩
+  exact node_write_phys_frame ht hn hnd (node_write hcall)
 
 /-- `Terms.constant` preserves `TermsPhysOK`, `TermNamesIn`, and `TermsPrefix` when `n < names.len`. -/
 theorem terms_constant_phys_frame {t t' : term.Terms}

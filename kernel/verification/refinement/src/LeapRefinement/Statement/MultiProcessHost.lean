@@ -119,7 +119,7 @@ noncomputable def sessionArgsAt (st : HostState) : (c : Leap.Statement.Call) →
     let x ← st.inputs i
     let token ← st.tokens t
     some (x, token)
-  | .mkNumName i .. | .level i .. | .node i .. | .declare i .. | .flush i
+  | .mkNumName i .. | .level i .. | .node i .. | .appendNode i .. | .declare i .. | .flush i
     | .checkpoint i | .inspect i .. | .viewOp i .. | .releaseCheckingMemory i | .takeRelease i => st.inputs i
 
 /-- `args` are the operands the handles of `c` name in `st`. -/
@@ -156,7 +156,7 @@ noncomputable def sessionLeaveState (st : HostState) (c : Leap.Statement.Call) (
   | .commitCheckpoint iid _, _, _, inp' => some (st.updateInput iid inp')
   | .rollbackCheckpoint iid tid, _, _, inp' => some ((st.updateInput iid inp').dropToken tid)
   | .mkStrName iid _ _, _, _, inp' | .mkNumName iid _ _, _, _, inp' | .level iid _, _, _, inp'
-  | .node iid _, _, _, inp' | .declare iid _, _, _, inp' | .flush iid, _, _, inp'
+  | .node iid _, _, _, inp' | .appendNode iid _, _, _, inp' | .declare iid _, _, _, inp' | .flush iid, _, _, inp'
   | .whnfUnder iid _ _ _, _, _, inp' | .inferUnder iid _ _ _, _, _, inp' | .defEqUnder iid _ _ _ _, _, _, inp'
   | .viewOp iid _, _, _, inp' | .releaseCheckingMemory iid, _, _, inp' | .takeRelease iid, _, _, inp' =>
       some (st.updateInput iid inp')

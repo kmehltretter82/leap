@@ -12,6 +12,10 @@ See [assumptions and evidence](../kernel/verification/ASSUMPTIONS.md) for why th
 
 When modifying queries or recovery, check [src/kernel.rs](src/kernel.rs) for dependent lets, invisible locals, and temporary auxiliaries, and compare `check_stand_in` against `check_recovering` in [src/kernel/worker.rs](src/kernel/worker.rs). Retries reuse configured limits without deducting spent budget, and only a structured `DeterministicTimeout` from the individual check or an attempted replacement counts as budget exhaustion and stops further fallback. Test a rejected declaration followed by a dependent theorem and verify the theorem's axioms.
 
+## Replaying a fresh project
+
+[The stream translator](src/build/leanchecker_stream.rs) records one kernel handle in a table for each reachable expression in a module and reuses it at later references. Flat fresh replay (without module views) can use `Input::append_node` because that table already shares the module's expression DAG. Compare terms by the expressions their handles represent, not by handle equality, wherever sharing can differ across modules. Keep `Input::node` for module views and incremental replay. Preserve the flush points, temporary proof checkpoints, and post-flush checks when changing the translation.
+
 ## Changing worker requests, concurrency, or cancellation
 
 | Transition | Invariant | Where to check |

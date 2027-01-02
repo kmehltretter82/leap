@@ -578,8 +578,10 @@ derive_verdicts_frame Kernel.nbe.Engine.pi_uses_binder
 derive_verdicts_frame Kernel.nbe.Engine.eval_const_head
 derive_verdicts_frame Kernel.nbe.Engine.eval_lam_args_loop0_loop0
 derive_verdicts_frame Kernel.nbe.Engine.major_function_expected
+derive_verdicts_frame Kernel.nbe.Engine.native_range
 derive_verdicts_frame Kernel.nbe.Engine.native_count
 derive_verdicts_frame Kernel.nbe.Engine.oversized_nat
+derive_verdicts_frame Kernel.nbe.Engine.oversized_result
 derive_verdicts_frame Kernel.nbe.Engine.finish_increment_pending_loop
 derive_verdicts_frame Kernel.nbe.Engine.finish_increment_pending
 derive_verdicts_frame Kernel.nbe.region.Engine.truncate_to_frame
@@ -1095,6 +1097,9 @@ derive_verdicts_frame Kernel.inductive.param_locals
 derive_verdicts_frame Kernel.inductive.recursive_argument_loop
 derive_verdicts_frame Kernel.inductive.recursive_argument
 derive_verdicts_frame Kernel.inductive.expose_head
+derive_verdicts_frame Kernel.inductive.expose_step_loop0_loop0
+derive_verdicts_frame Kernel.inductive.expose_step_loop0
+derive_verdicts_frame Kernel.inductive.expose_step
 derive_verdicts_frame Kernel.inductive.positive_loop
 derive_verdicts_frame Kernel.inductive.positive
 derive_verdicts_frame Kernel.inductive.check_ctor.closure.Insts.CoreOpsFunctionFnMutTupleMut13CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut

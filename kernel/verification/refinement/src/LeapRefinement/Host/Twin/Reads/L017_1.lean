@@ -8,7 +8,7 @@ public import LeapRefinement.Host.Twin.Reads.L002_2
 public import LeapRefinement.Host.Twin.Reads.L003_1
 public import LeapRefinement.Host.Twin.Reads.L006_1
 public import LeapRefinement.Host.Twin.Reads.L010_0
-public import LeapRefinement.Host.Twin.Reads.L011_0
+public import LeapRefinement.Host.Twin.Reads.L011_1
 public import LeapRefinement.Host.Twin.Reads.L012_0
 public import LeapRefinement.Host.Twin.Reads.L012_1
 public import LeapRefinement.Host.Twin.Reads.L013_0
@@ -23,6 +23,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_1 Kernel.native.Verifier.le
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_1 Kernel.native.Verifier.measure
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_1 Kernel.native.Verifier.reflects
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_1 Kernel.native.Verifier.reflects_decide
@@ -34,5 +35,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_1 Kernel.nbe.diagnost
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_1 Kernel.nbe.diagnostic.exception_loop0_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_1 Kernel.parse.Input.check_dependencies_monotonic
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_1 Kernel.parse.Input.check_universe_scope
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_1 Kernel.parse.query.open_loop0
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L017_1

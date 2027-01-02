@@ -8,8 +8,8 @@ Invokes `core_component_body` once for each of the 36 Batch E conversion compone
   `congruent_step_loop`, `congruent_step`, `congruent_step.closure`
 - Signatures, proof irrelevance, spines (10): `telescope_signature.closure`,
   `telescope_signature`, `declared_signature`, `signature`, `static_proof`,
-  `proof_irrelevant`, `conv_spines_loop`, `conv_spines`, `probe_spines_loop`, `probe_spines`
-- Binders, eta, structure eta, unit (11): `conv_pis.closure.call_mut_loop`,
+  `proof_irrelevant`, `conv_spines_loop`, `conv_spines`, `scoped_spines`, `retry_argument`, `probe_spines_loop`, `probe_spines`
+- Binders, eta, structure eta, unit: `conv_pis.closure.call_mut_loop`,
   `conv_pis.closure.call_mut`, `conv_pis`, `conv_lambdas.closure.call_mut_loop`,
   `conv_lambdas.closure.call_mut`, `conv_lambdas`, `conv_eta.closure`, `conv_eta`,
   `conv_structure_eta_loop`, `conv_structure_eta`, `conv_unit`
@@ -32,6 +32,8 @@ core_component_body Proof.Core.static_proof
 core_component_body Proof.Core.proof_irrelevant
 core_component_body Proof.Core.conv_spines_loop
 core_component_body Proof.Core.conv_spines
+core_component_body Proof.Core.scoped_spines
+core_component_body Proof.Core.retry_argument
 core_component_body Proof.Core.probe_spines_loop
 core_component_body Proof.Core.probe_spines
 core_component_body Proof.Core.conv_pis.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop

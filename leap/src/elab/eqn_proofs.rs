@@ -59,7 +59,7 @@ impl<C: Core> Elab<C> {
         let (installation, env_len) = (self.realization_installation(c), self.m.env().len());
         self.command.realizations_enabled.entry(c).or_insert_with(|| super::command_state::RealizationsEnabled::new(at))
             .enable(installation, env_len, private_in_public);
-        if self.m.env().index_of(c).is_some() {
+        if self.m.env().unseen_index_of(c).is_some() {
             let env_len = self.m.env().len();
             self.command.realization_env_len.entry(c).or_insert(env_len);
         }
@@ -99,14 +99,14 @@ impl<C: Core> Elab<C> {
         {
             return false;
         }
-        let Some(idx) = self.m.env().index_of(n) else { return false };
+        let Some(idx) = self.m.env().unseen_index_of(n) else { return false };
         if idx >= start_len {
             return false;
         }
         let snap_len = if self.is_imported_const(for_const) {
             self.m.env().imported_len()
         } else if let Some(&len) = self.command.realization_env_len.get(&for_const) {
-            len.max(self.m.env().index_of(for_const).map_or(0, |i| i + 1))
+            len.max(self.m.env().unseen_index_of(for_const).map_or(0, |i| i + 1))
         } else {
             return false;
         };
@@ -119,7 +119,7 @@ impl<C: Core> Elab<C> {
         if self.m.installed_modules().is_some() {
             self.m.module_of(n).is_some()
         } else {
-            self.m.env().index_of(n).is_some_and(|i| i < self.m.env().imported_len())
+            self.m.env().unseen_index_of(n).is_some_and(|i| i < self.m.env().imported_len())
         }
     }
 
@@ -181,6 +181,10 @@ impl<C: Core> Elab<C> {
     /// module's environment has where available.
     pub(super) fn publish_realized_const(&mut self, c: Const, exported: Exported) -> R<()> {
         let name = c.name;
+        // A realization already committed on the current module's main branch keeps its main-branch
+        // export view (`asyncConstsMap.public` shadows `allRealizations` in Lean).
+        let existing_main_export = if self.async_proof.is_some() { self.main_branch_export(name) } else { None };
+        let exported = existing_main_export.unwrap_or(exported);
         // Our own modules' realizations are identical; a stock stand-in's is taken when ours equals it up to
         // binder names (a measurement on stand-ins).
         if self.m.branch_hides(name) || self.m.loaded_copy(name).is_none() {
@@ -287,29 +291,41 @@ impl<C: Core> Elab<C> {
             && self.m.proof_realization(n, false).is_some()
     }
 
+    /// The form in which the module's main branch exports the realization `n`: none if that branch lacks it, as it does
+    /// what only a proof realized, what a restore took back and what a discarded command left memoized.
+    fn main_branch_export(&mut self, n: Name) -> Option<Exported> {
+        if self.command.dropped_realized.contains(&n) || self.command.async_realized.contains(&n)
+            || (self.command.held_realizations.contains_key(&n) && !self.branch_realized.contains(&n))
+        {
+            return None;
+        }
+        let at = self.m.loaded_copy(n)?;
+        let modules = self.m.engine().modules.as_ref()?;
+        modules.exported_form(modules.current?, at)
+    }
+
     /// `n` realized on the current branch.
     pub(in crate::elab) fn note_realized(&mut self, n: Name) {
         if self.in_imported_realization {
             self.realization_local_consts.insert(n);
         }
-        let was_dropped = self.command.dropped_realized.remove(&n).is_some();
+        let on_main = self.main_branch_export(n).is_some();
+        self.command.dropped_realized.remove(&n);
         let old = (self.branch_realized.contains(&n), self.command.async_realized.contains(&n));
         let mut export = None;
-        let mut proof_only = false;
         let mut added_projection = false;
         self.branch_realized.insert(n);
         if self.async_proof.is_some() {
-            // A constant already present on the main branch stays main-branch; replaying a
-            // nested realization inside a later asynchronous proof must not mark it async-only.
-            let already_on_main = !was_dropped && !old.1 && self.m.find(n).is_some() && !self.command.held_realizations.contains_key(&n);
-            if !already_on_main {
+            if !on_main {
                 self.command.async_realized.insert(n);
-                self.unlinted_realizations.insert(n);
             }
+            self.unlinted_realizations.insert(n);
         } else if !self.in_example && self.projected_realization(n) {
             added_projection = self.command.main_projections.insert(n).is_none();
         } else if !self.in_example && self.command.async_realized.remove(&n).is_some() {
-            proof_only = self.command.branch_only_realized.remove(&n).is_some();
+            if let Some(entry) = self.command.branch_only_entries.get(&n) {
+                self.effects.entries.push(entry.clone());
+            }
             // Realized again on the main branch: its public view is this realization's (`asyncConstsMap.public`),
             // found before the asynchronous one's original info (`allRealizations`). Not in an `example`, whose
             // environment is discarded.
@@ -328,15 +344,15 @@ impl<C: Core> Elab<C> {
         }
         if added_projection || old != (self.branch_realized.contains(&n), self.command.async_realized.contains(&n)) {
             self.realized_undo.push(super::RealizationUndo {
-                name: n, branch: old.0, asynchronous: old.1, added_projection, proof_only, export,
+                name: n, branch: old.0, asynchronous: old.1, added_projection, export,
             });
         }
     }
 
-    /// Returning the command's original environment drops its main-branch view of theorems
-    /// already realized in asynchronous proofs. Their original installations stay visible.
-    pub(super) fn restore_async_views(&mut self, mark: usize) {
-        for undo in self.realized_undo.iter().skip(mark).rev() {
+    /// The command left the environments in which it asked for `left`: the main branch's view of those that
+    /// asynchronous proofs had realized goes with them. Their original installations stay visible.
+    pub(super) fn restore_async_views(&mut self, mark: usize, left: &rustc_hash::FxHashSet<Name>) {
+        for undo in self.realized_undo.iter().skip(mark).rev().filter(|undo| left.contains(&undo.name)) {
             let n = undo.name;
             // The main branch may have read the pending proof in an
             // earlier command. Only the request that created its public
@@ -347,7 +363,6 @@ impl<C: Core> Elab<C> {
             }
             if !undo.asynchronous || self.command.async_realized.insert(n).is_some() { continue; }
             if !undo.branch { self.branch_realized.remove(&n); }
-            if undo.proof_only { self.command.branch_only_realized.insert(n); }
             if let Some(export) = undo.export {
                 self.m.set_const_export(n, export);
             }
@@ -389,7 +404,7 @@ impl<C: Core> Elab<C> {
             // Congruence names under private parents are reserved in the private environment, where
             // map-declaration extensions export their entries even though the public constant is absent.
             if !(congr && self.m.find(for_const).is_some()) {
-                self.command.branch_only_realized.insert(c.name);
+                self.command.unreserved_in_proof.insert(c.name);
             }
         }
         if !self.module_file {
@@ -397,10 +412,7 @@ impl<C: Core> Elab<C> {
         }
         let private = self.m.st_ref().names.is_private(c.name);
         let fun_principle = reserved && (matches!(action, Some(Reserved::FunInd(..) | Reserved::FunCases(..))) || wf_induct);
-        // Under `Elab.async = false`, theorem proofs run synchronously,
-        // so non-exporting functional induction/cases realizations would weaken to `Axiom` whose
-        // motive-returning conclusion fails `subsumesInfo`'s `isPropCheap` across diamond imports.
-        let original_view = private || self.async_proof.is_some() || (fun_principle && !self.m.opts().elab_async && !self.exporting());
+        let original_view = private || self.async_proof.is_some();
         let in_public = private && self.realizes_in_public(for_const);
         let export = if proof_local {
             Exported::Absent
@@ -411,7 +423,7 @@ impl<C: Core> Elab<C> {
             // The public environment consults allRealizations only for names reserved
             // in that view. isFunInductName and isFunCasesName require a definition.
             Exported::Absent
-        } else if original_view && reserved {
+        } else if original_view && (lean_reserved || wf_induct || self.is_reserved_in_public(c.name)) {
             Exported::AsIs
         } else if private {
             Exported::Absent
@@ -703,13 +715,9 @@ impl<C: Core> Elab<C> {
 }
 
 impl<C: Core> Elab<C> {
-    /// The proof of a structural unfolding equation `∀ xs, f xs = body` that one case split on the recursive
-    /// argument (at `pos`) proves: its `casesOn`, each case by `Eq.refl` (the left side unrolls `brecOn` on the
-    /// constructor, the right side reduces on it). `None` where a case is not definitional, or the argument's type
-    /// has indices.
-    /// Lean's structural `mkProof` of `c`'s unfolding equation `ty` (`∀ xs, c xs = body`): reflexivity, or `c`
+    /// Lean's structural `mkProof` of `c`'s unfolding equation `ty` (`∀ xs, c xs = body`) that reflexivity doesn't prove: `c`
     /// unfolded on the left, its `.brecOn` application rewritten once by `brecOn.eq`, and the goal that leaves proved
-    /// by cases on the recursive argument.
+    /// by cases on the recursive argument. None where the definition has no such application.
     pub(in crate::elab) fn structural_unfold_proof(&mut self, c: Name, ty: Expr) -> R<Option<Expr>> {
         let saved = self.m.lctx();
         let exporting = self.replace_exporting(false);
@@ -724,6 +732,8 @@ impl<C: Core> Elab<C> {
     fn structural_unfold_proof_core(&mut self, c: Name, ty: Expr) -> R<Option<Expr>> {
         let (xs, goal) = self.m.forall_telescope(ty);
         let Some((_, lhs, rhs)) = self.match_eq(goal)? else { return Ok(None) };
+        let ctx = self.m.lctx();
+        let main = self.m.new_mvar(goal, crate::meta::MKind::SyntheticOpaque);
         // `deltaLHS`.
         let (f, args) = self.m.st_ref().app_args(lhs);
         let args = args.to_vec();
@@ -733,7 +743,9 @@ impl<C: Core> Elab<C> {
         }
         let Some(v) = self.m.instantiate_value(c, us) else { return Ok(None) };
         let lhs = self.m.st().beta(v, &args);
-        // `findBRecOnLHS`: the `.brecOn` application under projections, with extra arguments.
+        let unfolded = self.mk_eq(lhs, rhs)?;
+        let g = self.replace_target_def_eq(self.mvar_id(main), unfolded)?;
+        // `goUnfold`, `findBRecOnLHS`: the `.brecOn` application under projections, with extra arguments.
         let Some((brec, wrap)) = self.find_brecon(lhs) else { return Ok(None) };
         let (bf, bargs) = self.m.st_ref().app_args(brec);
         let bargs = bargs.to_vec();
@@ -742,49 +754,41 @@ impl<C: Core> Elab<C> {
         if self.m.find(eq_name).is_none() {
             return Ok(None);
         }
+        let x = self.m.n("x");
+        let brec_ty = self.m.infer(brec)?;
+        let xv = self.m.push_local(x, brec_ty, None, crate::expr::BI::Default, false);
+        let context = self.rewrap(&wrap, xv);
+        let context = self.mk_eq(context, rhs)?;
+        let context = self.m.mk_lambda(&[xv], context)?;
+        self.m.set_lctx(ctx);
         let thm = self.m.st().cnst_l(eq_name, bus);
         let thm_type = self.m.infer(thm)?;
-        let tt = self.instantiate_forall(thm_type, &bargs)?;
+        let thm_type = self.instantiate_forall(thm_type, &bargs)?;
         let thm = self.m.st().apps(thm, &bargs);
-        let Some((bt, _, rw_rhs)) = self.match_eq(tt)? else { return Ok(None) };
-        // The goal with the application rewritten, proved by cases; the original from it through `congrArg`.
-        let new_lhs = self.rewrap(&wrap, rw_rhs);
-        let new_goal = self.mk_eq(new_lhs, rhs)?;
-        // `goUnfold` keeps the below dictionary let-bound, so rewriting the goal
-        // cannot simplify away the recursive calls it shares with the right side.
+        let Some((_, _, rw_rhs)) = self.match_eq(thm_type)? else { return Ok(None) };
+        // The `.below` dictionary stays let-bound, so that rewriting the goal cannot simplify away the recursive calls it
+        // shares with the right side.
         let E::App(rw_fn, rec_arg) = self.m.st_ref().get(rw_rhs) else { return Ok(None) };
         let rec_ty = self.m.infer(rec_arg)?;
         let r_name = self.m.n("r");
-        let ctx = self.m.lctx();
-        let r = self.m.push_local(r_name, rec_ty, Some(rec_arg), crate::expr::BI::Default, false);
-        let goal_lhs = self.m.st().app(rw_fn, r);
-        let goal_lhs = self.rewrap(&wrap, goal_lhs);
-        let goal = self.mk_eq(goal_lhs, rhs)?;
-        let rec_ctx = self.m.lctx();
+        let g = self.define_hyp(g, r_name, rec_ty, rec_arg)?;
+        let (r, g) = self.intro_n(g, 1, &[], false, true)?;
+        self.goal_type(g);
+        let r = self.m.st().fvar(r[0]);
+        let rewritten = self.m.st().app(rw_fn, r);
+        let rewritten = self.m.st().app(context, rewritten);
+        let thm = self.mk_congr_arg(context, thm)?;
+        let mut goals = vec![g];
+        self.replace_target_eq(g, rewritten, thm, Vec::new(), &mut goals)?;
         let saved = self.save_elab();
-        let mv = self.m.new_mvar(goal, crate::meta::MKind::SyntheticOpaque);
-        let g = self.mvar_id(mv);
-        if let Some(failed) = self.eqn_proof_go(g, Some(c))? {
+        if let Some(failed) = self.eqn_proof_go(goals[0], Some(c))? {
             let error = self.msg(crate::md!["no progress at goal\n", crate::meta::msg_data::MsgData::Goal(failed)]);
             self.restore_elab(&saved);
             return Err(crate::meta::Ex::error(error));
         }
-        self.m.set_lctx(rec_ctx);
-        let p2 = self.m.instantiate_mvars(mv);
-        let p2 = self.m.mk_lambda(&[r], p2)?;
         self.m.set_lctx(ctx);
-        let x = self.m.n("x");
-        let xv = self.m.push_local(x, bt, None, crate::expr::BI::Default, false);
-        let ctx_lhs = self.rewrap(&wrap, xv);
-        let ctx_body = self.mk_eq(ctx_lhs, rhs)?;
-        let ctx = self.m.mk_lambda(&[xv], ctx_body)?;
-        let u = self.m.get_level(bt)?;
-        let one = self.m.st().lv.succ(LevelStore::ZERO);
-        let prop = self.m.st().sort(LevelStore::ZERO);
-        let congr = self.mk_const_app("congrArg", &[u, one], &[bt, prop, brec, rw_rhs, ctx, thm]);
-        let old_goal = self.mk_eq(lhs, rhs)?;
-        let p = self.mk_const_app("Eq.mpr", &[LevelStore::ZERO], &[old_goal, new_goal, congr, p2]);
-        Ok(Some(self.m.mk_lambda(&xs, p)?))
+        let proof = self.m.instantiate_mvars(main);
+        Ok(Some(self.m.mk_lambda(&xs, proof)?))
     }
 
     /// Lean's `isBRecOnRecursor`, including the recursors of nested inductive families.
@@ -876,6 +880,22 @@ pub(in crate::elab) fn hcongr_suffix_arity(s: &str) -> Option<usize> {
 }
 
 impl<C: Core> Elab<C> {
+    /// Whether the current view has the constant `n`: when exporting, whether importers see it.
+    fn is_in_view(&self, n: Name) -> bool {
+        if self.module_file && self.exporting() { self.m.contains_public(n) } else { self.m.find(n).is_some() }
+    }
+
+    /// Whether `n` is reserved in the exported view, by which Lean's exported environment finds it in `allRealizations`.
+    pub(in crate::elab) fn is_reserved_in_public(&mut self, n: Name) -> bool { self.is_reserved_in(n, true) }
+
+    /// `isReservedName env n` of an environment that is exporting or not, whichever view is in force.
+    pub(in crate::elab) fn is_reserved_in(&mut self, n: Name, exporting: bool) -> bool {
+        let saved = self.replace_exporting(exporting);
+        let reserved = self.reserved_name(n);
+        self.set_exporting(saved);
+        reserved.is_some()
+    }
+
     /// `n` as a reserved name not yet realized: `f.eq_N` and `f.eq_def` exactly as `mkEqLikeNameFor` names them
     /// (`declFromEqLikeName`), `m.eq_N` and `m.splitter` of a matcher `m` (`isMatchEqName?`), a functional principle,
     /// or `f.congr_simp` and `f.hcongr_N` of any constant `f`.
@@ -900,13 +920,14 @@ impl<C: Core> Elab<C> {
         let s = names.last_str(n)?.to_string();
         let p = names.prefix(n);
         if s == "congr_simp" {
-            return self.m.find(p).is_some().then_some(Reserved::CongrSimp(p));
+            return self.is_in_view(p).then_some(Reserved::CongrSimp(p));
         }
         if let Some(arity) = hcongr_suffix_arity(&s) {
-            return self.m.find(p).is_some().then_some(Reserved::HCongr(p, arity));
+            return self.is_in_view(p).then_some(Reserved::HCongr(p, arity));
         }
         if s == "else_eq" {
-            return self.m.info().sparse_cases_on.contains_key(&p).then_some(Reserved::SparseCasesOnEq(p));
+            // The exported view has the entries of an imported module's exported constants alone (`mkMapDeclarationExtension`).
+            return ((!self.is_imported_const(p) || self.is_in_view(p)) && self.m.info().sparse_cases_on.contains_key(&p)).then_some(Reserved::SparseCasesOnEq(p));
         }
         if s.strip_prefix("congr_eq_").is_some_and(|k| super::lean_meta::reserved::is_lean_nat(k.as_bytes())) {
             return self.m.info().matchers.contains_key(&p).then_some(Reserved::MatchCongrEq(p));

@@ -2,7 +2,7 @@
 //! (`stxQuot.expand`), and a `match` with quotation patterns the term that tests and takes apart its
 //! discriminants (`match_syntax.expand`). Both expand lazily during term elaboration, matching stock's macro
 //! scope allocation.
-use super::{Host, R, arg, kind_is};
+use super::{Host, R, arg, kind_is, kind_of};
 use std::sync::Arc;
 use crate::name::{Name, Names, Part};
 use crate::parse::stx::Stx;
@@ -309,7 +309,7 @@ impl<'a, H: Host> Q<'a, H> {
     /// name inside `` `(foo| ...) `` (`stx[0]` is atom ``"`(foo|"``).
     fn add_named_quot_info(&mut self, stx: &Stx, k: Name) -> Name {
         if stx.args().len() == 3
-            && let Stx::Atom(info, s) = &stx.args()[0]
+            && let Some(Stx::Atom(info, s)) = stx.args().first()
             && s.len() > 3
             && let (Some(l), Some(r)) = (info.pos(), info.end())
             && r > l + 3
@@ -371,7 +371,7 @@ impl<'a, H: Host> Q<'a, H> {
                 return r;
             }
             _ => {
-                let kn = stx.node_kind().unwrap();
+                let kn = kind_of(self.h, &stx);
                 if self.h.st_ref().names.last_str(kn) == Some("quot") {
                     let kind = self.h.st_ref().names.prefix(kn);
                     self.add_named_quot_info(&stx, kind)
@@ -520,7 +520,7 @@ impl<'a, H: Host> Q<'a, H> {
                     esc.pop();
                     let null = self.n("null");
                     a[1] = Stx::node(null, esc);
-                    Stx::node(quoted.node_kind().unwrap(), a)
+                    Stx::node(kind_of(self.h, quoted), a)
                 } else {
                     quoted.clone()
                 };
@@ -560,13 +560,8 @@ impl<'a, H: Host> Q<'a, H> {
                 if self.is_antiquots(stx) && !self.is_escaped(&self.canonical_antiquot(stx)) {
                     let c = self.canonical_antiquot(stx);
                     let t = self.antiquot_term(&c);
-                    // The quotation's elaboration coerces an identifier to the antiquotation's kind; of Init's
-                    // coercions, only `declId`'s builds a node.
-                    let decl_id = self.n("Lean.Parser.Command.declId");
-                    let coe = self.antiquot_kinds(stx).iter().any(|&(k, pseudo)| k == decl_id && !pseudo)
-                        .then(|| super::native_macro::IdentNode { kind: decl_id, null: self.n("null") });
                     return match &t {
-                        Stx::Ident(_, _, x, _) => Ok(T::Var(*x, coe)),
+                        Stx::Ident(_, _, x, _) => Ok(T::Var(*x)),
                         _ => Err("native macro: an antiquotation of a term".into()),
                     };
                 }
@@ -1193,13 +1188,13 @@ impl<H: Host> Q<'_, H> {
                     esc.pop();
                     let null = self.n("null");
                     a[1] = Stx::node(null, esc);
-                    Stx::node(quoted.node_kind().unwrap(), a)
+                    Stx::node(kind_of(self.h, quoted), a)
                 } else {
                     quoted.clone()
                 };
                 let (kind, ident) = match &quoted {
                     Stx::Ident(..) => (self.n("ident"), true),
-                    _ => (quoted.node_kind().unwrap(), false),
+                    _ => (kind_of(self.h, &quoted), false),
                 };
                 let lit = ["str", "num", "scientific", "char", "name", "fieldIdx"].iter().any(|l| self.h.st_ref().names.display(kind) == *l);
                 Ok(Head::Node { args: quoted.args().to_vec(), quoted, kind, ident, lit })

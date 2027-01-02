@@ -1409,23 +1409,10 @@ private theorem input_node_base_len {inp inp' : parse.Input} {nd : expr_ast.Node
         exact storage_node_base_len hc
       · cases Result.ok_injective hc
   unfold parse.Input.node at h
-  obtain ⟨s, hs, h⟩ := bind_eq_ok h
-  cases s with
-  | inl p =>
-    obtain ⟨node1, name1⟩ := p
-    simp only [lift, bind_ok] at h
-    obtain ⟨_, -, h⟩ := bind_eq_ok h
-    obtain ⟨_, -, h⟩ := bind_eq_ok h
-    obtain ⟨⟨_, t'⟩, hnode, h⟩ := bind_eq_ok h
-    obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact htn hnode
-  | inr p =>
-    cases Result.ok_injective h
-    cases nd <;> try (cases Result.ok_injective hs)
-    all_goals
-      obtain ⟨⟨_, t'⟩, hnode, hs⟩ := bind_eq_ok hs
-      cases Sum.inr.inj (Result.ok_injective hs)
-      exact htn hnode
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, hnode, h⟩ := bind_eq_ok h
+  obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+  exact htn hnode
 
 private theorem builderRun_base_len {a b : parse.Input} (h : BuilderRun a b) :
     b.t.scope.base_len = a.t.scope.base_len := by

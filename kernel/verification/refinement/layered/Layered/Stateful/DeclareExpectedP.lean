@@ -92,9 +92,7 @@ theorem parse.Input.level_src {self : parse.Input} {u : level_ast.Univ} {own : O
     rw [source, bind_ok]
     exact (body_lift_ok run).1
 
-/-- The public `node` entry on a legal run is its source equation, for both unpacked and packed
-inputs. `Const` and `Proj` cast the name index, read the name count and replay its assertion before
-interning the node through `term.Terms.node_src`; every other node interns directly. -/
+/-- The shared name check has no page reads. -/
 theorem parse.Input.node_src {self : parse.Input} {node : expr_ast.Node} {own : Option InputId}
     {q rest : Cursor pureSignature} {r : U32 × parse.Input}
     (hts : TermStoreWF self.t.scope)
@@ -104,69 +102,32 @@ theorem parse.Input.node_src {self : parse.Input} {node : expr_ast.Node} {own : 
       (Twin.Body.Kernel.parse.Input.node self node).entry q = Result.ok (r, rest)) :
     parse.Input.node self node = Result.ok r := by
   rw [Twin.Body.Kernel.parse.Input.node.eq_body] at run
+  obtain ⟨_, checked, run⟩ := body_bind_lift_ok run
+  obtain ⟨⟨_, _⟩, _, made, run⟩ := body_bind_ok run
+  unfold parse.Input.node
+  rw [checked, bind_ok, term.Terms.node_src hts hlv legal made, bind_ok]
+  exact (body_lift_ok run).1
+
+theorem parse.Input.append_node_src {self : parse.Input} {node : expr_ast.Node} {own : Option InputId}
+    {q rest : Cursor pureSignature} {r : U32 × parse.Input}
+    (hts : TermStoreWF self.t.scope)
+    (hlv : ArenaWF self.t.u.levels)
+    (legal : AllReplies (LegalReply pureSessionProgram.closures own) q)
+    (run : (Twin.Body.Kernel.parse.Input.append_node self node).eval
+      (Twin.Body.Kernel.parse.Input.append_node self node).entry q = Result.ok (r, rest)) :
+    parse.Input.append_node self node = Result.ok r := by
+  rw [Twin.Body.Kernel.parse.Input.append_node.eq_body] at run
+  obtain ⟨_, checked, run⟩ := body_bind_lift_ok run
+  unfold parse.Input.append_node
+  rw [checked, bind_ok]
   cases node
-  case Const nm ls =>
-    simp only at run
-    obtain ⟨s, mid, sRun, run⟩ := body_bind_ok run
-    obtain ⟨hs, hmid⟩ := body_lift_ok sRun
-    cases Result.ok_injective hs
-    cases hmid
-    simp only at run
-    obtain ⟨i0, castRun, run⟩ := body_bind_lift_ok run
-    obtain ⟨cnt, countRun, run⟩ := body_bind_lift_ok run
-    obtain ⟨_, assertRun, run⟩ := body_bind_lift_ok run
-    obtain ⟨⟨index, t'⟩, mid2, nodeRun, run⟩ := body_bind_ok run
-    have source := term.Terms.node_src hts hlv legal nodeRun
-    unfold parse.Input.node
-    simp only [bind_ok]
-    change (do
-          let i ← lift (UScalar.cast .Usize nm)
-          let i1 ← self.name_count
-          massert (i < i1)
-          let (i2, t) ← self.t.node (expr_ast.Node.Const nm ls)
-          Result.ok (i2, { self with t }) : Result (U32 × parse.Input)) = _
-    rw [castRun, countRun]
-    simp only [bind_ok]
-    rw [assertRun, bind_ok, source, bind_ok]
-    exact (body_lift_ok run).1
-  case Proj nm ix ex =>
-    simp only at run
-    obtain ⟨s, mid, sRun, run⟩ := body_bind_ok run
-    obtain ⟨hs, hmid⟩ := body_lift_ok sRun
-    cases Result.ok_injective hs
-    cases hmid
-    simp only at run
-    obtain ⟨i0, castRun, run⟩ := body_bind_lift_ok run
-    obtain ⟨cnt, countRun, run⟩ := body_bind_lift_ok run
-    obtain ⟨_, assertRun, run⟩ := body_bind_lift_ok run
-    obtain ⟨⟨index, t'⟩, mid2, nodeRun, run⟩ := body_bind_ok run
-    have source := term.Terms.node_src hts hlv legal nodeRun
-    unfold parse.Input.node
-    simp only [bind_ok]
-    change (do
-          let i ← lift (UScalar.cast .Usize nm)
-          let i1 ← self.name_count
-          massert (i < i1)
-          let (i2, t) ← self.t.node (expr_ast.Node.Proj nm ix ex)
-          Result.ok (i2, { self with t }) : Result (U32 × parse.Input)) = _
-    rw [castRun, countRun]
-    simp only [bind_ok]
-    rw [assertRun, bind_ok, source, bind_ok]
-    exact (body_lift_ok run).1
   all_goals
-    simp only at run
-    obtain ⟨s, mid, sRun, run⟩ := body_bind_ok run
-    obtain ⟨⟨index, t'⟩, mid2, nodeRun, sRun⟩ := body_bind_ok sRun
-    have source := term.Terms.node_src hts hlv legal nodeRun
-    obtain ⟨hs, -⟩ := body_lift_ok sRun
-    cases Result.ok_injective hs
-    simp only at run
-    have fin := (body_lift_ok run).1
-    unfold parse.Input.node
-    simp only [source, bind_ok]
-    change (Aeneas.Std.bind (Aeneas.Std.Result.ok (Sum.inr (index, { self with t := t' }) : Sum (expr_ast.Node × U32) (U32 × parse.Input))) _) = _
-    rw [bind_ok]
-    exact fin
+    dsimp only at run ⊢
+    obtain ⟨⟨_, _⟩, _, made, run⟩ := body_bind_ok run
+    first
+    | rw [term.Terms.node_src hts hlv legal made, bind_ok]
+    | rw [term.Terms.import_unhinted_src hts hlv legal made, bind_ok]
+    exact (body_lift_ok run).1
 
 theorem TermReplayOK.succ_src {t : term.Terms} {u : U32}
     {out : U32 × term.Terms} {o : Option InputId} {q rest : Cursor pureSignature}
@@ -268,7 +229,7 @@ theorem TermReplayOK.consecutive_src {ck : check.Checker} {vars : Slice U32}
       std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global ×
-      nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Bool × Option nbe.Failure × Option inductive.Gadgets × Usize →
+      nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Option nbe.ProbeAbort × Option nbe.Failure × Option inductive.Gadgets × Usize →
       Cursor pureSignature → Bool → Cursor pureSignature → Prop :=
     fun p cursor out _ =>
       let (self, vs, t, st, ps, locals, binders, infer, eval, values, scope, unsafeFlag, known, config, string,
@@ -383,7 +344,7 @@ theorem TermReplayOK.bind_loop0_src {self : check.Checker} {iter : core.iter.ada
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {probe : Option U32} {aborted : Bool}
+    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {probe : Option U32} {aborted : Option nbe.ProbeAbort}
     {failure : Option nbe.Failure} {gadgets : Option inductive.Gadgets} {body : U32} {lam : Bool} {first : U32}
     {last : U32} {firstRaw : U32} {lastRaw : U32} {lo : U32}
     {out : term.Terms × U32} {owner : Option InputId} {q rest : Cursor pureSignature}
@@ -438,7 +399,7 @@ theorem TermReplayOK.bind_loop1_of_abstract_src {self : check.Checker} {iter : c
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {probe : Option U32} {aborted : Bool}
+    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {probe : Option U32} {aborted : Option nbe.ProbeAbort}
     {failure : Option nbe.Failure} {body : U32} {lam : Bool}
     {out : term.Terms × U32} {owner : Option InputId} {q rest : Cursor pureSignature}
     (abstractSrc : ∀ {a : term.Terms} {body var depth : U32} {out : U32 × term.Terms}
@@ -467,7 +428,7 @@ theorem TermReplayOK.bind_loop1_of_abstract_src {self : check.Checker} {iter : c
       std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global ×
-      nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Bool × Option nbe.Failure × U32 × Bool) →
+      nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Option nbe.ProbeAbort × Option nbe.Failure × U32 × Bool) →
       Cursor pureSignature → term.Terms × U32 → Cursor pureSignature → Prop :=
     fun p cursor out tail =>
       let (self, iter, t, ev, ctx, st, params, locals, binders, infer, evCache, values, scope, unsafeFlag, known,

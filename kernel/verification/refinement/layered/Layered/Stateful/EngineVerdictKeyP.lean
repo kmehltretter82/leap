@@ -852,11 +852,11 @@ elab_rules : tactic
 
 
 
-@[instance_reducible] def memberInput (i : Fin 151) : Fits (EIn i) := (key_carrier% Fits EIn) i
-@[instance_reducible] def memberOutput (i : Fin 151) : Fits (EOut i) := (key_carrier% Fits EOut) i
+@[instance_reducible] def memberInput (i : Fin 153) : Fits (EIn i) := (key_carrier% Fits EIn) i
+@[instance_reducible] def memberOutput (i : Fin 153) : Fits (EOut i) := (key_carrier% Fits EOut) i
 
 
-def MemberSpec (i : Fin 151) (x : EIn i) (_ : Cursor pureSignature)
+def MemberSpec (i : Fin 153) (x : EIn i) (_ : Cursor pureSignature)
     (out : EOut i) (_ : Cursor pureSignature) : Prop :=
   ∀ k, @Fits.fits _ (memberInput i) k x → @Fits.fits _ (memberOutput i) k out
 
@@ -1089,7 +1089,7 @@ elab "derive_key_members " membersName:ident specName:ident inputName:ident coun
         keep_key_member run ih k))
 
 
-derive_key_members Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.members MemberSpec EIn 151
+derive_key_members Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.members MemberSpec EIn 153
 
 elab "close_scoped_key_members " group:ident : tactic => withMainContext do
   let groupName ← realizeGlobalConstNoOverloadWithInfo group

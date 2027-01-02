@@ -1,4 +1,4 @@
-//! Direct LLVM IR lowering of every `static inline` C function in Lean 4.37's `include/lean/lean.h`
+//! Direct LLVM IR lowering of every `static inline` C function in Lean 4.34's `include/lean/lean.h`
 //! that Lean `@[extern "..."]` declarations target (`#![forbid(unsafe_code)]`).
 //!
 //! All slow paths call `LEAN_EXPORT` symbols in stock `libleanrt.a`, with `zeroext`/`signext`
@@ -11,8 +11,8 @@ use lean_rt::layout;
 
 const LEAN_LINEAR_MARK_MASK: u64 = 0x80;
 const LEAN_MAX_CTOR_TAG: u64 = 243;
-const LEAN_MAX_CTOR_NUM_OBJS: u64 = 255;
-const LEAN_MAX_CTOR_SCALARS_SIZE: u64 = 1023;
+const LEAN_MAX_CTOR_FIELDS: u64 = 256;
+const LEAN_MAX_CTOR_SCALARS_SIZE: u64 = 1024;
 const LEAN_MAX_SMALL_INT: i64 = i32::MAX as i64;
 const LEAN_MIN_SMALL_INT: i64 = i32::MIN as i64;
 const TAG_ARRAY: u8 = 246;
@@ -957,15 +957,47 @@ fn call_big_bin(f: &mut ExeFun<'_, '_>, sym: &str, a: &str, b: &str, bool_ret: b
 fn emit_nat_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Option<String> {
     let res = match c_sym {
         "lean_nat_add" => {
-            let (fast, slow_a, slow_b, done) = (f.l(), f.l(), f.l(), f.l());
+            // Both operands are tagged scalars `2*n + 1` (`0 <= n <= MAX_SMALL_NAT`).
+            // Clearing the tag bit on one operand gives `even = 2*n2`:
+            //   - `t1 + even = 2*(n1 + n2) + 1`, which overflows `u64` iff `n1 + n2 > MAX_SMALL_NAT`
+            //   - when it fits, the sum is already `box(n1 + n2)` with no shifts or retagging
+            //   - on overflow, `(t1 >> 1) + (t2 >> 1) = n1 + n2 < 2^64` passes straight to `lean_big_usize_to_nat`
+            let (fast, fit, ov_lbl, slow_a, slow_b, done) =
+                (f.l(), f.l(), f.l(), f.l(), f.l(), f.l());
             br_both_scalars_split(f, &vs[0], &vs[1], &fast, &slow_a, &slow_b);
             f.begin(&fast);
-            let n1 = f.unbx(&vs[0]);
-            let n2 = f.unbx(&vs[1]);
+            let t1 = f.coerce(&vs[0], true, false);
+            let t2 = f.coerce(&vs[1], true, false);
+            let even = f.t();
+            f.line(&format!("{even} = xor i64 {t2}, 1"));
+            f.declare_c(
+                "llvm.uadd.with.overflow.i64",
+                "declare { i64, i1 } @llvm.uadd.with.overflow.i64(i64, i64) nounwind",
+            );
+            let w = f.t();
+            f.line(&format!(
+                "{w} = call {{ i64, i1 }} @llvm.uadd.with.overflow.i64(i64 {t1}, i64 {even})"
+            ));
             let sum = f.t();
-            f.line(&format!("{sum} = add i64 {n1}, {n2}"));
-            let vf = box_nat_u64(f, &sum, "lean_big_usize_to_nat");
-            let fast_end = f.cur();
+            f.line(&format!("{sum} = extractvalue {{ i64, i1 }} {w}, 0"));
+            let ov = f.t();
+            f.line(&format!("{ov} = extractvalue {{ i64, i1 }} {w}, 1"));
+            f.line(&format!("br i1 {ov}, label %{ov_lbl}, label %{fit}, !prof !0"));
+            f.begin(&fit);
+            let vf = f.coerce(&sum, false, true);
+            let fit_end = f.cur();
+            f.line(&format!("br label %{done}"));
+            f.begin(&ov_lbl);
+            let n1 = f.t();
+            f.line(&format!("{n1} = lshr i64 {t1}, 1"));
+            let n2 = f.t();
+            f.line(&format!("{n2} = lshr i64 {t2}, 1"));
+            let u = f.t();
+            f.line(&format!("{u} = add i64 {n1}, {n2}"));
+            f.declare_c("lean_big_usize_to_nat", "declare ptr @lean_big_usize_to_nat(i64)");
+            let vo = f.t();
+            f.line(&format!("{vo} = call ptr @lean_big_usize_to_nat(i64 {u})"));
+            let ov_end = f.cur();
             f.line(&format!("br label %{done}"));
             let ((va, ea), (vb, eb)) = emit_big_bin_slow_pair(
                 f, "lean_nat_big_add", &vs[0], &vs[1], false, &slow_a, &slow_b, &done,
@@ -973,23 +1005,31 @@ fn emit_nat_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Option
             f.begin(&done);
             let r = f.t();
             f.line(&format!(
-                "{r} = phi ptr [ {vf}, %{fast_end} ], [ {va}, %{ea} ], [ {vb}, %{eb} ]"
+                "{r} = phi ptr [ {vf}, %{fit_end} ], [ {vo}, %{ov_end} ], [ {va}, %{ea} ], [ {vb}, %{eb} ]"
             ));
             r
         }
         "lean_nat_sub" => {
+            // Both operands are tagged scalars `2*n + 1` (`0 <= n <= MAX_SMALL_NAT`).
+            // Clearing the tag bit on the subtrahend gives `even_b = 2*n2`:
+            //   - `n1 < n2`  <=> `2*n1 + 1 < 2*n2`  (`ult`), saturated result is `box(0) = 1`
+            //   - `n1 >= n2` <=> `2*n1 + 1 > 2*n2`, `(2*n1 + 1) - 2*n2 = 2*(n1 - n2) + 1 = box(n1 - n2)`
+            // Operating directly on the tagged representation avoids `lshr`/`shl`/`or` in the fast
+            // path and lowers to `subs` + `csinc`/`cmovb` on AArch64 and x86-64.
             let (fast, slow_a, slow_b, done) = (f.l(), f.l(), f.l(), f.l());
             br_both_scalars_split(f, &vs[0], &vs[1], &fast, &slow_a, &slow_b);
             f.begin(&fast);
-            let n1 = f.unbx(&vs[0]);
-            let n2 = f.unbx(&vs[1]);
+            let t1 = f.coerce(&vs[0], true, false);
+            let t2 = f.coerce(&vs[1], true, false);
+            let even_b = f.t();
+            f.line(&format!("{even_b} = xor i64 {t2}, 1"));
             let lt = f.t();
-            f.line(&format!("{lt} = icmp ult i64 {n1}, {n2}"));
+            f.line(&format!("{lt} = icmp ult i64 {t1}, {even_b}"));
             let diff = f.t();
-            f.line(&format!("{diff} = sub i64 {n1}, {n2}"));
+            f.line(&format!("{diff} = sub i64 {t1}, {even_b}"));
             let d = f.t();
-            f.line(&format!("{d} = select i1 {lt}, i64 0, i64 {diff}"));
-            let vf = f.bx(&d);
+            f.line(&format!("{d} = select i1 {lt}, i64 1, i64 {diff}"));
+            let vf = f.coerce(&d, false, true);
             let fast_end = f.cur();
             f.line(&format!("br label %{done}"));
             let ((va, ea), (vb, eb)) = emit_big_bin_slow_pair(
@@ -1547,7 +1587,7 @@ fn ensure_exclusive_array(f: &mut ExeFun<'_, '_>, a: &str) -> String {
     f.phi_ptr((a, &fast), (&vr, &slow_end))
 }
 
-fn ensure_exclusive_sarray(f: &mut ExeFun<'_, '_>, a: &str) -> String {
+fn ensure_exclusive_sarray(f: &mut ExeFun<'_, '_>, a: &str, copy: &str) -> String {
     let rc = f.t();
     f.line(&format!("{rc} = load i32, ptr {a}, align 4"));
     let excl = f.t();
@@ -1557,13 +1597,9 @@ fn ensure_exclusive_sarray(f: &mut ExeFun<'_, '_>, a: &str) -> String {
     f.begin(&fast);
     f.line(&format!("br label %{done}"));
     f.begin(&slow);
-    let cap = f.load("i64", a, layout::ARRAY_CAPACITY);
-    f.declare_c(
-        "lean_copy_sarray_nonlinear",
-        "declare ptr @lean_copy_sarray_nonlinear(ptr, i64)",
-    );
+    f.declare_c(copy, &format!("declare ptr @{copy}(ptr)"));
     let vr = f.t();
-    f.line(&format!("{vr} = call ptr @lean_copy_sarray_nonlinear(ptr {a}, i64 {cap})"));
+    f.line(&format!("{vr} = call ptr @{copy}(ptr {a})"));
     let slow_end = f.cur();
     f.line(&format!("br label %{done}"));
     f.begin(&done);
@@ -1858,29 +1894,6 @@ fn emit_array_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opti
             f.line(&format!("{r} = phi i64 [ 1, %{l_t} ], [ 0, %{l_f} ], [ {vc}, %{cold_end} ]"));
             r
         }
-        "lean_sarray_mark_linear" => {
-            let r = ensure_exclusive_sarray(f, &vs[0]);
-            mark_linear_header(f, &r);
-            r
-        }
-        "lean_sarray_propagate_mark" => {
-            let other = f.load("i8", &vs[0], layout::OTHER);
-            let bit = f.t();
-            f.line(&format!("{bit} = and i64 {other}, {LEAN_LINEAR_MARK_MASK}"));
-            let marked = f.t();
-            f.line(&format!("{marked} = icmp ne i64 {bit}, 0"));
-            let (l_mk, l_no, done) = (f.l(), f.l(), f.l());
-            f.line(&format!("br i1 {marked}, label %{l_mk}, label %{l_no}"));
-            f.begin(&l_mk);
-            let r = ensure_exclusive_sarray(f, &vs[1]);
-            mark_linear_header(f, &r);
-            let mk_end = f.cur();
-            f.line(&format!("br label %{done}"));
-            f.begin(&l_no);
-            f.line(&format!("br label %{done}"));
-            f.begin(&done);
-            f.phi_ptr((&r, &mk_end), (&vs[1], &l_no))
-        }
         "lean_mk_empty_byte_array" => alloc_checked_array(f, &vs[0], TAG_SARRAY, 1),
         "lean_mk_empty_float_array" => alloc_checked_array(f, &vs[0], TAG_SARRAY, 8),
         "lean_byte_array_size" | "lean_float_array_size" => {
@@ -1924,7 +1937,7 @@ fn emit_array_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opti
         }
         "lean_byte_array_uset" | "lean_byte_array_fset" => {
             let idx = if c_sym == "lean_byte_array_fset" { f.unbx(&vs[1]) } else { vs[1].clone() };
-            let r = ensure_exclusive_sarray(f, &vs[0]);
+            let r = ensure_exclusive_sarray(f, &vs[0], "lean_copy_byte_array");
             let base = f.at(&r, layout::ARRAY_DATA);
             let ep = f.t();
             f.line(&format!("{ep} = getelementptr i8, ptr {base}, i64 {idx}"));
@@ -1944,7 +1957,7 @@ fn emit_array_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opti
             f.line(&format!("{ok} = icmp ult i64 {idx}, {sz}"));
             f.line(&format!("br i1 {ok}, label %{l_in}, label %{l_oob}, !prof !2"));
             f.begin(&l_in);
-            let r = ensure_exclusive_sarray(f, &vs[0]);
+            let r = ensure_exclusive_sarray(f, &vs[0], "lean_copy_byte_array");
             let base = f.at(&r, layout::ARRAY_DATA);
             let ep = f.t();
             f.line(&format!("{ep} = getelementptr i8, ptr {base}, i64 {idx}"));
@@ -1958,7 +1971,6 @@ fn emit_array_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opti
             f.begin(&done);
             f.phi_ptr((&r, &in_end), (&vs[0], &l_oob))
         }
-        "lean_byte_array_dec_lt" => call_big_bin(f, "lean_byte_array_lt", &vs[0], &vs[1], true),
         "lean_float_array_uget" | "lean_float_array_fget" => {
             let idx = if c_sym == "lean_float_array_fget" { f.unbx(&vs[1]) } else { vs[1].clone() };
             let base = f.at(&vs[0], layout::ARRAY_DATA);
@@ -1992,7 +2004,7 @@ fn emit_array_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opti
         }
         "lean_float_array_uset" | "lean_float_array_fset" => {
             let idx = if c_sym == "lean_float_array_fset" { f.unbx(&vs[1]) } else { vs[1].clone() };
-            let r = ensure_exclusive_sarray(f, &vs[0]);
+            let r = ensure_exclusive_sarray(f, &vs[0], "lean_copy_float_array");
             let base = f.at(&r, layout::ARRAY_DATA);
             let ep = f.t();
             f.line(&format!("{ep} = getelementptr i64, ptr {base}, i64 {idx}"));
@@ -2010,7 +2022,7 @@ fn emit_array_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opti
             f.line(&format!("{ok} = icmp ult i64 {idx}, {sz}"));
             f.line(&format!("br i1 {ok}, label %{l_in}, label %{l_oob}, !prof !2"));
             f.begin(&l_in);
-            let r = ensure_exclusive_sarray(f, &vs[0]);
+            let r = ensure_exclusive_sarray(f, &vs[0], "lean_copy_float_array");
             let base = f.at(&r, layout::ARRAY_DATA);
             let ep = f.t();
             f.line(&format!("{ep} = getelementptr i64, ptr {base}, i64 {idx}"));
@@ -2025,29 +2037,6 @@ fn emit_array_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opti
         _ => return None,
     };
     Some(res)
-}
-
-fn ensure_exclusive_string(f: &mut ExeFun<'_, '_>, s: &str) -> String {
-    let rc = f.t();
-    f.line(&format!("{rc} = load i32, ptr {s}, align 4"));
-    let excl = f.t();
-    f.line(&format!("{excl} = icmp eq i32 {rc}, 1"));
-    let (fast, slow, done) = (f.l(), f.l(), f.l());
-    f.line(&format!("br i1 {excl}, label %{fast}, label %{slow}, !prof !2"));
-    f.begin(&fast);
-    f.line(&format!("br label %{done}"));
-    f.begin(&slow);
-    let cap = f.load("i64", s, layout::STRING_CAPACITY);
-    f.declare_c(
-        "lean_copy_string_nonlinear",
-        "declare ptr @lean_copy_string_nonlinear(ptr, i64)",
-    );
-    let vr = f.t();
-    f.line(&format!("{vr} = call ptr @lean_copy_string_nonlinear(ptr {s}, i64 {cap})"));
-    let slow_end = f.cur();
-    f.line(&format!("br label %{done}"));
-    f.begin(&done);
-    f.phi_ptr((s, &fast), (&vr, &slow_end))
 }
 
 fn emit_string_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Option<String> {
@@ -2188,82 +2177,6 @@ fn emit_string_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opt
             r
         }
         "lean_string_dec_lt" => call_big_bin(f, "lean_string_lt", &vs[0], &vs[1], true),
-        "lean_string_push" => {
-            // Fast path for exclusive ASCII push with capacity (`lean.h:1488-1522`), else cold.
-            let (s, c) = (&vs[0], &vs[1]);
-            let rc = f.t();
-            f.line(&format!("{rc} = load i32, ptr {s}, align 4"));
-            let excl = f.t();
-            f.line(&format!("{excl} = icmp eq i32 {rc}, 1"));
-            let (l_excl, l_ascii, slow, done) = (f.l(), f.l(), f.l(), f.l());
-            f.line(&format!("br i1 {excl}, label %{l_excl}, label %{slow}, !prof !2"));
-            f.begin(&l_excl);
-            let sz = f.load("i64", s, layout::STRING_SIZE);
-            let cap = f.load("i64", s, layout::STRING_CAPACITY);
-            let sz4 = f.t();
-            f.line(&format!("{sz4} = add i64 {sz}, 4"));
-            let has_cap = f.t();
-            f.line(&format!("{has_cap} = icmp ule i64 {sz4}, {cap}"));
-            let is_ascii = f.t();
-            f.line(&format!("{is_ascii} = icmp ult i64 {c}, 128"));
-            let fast_ok = f.t();
-            f.line(&format!("{fast_ok} = and i1 {has_cap}, {is_ascii}"));
-            f.line(&format!("br i1 {fast_ok}, label %{l_ascii}, label %{slow}, !prof !2"));
-            f.begin(&l_ascii);
-            let pos = f.t();
-            f.line(&format!("{pos} = sub i64 {sz}, 1"));
-            let base = f.at(s, layout::STRING_DATA);
-            let dp = f.t();
-            f.line(&format!("{dp} = getelementptr i8, ptr {base}, i64 {pos}"));
-            let cb = f.t();
-            f.line(&format!("{cb} = trunc i64 {c} to i8"));
-            f.line(&format!("store i8 {cb}, ptr {dp}"));
-            let dp1 = f.t();
-            f.line(&format!("{dp1} = getelementptr i8, ptr {dp}, i64 1"));
-            f.line(&format!("store i8 0, ptr {dp1}"));
-            let sz1 = f.t();
-            f.line(&format!("{sz1} = add i64 {sz}, 1"));
-            f.store("i64", s, layout::STRING_SIZE, &sz1);
-            let len = f.load("i64", s, layout::STRING_LENGTH);
-            let len1 = f.t();
-            f.line(&format!("{len1} = add i64 {len}, 1"));
-            f.store("i64", s, layout::STRING_LENGTH, &len1);
-            let fast_end = f.cur();
-            f.line(&format!("br label %{done}"));
-            f.begin(&slow);
-            f.declare_c("lean_string_push_cold", "declare ptr @lean_string_push_cold(ptr, i32)");
-            let c32 = f.t();
-            f.line(&format!("{c32} = trunc i64 {c} to i32"));
-            let vr = f.t();
-            f.line(&format!("{vr} = call ptr @lean_string_push_cold(ptr {s}, i32 {c32})"));
-            let slow_end = f.cur();
-            f.line(&format!("br label %{done}"));
-            f.begin(&done);
-            f.phi_ptr((s, &fast_end), (&vr, &slow_end))
-        }
-        "lean_string_mark_linear" => {
-            let r = ensure_exclusive_string(f, &vs[0]);
-            mark_linear_header(f, &r);
-            r
-        }
-        "lean_string_propagate_mark" => {
-            let other = f.load("i8", &vs[0], layout::OTHER);
-            let bit = f.t();
-            f.line(&format!("{bit} = and i64 {other}, {LEAN_LINEAR_MARK_MASK}"));
-            let marked = f.t();
-            f.line(&format!("{marked} = icmp ne i64 {bit}, 0"));
-            let (l_mk, l_no, done) = (f.l(), f.l(), f.l());
-            f.line(&format!("br i1 {marked}, label %{l_mk}, label %{l_no}"));
-            f.begin(&l_mk);
-            let r = ensure_exclusive_string(f, &vs[1]);
-            mark_linear_header(f, &r);
-            let mk_end = f.cur();
-            f.line(&format!("br label %{done}"));
-            f.begin(&l_no);
-            f.line(&format!("br label %{done}"));
-            f.begin(&done);
-            f.phi_ptr((&r, &mk_end), (&vs[1], &l_no))
-        }
         _ => return None,
     };
     Some(res)
@@ -2302,7 +2215,7 @@ fn emit_thunk_task_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) ->
             // `sizeof(lean_thunk_object) = 24` (`header(8) + m_value(8) + m_closure(8)`).
             let p = f.t();
             f.line(&format!(
-                "{p} = call noalias noundef nonnull align 8 ptr @lean_alloc_small_object_core(i32 24)"
+                "{p} = call noalias noundef nonnull align 8 ptr @leap_alloc_small_434(i32 24)"
             ));
             let hdr = 1u64 | (24u64 << 32) | ((TAG_THUNK as u64) << 56);
             f.line(&format!("store i64 {hdr}, ptr {p}, align 8"));
@@ -2482,7 +2395,7 @@ fn emit_misc_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Optio
             f.line(&format!("{r} = load i64, ptr {p}"));
             r
         }
-        "lean_get_max_ctor_num_objs" => box_const(LEAN_MAX_CTOR_NUM_OBJS),
+        "lean_get_max_ctor_fields" => box_const(LEAN_MAX_CTOR_FIELDS),
         "lean_get_max_ctor_scalars_size" => box_const(LEAN_MAX_CTOR_SCALARS_SIZE),
         "lean_get_usize_size" => box_const(8),
         "lean_get_max_ctor_tag" => box_const(LEAN_MAX_CTOR_TAG),

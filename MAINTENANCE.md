@@ -13,7 +13,9 @@ the fields are stored directly in a single object. In
 [Command.State](https://github.com/leanprover/lean4/blob/v4.34.1/src/Lean/Elab/Command.lean#L24-L36),
 the final field is `prevLinterStates`. The [metavariable context](https://github.com/leanprover/lean4/blob/v4.34.1/src/Lean/MetavarContext.lean#L351-L373)
 has ten fields, ending in `dAssignment`. The C header starts with [Lean 4.34.1's header](https://github.com/leanprover/lean4/blob/v4.34.1/src/include/lean/lean.h)
-and keeps the same changes for cooperative tasks as the 4.35 branch.
+and keeps the same changes for cooperative tasks as the 4.35 branch. It declares
+`lean_st_ref_take` as used by the 4.34.1 runtime and `Init.System.ST`. The shipped header
+still calls it `lean_st_ref_reset`.
 No support for 4.34.0 is implied.
 
 Leap executes the matching toolchain IR for Grind's `markNestedSubsingletons`
@@ -68,6 +70,27 @@ and the eight dependencies from its manifest. Keep the project's Lean 4.34.1 pin
 The cache belongs to the Leap binary from the same archive pair.
 
 ## Checks on GitHub
+
+### Development
+
+`dev/lean-4.34` merges the 4.35 development branch with changes from [upstream Lean 4.36 through #1911](https://github.com/zksecurity/leap/commit/878c072c6afea01693a44687295fdbe580ed1ee6).
+It keeps the 4.34.1 source and Mathlib pins, runtime layout and generated bindings.
+The new compiled names in the module format require a fresh set of artifacts.
+The kernel keeps the 4.34 port's equations for inductive Decidable. The upstream
+refinement proof does not cover these equations. CI exercises them with regression tests.
+
+Push code changes here to run **Leap development**. Each Linux runner checks the Rust
+code, generated bindings, runtime signatures and artifact formats, rebuilds the core
+libraries, runs the smoke and [proof regression tests](bench/port/Backport.lean),
+and builds the pinned Mathlib. The regression script also checks that changing an
+import invalidates a proof and restoring it makes the proof pass again. A separate
+x86-64 job runs the kernel tests. A newer push supersedes an unfinished run.
+
+Development builds use read-only repository permissions. Download the matching archives
+and failure logs from the Actions run. They expire after 14 days. The development workflow
+cannot publish to the numbered release or the rolling prerelease.
+
+### Releases
 
 Pushes to `lean-4.34` run independent Linux x86-64 and ARM64 builds, except for Markdown-only
 changes. Each checks Rust and bindings, compares Lean core with stock, tests LeapMeta and the

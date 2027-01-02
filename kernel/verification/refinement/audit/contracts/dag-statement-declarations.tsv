@@ -159,6 +159,7 @@ Kernel.Funs	abbrev	Kernel.core.option.Option.Insts.CoreMarkerCopy	public
 Kernel.Funs	abbrev	Kernel.core.option.Option.Some.Insts.CoreOpsFunctionFnOnceTupleTOption	public
 Kernel.Funs	abbrev	Kernel.core.option.OptionArcStr.Insts.Leap_kernelStoragePageRecord	public
 Kernel.Funs	abbrev	Kernel.core.result.Result.Insts.CoreFmtDebug	public
+Kernel.Funs	abbrev	Kernel.core.result.Result.is_ok.Insts.CoreOpsFunctionFnOnceTupleShared0ResultBool	public
 Kernel.Funs	abbrev	Kernel.core.slice.iter.Iter.Insts.CoreIterTraitsDouble_endedDoubleEndedIteratorSharedT	public
 Kernel.Funs	abbrev	Kernel.core.str.error.Utf8Error.Insts.CoreFmtDebug	public
 Kernel.Funs	abbrev	Kernel.declaration.Constructor.Insts.CoreCloneClone	public
@@ -293,10 +294,11 @@ Kernel.Funs	abbrev	Kernel.inductive.check_block_literals.closure.Insts.CoreOpsFu
 Kernel.Funs	abbrev	Kernel.inductive.check_block_literals.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndShared1Decl	public
 Kernel.Funs	abbrev	Kernel.inductive.check_block_literals.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0CtorShared1Decl	public
 Kernel.Funs	abbrev	Kernel.inductive.check_block_literals.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0CtorShared1Decl	public
-Kernel.Funs	abbrev	Kernel.inductive.check_block_with_store.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndBool	public
-Kernel.Funs	abbrev	Kernel.inductive.check_block_with_store.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndBool	public
-Kernel.Funs	abbrev	Kernel.inductive.check_block_with_store.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic	public
-Kernel.Funs	abbrev	Kernel.inductive.check_block_with_store.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic	public
+Kernel.Funs	abbrev	Kernel.inductive.check_block_with_store.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ResultOptionTupleVecDeclBoolBoolUsizeU32VecU32ErrorDiagnosticBool	public
+Kernel.Funs	abbrev	Kernel.inductive.check_block_with_store.closure_2.Insts.CoreOpsFunctionFnMutTupleShared0IndBool	public
+Kernel.Funs	abbrev	Kernel.inductive.check_block_with_store.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared0IndBool	public
+Kernel.Funs	abbrev	Kernel.inductive.check_block_with_store.closure_3.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic	public
+Kernel.Funs	abbrev	Kernel.inductive.check_block_with_store.closure_4.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic	public
 Kernel.Funs	abbrev	Kernel.inductive.check_ctor.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticString	public
 Kernel.Funs	abbrev	Kernel.inductive.check_ctor_param_domains.closure.Insts.CoreOpsFunctionFnMutTupleMut4CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic	public
 Kernel.Funs	abbrev	Kernel.inductive.check_ctor_param_domains.closure.Insts.CoreOpsFunctionFnOnceTupleMut4CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic	public
@@ -317,6 +319,7 @@ Kernel.Funs	abbrev	Kernel.inductive.dependencies.DependencyWalk.expressions	publ
 Kernel.Funs	abbrev	Kernel.inductive.dependencies.DependencyWalk.expressions_resolving	public
 Kernel.Funs	abbrev	Kernel.inductive.dependencies.append_known_names	public
 Kernel.Funs	abbrev	Kernel.inductive.dependencies.record_known_names	public
+Kernel.Funs	abbrev	Kernel.inductive.expose_step	public
 Kernel.Funs	abbrev	Kernel.inductive.find_nested_key	public
 Kernel.Funs	abbrev	Kernel.inductive.fresh_universe.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool	public
 Kernel.Funs	abbrev	Kernel.inductive.fresh_universe.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool	public
@@ -904,7 +907,6 @@ Kernel.Funs	def	Kernel.check.Checker.whnf	public
 Kernel.Funs	def	Kernel.check.Checker.with_safety	public
 Kernel.Funs	def	Kernel.check.check_declaration	public
 Kernel.Funs	def	Kernel.check.check_declaration_loop	public
-Kernel.Funs	def	Kernel.check.check_declaration_loop.mutual	public
 Kernel.Funs	def	Kernel.check.check_typed	public
 Kernel.Funs	def	Kernel.check.check_typed.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once	public
 Kernel.Funs	def	Kernel.check.declaration_error	public
@@ -1011,6 +1013,7 @@ Kernel.Funs	def	Kernel.env.CompactNameIntern.hash_num	public
 Kernel.Funs	def	Kernel.env.CompactNameIntern.hash_str	public
 Kernel.Funs	def	Kernel.env.CompactNameIntern.insert_raw	public
 Kernel.Funs	def	Kernel.env.CompactNameIntern.insert_raw_loop	public
+Kernel.Funs	def	Kernel.env.CompactNameIntern.with_capacity	public
 Kernel.Funs	def	Kernel.env.Decl.Insts.CoreCloneClone.clone	public
 Kernel.Funs	def	Kernel.env.DeclMeta.Insts.CoreCloneClone.clone	public
 Kernel.Funs	def	Kernel.env.DeclMeta.Insts.CoreDefaultDefault.default	public
@@ -1066,6 +1069,10 @@ Kernel.Funs	def	Kernel.env.Environment.replace_prefix.mutual	public
 Kernel.Funs	def	Kernel.env.Environment.replace_view_declaration	public
 Kernel.Funs	def	Kernel.env.Environment.restore_decls	public
 Kernel.Funs	def	Kernel.env.Environment.retire_snapshot	public
+Kernel.Funs	def	Kernel.env.Environment.rewind_package_names	public
+Kernel.Funs	def	Kernel.env.Environment.rewind_package_names_loop0	public
+Kernel.Funs	def	Kernel.env.Environment.rewind_package_names_loop1	public
+Kernel.Funs	def	Kernel.env.Environment.rewind_package_names_loop1.mutual	public
 Kernel.Funs	def	Kernel.env.Environment.rollback_transaction	public
 Kernel.Funs	def	Kernel.env.Environment.save_decls	public
 Kernel.Funs	def	Kernel.env.Environment.snapshot_for_checking	public
@@ -1454,10 +1461,12 @@ Kernel.Funs	def	Kernel.inductive.check_block_literals_loop1	public
 Kernel.Funs	def	Kernel.inductive.check_block_literals_loop1_loop0	public
 Kernel.Funs	def	Kernel.inductive.check_block_literals_loop1_loop0.mutual	public
 Kernel.Funs	def	Kernel.inductive.check_block_with_store	public
-Kernel.Funs	def	Kernel.inductive.check_block_with_store.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndBool.call_mut	public
-Kernel.Funs	def	Kernel.inductive.check_block_with_store.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndBool.call_once	public
-Kernel.Funs	def	Kernel.inductive.check_block_with_store.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once	public
-Kernel.Funs	def	Kernel.inductive.check_block_with_store.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once	public
+Kernel.Funs	def	Kernel.inductive.check_block_with_store.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ResultOptionTupleVecDeclBoolBoolUsizeU32VecU32ErrorDiagnosticBool.call_once	public
+Kernel.Funs	def	Kernel.inductive.check_block_with_store.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6InputResultOptionTupleVecDeclBoolBoolUsizeU32VecU32ErrorDiagnostic.call_once	public
+Kernel.Funs	def	Kernel.inductive.check_block_with_store.closure_2.Insts.CoreOpsFunctionFnMutTupleShared0IndBool.call_mut	public
+Kernel.Funs	def	Kernel.inductive.check_block_with_store.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared0IndBool.call_once	public
+Kernel.Funs	def	Kernel.inductive.check_block_with_store.closure_3.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once	public
+Kernel.Funs	def	Kernel.inductive.check_block_with_store.closure_4.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once	public
 Kernel.Funs	def	Kernel.inductive.check_block_with_store_loop	public
 Kernel.Funs	def	Kernel.inductive.check_computation_rules	public
 Kernel.Funs	def	Kernel.inductive.check_computation_rules_loop	public
@@ -1570,6 +1579,8 @@ Kernel.Funs	def	Kernel.inductive.dependencies.resolve	public
 Kernel.Funs	def	Kernel.inductive.dependencies.resolve_known_name	public
 Kernel.Funs	def	Kernel.inductive.eliminates_only_into_prop	public
 Kernel.Funs	def	Kernel.inductive.expose_head	public
+Kernel.Funs	def	Kernel.inductive.expose_step_loop0	public
+Kernel.Funs	def	Kernel.inductive.expose_step_loop0_loop0	public
 Kernel.Funs	def	Kernel.inductive.find_nested_key_loop	public
 Kernel.Funs	def	Kernel.inductive.fresh_universe	public
 Kernel.Funs	def	Kernel.inductive.fresh_universe.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut	public
@@ -1684,6 +1695,7 @@ Kernel.Funs	def	Kernel.inductive.positive.closure.Insts.CoreOpsFunctionFnMutTupl
 Kernel.Funs	def	Kernel.inductive.positive.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndU32.call_once	public
 Kernel.Funs	def	Kernel.inductive.positive_loop	public
 Kernel.Funs	def	Kernel.inductive.positive_loop.mutual	public
+Kernel.Funs	def	Kernel.inductive.projected_field	public
 Kernel.Funs	def	Kernel.inductive.recursive_argument.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizeVecU32PairU32VecU32.call_once	public
 Kernel.Funs	def	Kernel.inductive.recursive_argument_loop	public
 Kernel.Funs	def	Kernel.inductive.recursor_declarations	public
@@ -1816,6 +1828,8 @@ Kernel.Funs	def	Kernel.limits.Budget.spent	public
 Kernel.Funs	def	Kernel.limits.Budget.stop	public
 Kernel.Funs	def	Kernel.limits.Budget.unlimited	public
 Kernel.Funs	def	Kernel.limits.Config.DEFAULT	public
+Kernel.Funs	def	Kernel.limits.Config.impl.scoped	public
+Kernel.Funs	def	Kernel.limits.Config.replay	public
 Kernel.Funs	def	Kernel.limits.DEFAULT_NAT_MAX_SIZE	public
 Kernel.Funs	def	Kernel.limits.Limits.impl.max_rec_depth	public
 Kernel.Funs	def	Kernel.limits.exceeded	public
@@ -2250,6 +2264,7 @@ Kernel.Funs	def	Kernel.nbe.Engine.native_count	public
 Kernel.Funs	def	Kernel.nbe.Engine.native_on_demand	public
 Kernel.Funs	def	Kernel.nbe.Engine.native_operands.closure.Insts.CoreOpsFunctionFnOnceTupleBigUintPairBigUintBigUint.call_once	public
 Kernel.Funs	def	Kernel.nbe.Engine.native_operands_open	public
+Kernel.Funs	def	Kernel.nbe.Engine.native_range	public
 Kernel.Funs	def	Kernel.nbe.Engine.neutral_apply	public
 Kernel.Funs	def	Kernel.nbe.Engine.neutral_apply_head	public
 Kernel.Funs	def	Kernel.nbe.Engine.neutral_apply_head_inner	public
@@ -2279,6 +2294,7 @@ Kernel.Funs	def	Kernel.nbe.Engine.new.closure_1.Insts.CoreOpsFunctionFnOnceTuple
 Kernel.Funs	def	Kernel.nbe.Engine.new.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared1CheckingCacheOptionShared2SliceDeclMeta.call_once	public
 Kernel.Funs	def	Kernel.nbe.Engine.observe_whnf_open	public
 Kernel.Funs	def	Kernel.nbe.Engine.oversized_nat	public
+Kernel.Funs	def	Kernel.nbe.Engine.oversized_result	public
 Kernel.Funs	def	Kernel.nbe.Engine.pi_apply_open	public
 Kernel.Funs	def	Kernel.nbe.Engine.pi_domain_open	public
 Kernel.Funs	def	Kernel.nbe.Engine.pi_uses_binder	public
@@ -2314,6 +2330,7 @@ Kernel.Funs	def	Kernel.nbe.Engine.quote.closure.Insts.CoreOpsFunctionFnOnceTuple
 Kernel.Funs	def	Kernel.nbe.Engine.quote.mutual	public
 Kernel.Funs	def	Kernel.nbe.Engine.read_back	public
 Kernel.Funs	def	Kernel.nbe.Engine.read_word	public
+Kernel.Funs	def	Kernel.nbe.Engine.retry_argument_open	public
 Kernel.Funs	def	Kernel.nbe.Engine.same_closure	public
 Kernel.Funs	def	Kernel.nbe.Engine.same_family_instance_loop_open	public
 Kernel.Funs	def	Kernel.nbe.Engine.same_family_instance_open	public
@@ -2322,6 +2339,7 @@ Kernel.Funs	def	Kernel.nbe.Engine.same_opaque_atom_loop	public
 Kernel.Funs	def	Kernel.nbe.Engine.scan_step	public
 Kernel.Funs	def	Kernel.nbe.Engine.scan_word	public
 Kernel.Funs	def	Kernel.nbe.Engine.scan_word_loop	public
+Kernel.Funs	def	Kernel.nbe.Engine.scoped_spines_open	public
 Kernel.Funs	def	Kernel.nbe.Engine.signature_open	public
 Kernel.Funs	def	Kernel.nbe.Engine.sort	public
 Kernel.Funs	def	Kernel.nbe.Engine.sort_level	public
@@ -2895,12 +2913,14 @@ Kernel.Funs	def	Kernel.parse.IndexMap.rollback_loop0.mutual	public
 Kernel.Funs	def	Kernel.parse.IndexMap.rollback_loop1	public
 Kernel.Funs	def	Kernel.parse.IndexMap.rollback_loop1.mutual	public
 Kernel.Funs	def	Kernel.parse.IndexUndo.Insts.CoreDefaultDefault.default	public
+Kernel.Funs	def	Kernel.parse.Input.append_node	public
 Kernel.Funs	def	Kernel.parse.Input.bind_checkers	public
 Kernel.Funs	def	Kernel.parse.Input.check_closed	public
 Kernel.Funs	def	Kernel.parse.Input.check_dependencies	public
 Kernel.Funs	def	Kernel.parse.Input.check_dependencies_loop_loop	public
 Kernel.Funs	def	Kernel.parse.Input.check_dependencies_monotonic	public
 Kernel.Funs	def	Kernel.parse.Input.check_dependencies_monotonic_loop_loop	public
+Kernel.Funs	def	Kernel.parse.Input.check_node_name	public
 Kernel.Funs	def	Kernel.parse.Input.check_queued_with_order	public
 Kernel.Funs	def	Kernel.parse.Input.check_queued_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleMut2InputResultTupleErrorDiagnostic.call_once	public
 Kernel.Funs	def	Kernel.parse.Input.check_string_literals	public
@@ -2939,7 +2959,6 @@ Kernel.Funs	def	Kernel.parse.Input.get_decl	public
 Kernel.Funs	def	Kernel.parse.Input.get_level	public
 Kernel.Funs	def	Kernel.parse.Input.get_node	public
 Kernel.Funs	def	Kernel.parse.Input.guarded	public
-Kernel.Funs	def	Kernel.parse.Input.guarded0TupleBoolBoolU32VecU32VecDeclgenerate_nestedclosure_1	public
 Kernel.Funs	def	Kernel.parse.Input.in_root_view	public
 Kernel.Funs	def	Kernel.parse.Input.in_root_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once	public
 Kernel.Funs	def	Kernel.parse.Input.insert_decl	public
@@ -3014,7 +3033,8 @@ Kernel.Funs	def	Kernel.parse.Input.term_counts	public
 Kernel.Funs	def	Kernel.parse.Input.thaw_views	public
 Kernel.Funs	def	Kernel.parse.Input.typed_theorem	public
 Kernel.Funs	def	Kernel.parse.Input.visible_operations_loop	public
-Kernel.Funs	def	Kernel.parse.Input.with_saved_decls0TupleBoolBoolU32VecU32VecDeclgenerate_nestedclosure_1	public
+Kernel.Funs	def	Kernel.parse.Input.with_saved_decls0OptionTupleVecDeclBoolBoolUsizeU32VecU32T0check_block_with_storeclosure_1	public
+Kernel.Funs	def	Kernel.parse.Input.with_saved_decls0TupleBoolBoolU32VecU32VecDeclT0generate_nestedclosure_1	public
 Kernel.Funs	def	Kernel.parse.LEVEL_MASK_OVERFLOW	public
 Kernel.Funs	def	Kernel.parse.LOCAL_CHUNK	public
 Kernel.Funs	def	Kernel.parse.REORDER_MIN_JOBS	public
@@ -3309,7 +3329,6 @@ Kernel.Funs	def	Kernel.parse.query.Input.query'	public
 Kernel.Funs	def	Kernel.parse.query.Input.query_loop0	public
 Kernel.Funs	def	Kernel.parse.query.Input.query_loop0.mutual	public
 Kernel.Funs	def	Kernel.parse.query.Input.query_loop0_loop0	public
-Kernel.Funs	def	Kernel.parse.query.Input.query_loop0_loop0.mutual	public
 Kernel.Funs	def	Kernel.parse.query.Input.whnf_under	public
 Kernel.Funs	def	Kernel.parse.query.answer	public
 Kernel.Funs	def	Kernel.parse.query.check_levels	public
@@ -3626,6 +3645,7 @@ Kernel.Funs	def	Kernel.scope_backend.Storage.frozen_bases	public
 Kernel.Funs	def	Kernel.scope_backend.Storage.has_free_at	public
 Kernel.Funs	def	Kernel.scope_backend.Storage.image_prefix_all	public
 Kernel.Funs	def	Kernel.scope_backend.Storage.image_prefix_all.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcHintIndexBool.call_once	public
+Kernel.Funs	def	Kernel.scope_backend.Storage.import	public
 Kernel.Funs	def	Kernel.scope_backend.Storage.intern_binary	public
 Kernel.Funs	def	Kernel.scope_backend.Storage.intern_binary_loop0	public
 Kernel.Funs	def	Kernel.scope_backend.Storage.intern_binary_loop0_loop0	public
@@ -4136,6 +4156,7 @@ Kernel.Funs	def	Kernel.term.Terms.fork_leased	public
 Kernel.Funs	def	Kernel.term.Terms.freeze	public
 Kernel.Funs	def	Kernel.term.Terms.frozen	public
 Kernel.Funs	def	Kernel.term.Terms.head_arity	public
+Kernel.Funs	def	Kernel.term.Terms.import_node_with_hints	public
 Kernel.Funs	def	Kernel.term.Terms.instantiate_levels	public
 Kernel.Funs	def	Kernel.term.Terms.instantiate_levels.go	public
 Kernel.Funs	def	Kernel.term.Terms.instantiate_levels.go.mutual	public
@@ -4492,6 +4513,7 @@ Kernel.Types	abbrev	Kernel.inductive.check_block_closed.closure	public
 Kernel.Types	abbrev	Kernel.inductive.check_block_closed.closure_1	public
 Kernel.Types	abbrev	Kernel.inductive.check_block_literals.closure	public
 Kernel.Types	abbrev	Kernel.inductive.check_block_literals.closure_1	public
+Kernel.Types	abbrev	Kernel.inductive.check_block_with_store.closure	public
 Kernel.Types	abbrev	Kernel.inductive.check_recursor_names.closure	public
 Kernel.Types	abbrev	Kernel.inductive.computed_head.closure	public
 Kernel.Types	abbrev	Kernel.inductive.ctor_fields.closure	public
@@ -4911,6 +4933,10 @@ Kernel.Types	constructor	Kernel.nbe.Native.Recorded	public
 Kernel.Types	constructor	Kernel.nbe.Pi.Closure	public
 Kernel.Types	constructor	Kernel.nbe.Pi.Term	public
 Kernel.Types	constructor	Kernel.nbe.Pi.Value	public
+Kernel.Types	constructor	Kernel.nbe.ProbeAbort.Cycle	public
+Kernel.Types	constructor	Kernel.nbe.ProbeAbort.NativeRange	public
+Kernel.Types	constructor	Kernel.nbe.ProbeAbort.NestedRefusal	public
+Kernel.Types	constructor	Kernel.nbe.ProbeAbort.Refused	public
 Kernel.Types	constructor	Kernel.nbe.PrunedCache.mk	public
 Kernel.Types	constructor	Kernel.nbe.PrunedSlot.mk	public
 Kernel.Types	constructor	Kernel.nbe.Signature.mk	public
@@ -4920,6 +4946,7 @@ Kernel.Types	constructor	Kernel.nbe.SpineSearch.Bounded	public
 Kernel.Types	constructor	Kernel.nbe.SpineSearch.Exhausted	public
 Kernel.Types	constructor	Kernel.nbe.SpineSearch.Full	public
 Kernel.Types	constructor	Kernel.nbe.SpineSearch.Pooled	public
+Kernel.Types	constructor	Kernel.nbe.SpineSearch.Scoped	public
 Kernel.Types	constructor	Kernel.nbe.Step.Done	public
 Kernel.Types	constructor	Kernel.nbe.Step.Next	public
 Kernel.Types	constructor	Kernel.nbe.Step.Unfolded	public
@@ -5183,9 +5210,10 @@ Kernel.Types	def	Kernel.inductive.Gadgets.find.closure	public
 Kernel.Types	def	Kernel.inductive.Nested.replace_uncached.closure	public
 Kernel.Types	def	Kernel.inductive.Nested.replace_uncached.closure_2	public
 Kernel.Types	def	Kernel.inductive.RecursorApp.check_rule.closure	public
-Kernel.Types	def	Kernel.inductive.check_block_with_store.closure	public
 Kernel.Types	def	Kernel.inductive.check_block_with_store.closure_1	public
 Kernel.Types	def	Kernel.inductive.check_block_with_store.closure_2	public
+Kernel.Types	def	Kernel.inductive.check_block_with_store.closure_3	public
+Kernel.Types	def	Kernel.inductive.check_block_with_store.closure_4	public
 Kernel.Types	def	Kernel.inductive.check_ctor.closure	public
 Kernel.Types	def	Kernel.inductive.check_ctor.closure_1	public
 Kernel.Types	def	Kernel.inductive.check_ctor_param_domains.closure	public
@@ -5479,6 +5507,8 @@ Kernel.Types	field	Kernel.limits.Budget.cancel	public
 Kernel.Types	field	Kernel.limits.Budget.left	public
 Kernel.Types	field	Kernel.limits.Budget.reached	public
 Kernel.Types	field	Kernel.limits.Config.nat_max_size	public
+Kernel.Types	field	Kernel.limits.Config.rules	public
+Kernel.Types	field	Kernel.limits.Config.scoped	public
 Kernel.Types	field	Kernel.limits.Limits.cancel	public
 Kernel.Types	field	Kernel.limits.Limits.config	public
 Kernel.Types	field	Kernel.limits.Limits.heartbeats	public
@@ -5622,6 +5652,7 @@ Kernel.Types	field	Kernel.nbe.Store.const_types	public
 Kernel.Types	field	Kernel.nbe.Store.consts	public
 Kernel.Types	field	Kernel.nbe.Store.context	public
 Kernel.Types	field	Kernel.nbe.Store.discarded_peak	public
+Kernel.Types	field	Kernel.nbe.Store.diverged	public
 Kernel.Types	field	Kernel.nbe.Store.envs	public
 Kernel.Types	field	Kernel.nbe.Store.equal	public
 Kernel.Types	field	Kernel.nbe.Store.eval	public
@@ -6299,6 +6330,7 @@ Kernel.Types	inductive	Kernel.nbe.LookupErr	public
 Kernel.Types	inductive	Kernel.nbe.Mismatch	public
 Kernel.Types	inductive	Kernel.nbe.Native	public
 Kernel.Types	inductive	Kernel.nbe.Pi	public
+Kernel.Types	inductive	Kernel.nbe.ProbeAbort	public
 Kernel.Types	inductive	Kernel.nbe.PrunedCache	public
 Kernel.Types	inductive	Kernel.nbe.PrunedSlot	public
 Kernel.Types	inductive	Kernel.nbe.Signature	public
@@ -6894,6 +6926,7 @@ KernelModel.Std	def	core.option.OptionShared0T.cloned	public
 KernelModel.Std	def	core.option.OptionShared0T.copied	public
 KernelModel.Std	def	core.result.Result.as_ref	public
 KernelModel.Std	def	core.result.Result.is_err	public
+KernelModel.Std	def	core.result.Result.is_ok.Insts.CoreOpsFunctionFnOnceTupleShared0ResultBool.call_once	public
 KernelModel.Std	def	core.result.Result.is_ok_and	public
 KernelModel.Std	def	core.result.Result.map	public
 KernelModel.Std	def	core.result.Result.ok	public
@@ -7005,6 +7038,7 @@ Layered.MultiProcessTheorem	import	Layered.Stateful.DagSim	-
 Layered.MultiProcessTheorem	import	LeapRefinement.Statement.BuildPremises	-
 Layered.MultiProcessTheorem	import	LeapRefinement.Statement.MultiProcessSoundness	-
 Layered.MultiProcessTheorem	theorem	Leap.Statement.MultiProcess.kernel_consistent	public
+Layered.MultiProcessTheorem	theorem	Leap.Statement.MultiProcess.kernel_constant_prefix_typing	public
 Layered.MultiProcessTheorem	theorem	Leap.Statement.MultiProcess.kernel_sound	public
 LeapRefinement.Decode	def	Leap.EndStatement.UniverseArgs.toList	public
 LeapRefinement.Decode	def	Leap.EndStatement.strToUTF8?	public
@@ -7286,6 +7320,7 @@ LeapRefinement.Host.Generated.Bodies.L000	def	Leap.Host.Generated.Body.Kernel.en
 LeapRefinement.Host.Generated.Bodies.L000	def	Leap.Host.Generated.Body.Kernel.env.Environment.record_new_name	public
 LeapRefinement.Host.Generated.Bodies.L000	def	Leap.Host.Generated.Body.Kernel.env.Environment.recursor_family	public
 LeapRefinement.Host.Generated.Bodies.L000	def	Leap.Host.Generated.Body.Kernel.env.Environment.replace_view_declaration	public
+LeapRefinement.Host.Generated.Bodies.L000	def	Leap.Host.Generated.Body.Kernel.env.Environment.rewind_package_names_loop0	public
 LeapRefinement.Host.Generated.Bodies.L000	def	Leap.Host.Generated.Body.Kernel.env.Environment.rollback_transaction	public
 LeapRefinement.Host.Generated.Bodies.L000	def	Leap.Host.Generated.Body.Kernel.env.Environment.save_decls	public
 LeapRefinement.Host.Generated.Bodies.L000	def	Leap.Host.Generated.Body.Kernel.env.Environment.snapshot_for_checking	public
@@ -7515,6 +7550,7 @@ LeapRefinement.Host.Generated.Bodies.L000	def	Leap.Host.Generated.Body.Kernel.st
 LeapRefinement.Host.Generated.Bodies.L000	def	Leap.Host.Generated.Body.Kernel.storage.Map.insert.i4217912126	public
 LeapRefinement.Host.Generated.Bodies.L000	def	Leap.Host.Generated.Body.Kernel.storage.Map.insert.i98388396	public
 LeapRefinement.Host.Generated.Bodies.L000	def	Leap.Host.Generated.Body.Kernel.storage.Map.insert_if_absent.i4220855287	public
+LeapRefinement.Host.Generated.Bodies.L000	def	Leap.Host.Generated.Body.Kernel.storage.Map.remove.i2353339105	public
 LeapRefinement.Host.Generated.Bodies.L000	def	Leap.Host.Generated.Body.Kernel.storage.Map.remove.i3613161407	public
 LeapRefinement.Host.Generated.Bodies.L000	def	Leap.Host.Generated.Body.Kernel.storage.Map.remove.i3831448445	public
 LeapRefinement.Host.Generated.Bodies.L000	def	Leap.Host.Generated.Body.Kernel.storage.Map.remove.i3869475355	public
@@ -7775,6 +7811,7 @@ LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.en
 LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.env.Environment.insert_arc	public
 LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.env.Environment.intern_name_in	public
 LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.env.Environment.num_name_in_loop	public
+LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.env.Environment.rewind_package_names	public
 LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.env.Environment.str_name_in_loop	public
 LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.env.Environment.taken	public
 LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.error.duplicate_mutual	public
@@ -8268,6 +8305,7 @@ LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.in
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.inductive.params_within_loop	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.inductive.pi_arity	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.inductive.pi_arity_loop	public
+LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.inductive.projected_field	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.inductive.reject_block_nested_names	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.inductive.reject_block_nested_names_loop	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.inductive.reject_nested_names	public
@@ -8661,6 +8699,7 @@ LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.in
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.inductive.declare_checked_inductives	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.inductive.declare_constructors	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.inductive.declare_inductives	public
+LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.inductive.expose_step_loop0_loop0	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.inductive.find_nested_key	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.inductive.ind_app	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.inductive.may_have_nested	public
@@ -8826,11 +8865,13 @@ LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nb
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.proof_only_structure_loop.member	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.quot.member	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.read_word	public
+LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.retry_argument.member	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.same_family_instance.member	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.same_family_instance_loop.member	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.same_head	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.same_opaque_atom	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.same_opaque_atom_loop	public
+LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.scoped_spines.member	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.signature.member	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.sort_level	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.sort_level.member	public
@@ -8891,6 +8932,7 @@ LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nb
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nbe.string_schema.matches_schema.closure_12.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nbe.string_schema.matches_schema.closure_12.closure_1.closure_1'.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.nbe.string_schema.supported	public
+LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.Input.append_node	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.Input.check_dependencies_loop_loop	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.Input.check_dependencies_monotonic_loop_loop	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.parse.Input.check_string_literals_loop	public
@@ -8937,6 +8979,7 @@ LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.sc
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.scope_backend.Storage.close	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.scope_backend.Storage.construct	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.scope_backend.Storage.construct_artifact	public
+LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.scope_backend.Storage.import	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.scope_backend.Storage.intern_binary	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.scope_backend.Storage.intern_binary_loop0	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.scope_backend.Storage.intern_bound	public
@@ -8960,6 +9003,7 @@ LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.te
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.term.Terms.apps	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.term.Terms.apps_loop	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.term.Terms.constant	public
+LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.term.Terms.import_node_with_hints	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.term.Terms.instantiate_levels	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.term.Terms.instantiate_levels.go	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.term.Terms.instantiate_levels.subst_levels	public
@@ -9077,8 +9121,8 @@ LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.in
 LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.check_block_literals_loop0	public
 LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.check_block_literals_loop1	public
 LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.check_block_literals_loop1_loop0	public
-LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.check_block_with_store.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once	public
-LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.check_block_with_store.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once	public
+LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.check_block_with_store.closure_3.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once	public
+LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.check_block_with_store.closure_4.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once	public
 LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.check_ctor	public
 LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.check_ctor.closure.Insts.CoreOpsFunctionFnMutTupleMut13CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut	public
 LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.check_ctor_param_domains	public
@@ -9095,6 +9139,8 @@ LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.in
 LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.ctor_fields.closure_1.Insts.CoreOpsFunctionFnMutTupleMut1CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut	public
 LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.eliminates_only_into_prop	public
 LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.expose_head	public
+LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.expose_step	public
+LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.expose_step_loop0	public
 LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.generate.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once	public
 LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.generate_auxiliary.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once	public
 LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.generate_auxiliary.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once	public
@@ -9332,6 +9378,7 @@ LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.in
 LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.inductive.add_typed_loop0	public
 LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.inductive.check_block	public
 LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.inductive.check_block_with_store	public
+LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.inductive.check_block_with_store.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6InputResultOptionTupleVecDeclBoolBoolUsizeU32VecU32ErrorDiagnostic.call_once	public
 LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.inductive.check_computation_rules	public
 LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.inductive.check_computation_rules_loop	public
 LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.inductive.generate	public
@@ -9352,11 +9399,11 @@ LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.pa
 LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.parse.Input.flush	public
 LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.parse.Input.flush_with_order	public
 LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.parse.Input.guarded.i1379490956	public
-LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.parse.Input.guarded0TupleBoolBoolU32VecU32VecDeclgenerate_nestedclosure_1	public
 LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.parse.Input.recheck	public
 LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.parse.Input.settle_batch	public
 LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.parse.Input.take_package_store	public
-LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.parse.Input.with_saved_decls0TupleBoolBoolU32VecU32VecDeclgenerate_nestedclosure_1	public
+LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.parse.Input.with_saved_decls0OptionTupleVecDeclBoolBoolUsizeU32VecU32T0check_block_with_storeclosure_1.i1157040076	public
+LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.parse.Input.with_saved_decls0TupleBoolBoolU32VecU32VecDeclT0generate_nestedclosure_1.i4249123745	public
 LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.parse.Work.run	public
 LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.parse.artifact.Input.begin_module_artifact	public
 LeapRefinement.Host.Generated.Bodies.L032	def	Leap.Host.Generated.Body.Kernel.parse.artifact.Input.commit_artifact_checkpoint	public
@@ -9580,6 +9627,7 @@ LeapRefinement.Host.Generated.Recovers.L004	theorem	Leap.Host.Generated.Body.Ker
 LeapRefinement.Host.Generated.Recovers.L004	theorem	Leap.Host.Generated.Body.Kernel.parse.Input.release_checking_memory.recovers	public
 LeapRefinement.Host.Generated.Recovers.L004	theorem	Leap.Host.Generated.Body.Kernel.parse.views.Input.declaration_name.recovers	public
 LeapRefinement.Host.Generated.Recovers.L004	theorem	Leap.Host.Generated.Body.Kernel.parse.views.Input.display_name.recovers	public
+LeapRefinement.Host.Generated.Recovers.L008	theorem	Leap.Host.Generated.Body.Kernel.parse.Input.append_node.recovers	public
 LeapRefinement.Host.Generated.Recovers.L008	theorem	Leap.Host.Generated.Body.Kernel.parse.Input.node.recovers	public
 LeapRefinement.Host.Generated.Recovers.L032	theorem	Leap.Host.Generated.Body.Kernel.declaration.Input.declare.recovers	public
 LeapRefinement.Host.Generated.Recovers.L032	theorem	Leap.Host.Generated.Body.Kernel.parse.Input.flush.recovers	public
@@ -9991,6 +10039,7 @@ LeapRefinement.Statement.AnswerHolds	def	Leap.Statement.peelPis	public
 LeapRefinement.Statement.AnswerHolds	inductive	Leap.Statement.LocalContextWF	public
 LeapRefinement.Statement.AnswerHolds	inductive	Leap.Statement.PeelTeleReads	public
 LeapRefinement.Statement.AnswerHolds	inductive	Leap.Statement.ReturnedDomainsMatch	public
+LeapRefinement.Statement.BuildPremises	constructor	Leap.Statement.AbiEntry.appendNode	public
 LeapRefinement.Statement.BuildPremises	constructor	Leap.Statement.AbiEntry.beginModuleArtifact	public
 LeapRefinement.Statement.BuildPremises	constructor	Leap.Statement.AbiEntry.bindCheckers	public
 LeapRefinement.Statement.BuildPremises	constructor	Leap.Statement.AbiEntry.checkerPool	public
@@ -10147,6 +10196,7 @@ LeapRefinement.Statement.KernelAPI	abbrev	Leap.Statement.KernelError	public
 LeapRefinement.Statement.KernelAPI	abbrev	Leap.Statement.NonZeroUsize	public
 LeapRefinement.Statement.KernelAPI	abbrev	Leap.Statement.TokenId	public
 LeapRefinement.Statement.KernelAPI	abbrev	Leap.Statement.Transcript	public
+LeapRefinement.Statement.KernelAPI	constructor	Leap.Statement.Call.appendNode	public
 LeapRefinement.Statement.KernelAPI	constructor	Leap.Statement.Call.checkpoint	public
 LeapRefinement.Statement.KernelAPI	constructor	Leap.Statement.Call.commitCheckpoint	public
 LeapRefinement.Statement.KernelAPI	constructor	Leap.Statement.Call.declare	public
@@ -10503,11 +10553,14 @@ LeapRefinement.Statement.Runs	def	Leap.Statement.Runs	public
 LeapRefinement.Statement.Soundness	constructor	Leap.Statement.InterpretedEnv.mk	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.AdmitsAcceptingAndRejectingRuns	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.Consistent	public
+LeapRefinement.Statement.Soundness	def	Leap.Statement.ConstantPrefixTyping	public
+LeapRefinement.Statement.Soundness	def	Leap.Statement.ConstantTypedBefore	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.Decl.declaresRec	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.DependencyClosed	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.HasSetModel	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.StandardAxioms	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.SubenvConsistent	public
+LeapRefinement.Statement.Soundness	def	Leap.Statement.TypedBefore	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.app2	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.app3	public
 LeapRefinement.Statement.Soundness	def	Leap.Statement.cTerm	public

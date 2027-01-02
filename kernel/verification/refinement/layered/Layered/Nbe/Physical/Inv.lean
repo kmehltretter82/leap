@@ -1502,14 +1502,14 @@ theorem Inv.of_heartbeat {W G Δ} {en en' : nbe.Engine}
 
 /-- The accounting fields carry no slot readings. Publication of support entries
 requires their own readings and is confined to the base outside trials. -/
-theorem Inv.setSupport {W G Δ} {en : nbe.Engine} (hinv : Inv W G Δ en)
-    (state : Option nbe.wide.WideReads) (usage : nbe.wide.Usage) (mark : Bool)
+private theorem Inv.setSupportMode {W G Δ} {en : nbe.Engine} (hinv : Inv W G Δ en)
+    (state : Option nbe.wide.WideReads) (usage : nbe.wide.Usage) (mark : Bool) (diverged : Bool)
     (budget : limits.Budget) (valid : WideCacheOK W G (EngineRd en) state)
     (whereOK : state = en.s.wide ∨ en.region = none ∧ en.first_trial_env = nbe.NONE) :
     EnginePost W G Δ en { en with budget := budget, s := { en.s with
-      wide := state, support := usage, speculative := mark } } G := by
+      wide := state, support := usage, speculative := mark, diverged := diverged } } G := by
   let out := { en with budget := budget, s := { en.s with
-    wide := state, support := usage, speculative := mark } }
+    wide := state, support := usage, speculative := mark, diverged := diverged } }
   have hx : StoreExtends (EngineRd en) (EngineRd out) :=
     StoreExtends.of_same_arenas rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
   have cache : CacheOK W G (EngineRd out) :=
@@ -1549,6 +1549,19 @@ theorem Inv.setSupport {W G Δ} {en : nbe.Engine} (hinv : Inv W G Δ en)
       trialEvals := trialEvals_mono hinv.trialEvals hx (.refl _ _) rfl
       spinesPos := hinv.spinesPos
       extra := hinv.extra.mono hx (.refl _ _) }
+
+theorem Inv.setSupport {W G Δ} {en : nbe.Engine} (hinv : Inv W G Δ en)
+    (state : Option nbe.wide.WideReads) (usage : nbe.wide.Usage) (mark : Bool)
+    (budget : limits.Budget) (valid : WideCacheOK W G (EngineRd en) state)
+    (whereOK : state = en.s.wide ∨ en.region = none ∧ en.first_trial_env = nbe.NONE) :
+    EnginePost W G Δ en { en with budget := budget, s := { en.s with
+      wide := state, support := usage, speculative := mark } } G :=
+  hinv.setSupportMode state usage mark en.s.diverged budget valid whereOK
+
+theorem Inv.setDiverged {W G Δ} {en : nbe.Engine} (hinv : Inv W G Δ en) :
+    EnginePost W G Δ en { en with s := { en.s with diverged := true } } G :=
+  hinv.setSupportMode en.s.wide en.s.support en.s.speculative true en.budget
+    hinv.cache.wide (.inl rfl)
 
 theorem Inv.setSpeculative {W G Δ} {en : nbe.Engine} (hinv : Inv W G Δ en) :
     EnginePost W G Δ en { en with s := { en.s with speculative := true } } G :=

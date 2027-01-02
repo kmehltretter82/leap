@@ -33,6 +33,7 @@ def sessionArgsOK (P : PagesPred) : (c : Call) → SessionArgs c → Prop
   | .mkNumName .., args => InputOK P args
   | .level .., args => InputOK P args
   | .node .., args => InputOK P args
+  | .appendNode .., args => InputOK P args
   | .declare .., args => InputOK P args
   | .flush .., args => InputOK P args
   | .checkpoint .., args => InputOK P args
@@ -58,6 +59,7 @@ def sessionRetOK (P : PagesPred) :
   | .mkNumName .., _, p => InputOK P p.2
   | .level .., _, p => InputOK P p.2
   | .node .., _, p => InputOK P p.2
+  | .appendNode .., _, p => InputOK P p.2
   | .declare .., _, p => InputOK P p.2
   | .flush .., _, p => InputOK P p.2
   | .commitCheckpoint .., _, p => InputOK P p.2
@@ -98,6 +100,9 @@ theorem sessionEntry_relOK (P : PagesPred) (c : Call) (args : SessionArgs c)
   | node _ e =>
     exact Body.RelOK.weaken (fun _ _ h => h) (fun _ h => h)
       (Leap.Host.PagesRel.Body.Kernel.parse.Input.node P args ha e)
+  | appendNode _ e =>
+    exact Body.RelOK.weaken (fun _ _ h => h) (fun _ h => h)
+      (Leap.Host.PagesRel.Body.Kernel.parse.Input.append_node P args ha e)
   | declare _ d =>
     exact Body.RelOK.weaken (fun _ _ h => h) (fun _ h => h.2)
       (Leap.Host.PagesRel.Body.Kernel.declaration.Input.declare P args ha d)

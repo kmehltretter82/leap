@@ -66,6 +66,7 @@ def pureSessionImpl : (c : Call) → (args : SimpleArgs c) → Implementation (�
   | .mkNumName _ pfx k, inp => (BodyImplementation.mk (Leap.Host.Twin.Body.Kernel.parse.Input.num_name inp pfx k) (Leap.Host.Twin.Body.Kernel.parse.Input.num_name.recovers inp pfx k)).implementation
   | .level _ u, inp => (BodyImplementation.mk (Leap.Host.Twin.Body.Kernel.parse.Input.level inp u) (Leap.Host.Twin.Body.Kernel.parse.Input.level.recovers inp u)).implementation
   | .node _ e, inp => (BodyImplementation.mk (Leap.Host.Twin.Body.Kernel.parse.Input.node inp e) (Leap.Host.Twin.Body.Kernel.parse.Input.node.recovers inp e)).implementation
+  | .appendNode _ e, inp => (BodyImplementation.mk (Leap.Host.Twin.Body.Kernel.parse.Input.append_node inp e) (Leap.Host.Twin.Body.Kernel.parse.Input.append_node.recovers inp e)).implementation
   | .declare _ d, inp => (BodyImplementation.mk (Leap.Host.Twin.Body.Kernel.declaration.Input.declare inp d) (Leap.Host.Twin.Body.Kernel.declaration.Input.declare.recovers inp d)).implementation
   | .flush _, inp => (BodyImplementation.mk (Leap.Host.Twin.Body.Kernel.parse.Input.flush inp) (Leap.Host.Twin.Body.Kernel.parse.Input.flush.recovers inp)).implementation
   | .checkpoint _, inp => (BodyImplementation.mk (Leap.Host.Twin.Body.Kernel.parse.transaction.Input.checkpoint inp) (Leap.Host.Twin.Body.Kernel.parse.transaction.Input.checkpoint.recovers inp)).implementation

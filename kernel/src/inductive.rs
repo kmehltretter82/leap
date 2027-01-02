@@ -433,10 +433,8 @@ fn ind_app(
 /// positively, and none of the `earlier` recursive fields. A recursive field
 /// gives the block application its Π telescope ends in, and the locals of that
 /// telescope after the locals `xs` already opened. A field that is not clean
-/// has its head exposed by source β, ζ and δ steps alone (`expose_head`) and is
-/// tested again before every step, so no reduct read back from evaluation
-/// decides positivity. A head that only an earlier recursor, a projection or a
-/// quotient eliminator would expose is declined as unsupported.
+/// is tested again after each source contraction, including one in a projection
+/// receiver. No reduct read back from evaluation decides positivity.
 fn positive(
     ck: &mut Checker<'_>,
     mut e: Expr,
@@ -453,7 +451,7 @@ fn positive(
         if !occurs && independent(&ck.en.t, e, earlier).is_ok() {
             return Ok(None);
         }
-        if let Some(contractum) = expose_head(ck, e) {
+        if let Some(contractum) = expose_step(ck, e) {
             ck.en.budget.beat()?;
             e = contractum;
             continue;
@@ -485,6 +483,66 @@ fn positive(
         return Err(format!("arg #{} of '{}' contains a non valid occurrence of the datatypes being declared",
             argument.1 + 1, ck.en.env.names()[argument.0 as usize]).into());
     }
+}
+/// One source contraction, possibly under projections. Keep the enclosing
+/// spines so the occurrence and independence tests always see the whole field.
+/// In particular the receiver may mention the block in an unselected field.
+fn expose_step(ck: &mut Checker<'_>, mut e: Expr) -> Option<Expr> {
+    let mut outer = Vec::new();
+    let mut next = loop {
+        if let Some(head) = expose_head(ck, e) {
+            break head;
+        }
+        let (f, _) = ck.en.t.head_arity(e);
+        let NodeView::Proj(owner, index, receiver) = ck.en.t.view_node(f) else {
+            return None;
+        };
+        if let Some(field) = projected_field(&ck.en.t, ck.en.env, owner, index, receiver) {
+            let (_, args) = ck.en.t.spine(e);
+            break ck.en.t.apps(field, &args);
+        }
+        outer.push(e);
+        e = receiver;
+    };
+    while let Some(parent) = outer.pop() {
+        let (f, args) = ck.en.t.spine(parent);
+        let NodeView::Proj(owner, index, _) = ck.en.t.view_node(f) else {
+            return None;
+        };
+        let proj = ck.en.t.node(Node::Proj(owner, index, next));
+        next = ck.en.t.apps(proj, &args);
+    }
+    Some(next)
+}
+
+/// Select a field of a saturated constructor of a data structure. The
+/// constructor spine lists the parameters first, then the fields in order.
+fn projected_field(t: &Terms, env: &Environment, owner: Name, index: u32, receiver: Expr) -> Option<Expr> {
+    let (head, args) = t.spine(receiver);
+    let NodeView::Const(name, _) = t.view_node(head) else {
+        return None;
+    };
+    let ctor = env.decls().get(&name)?;
+    let Kind::Constructor { induct, params, fields } = ctor.kind else {
+        return None;
+    };
+    let i = index as usize;
+    if ctor.unsafe_ || ctor.partial || induct != owner || i >= fields
+        || params > args.len() || args.len() - params != fields
+        || t.const_universe_args(head).len() != ctor.params.len()
+    {
+        return None;
+    }
+    let decl = env.decls().get(&owner)?;
+    let Kind::Inductive { params: np, indices, ref ctors, result, .. } = decl.kind else {
+        return None;
+    };
+    if decl.unsafe_ || decl.partial || decl.params.len() != ctor.params.len()
+        || np != params || indices != 0 || ctors.len() != 1 || ctors[0] != name || !t.positive(result)
+    {
+        return None;
+    }
+    Some(args[params + i])
 }
 /// One source contraction at the head of `e`, its trailing arguments
 /// reapplied: β of a head λ with its first argument, ζ of a head `let` with
@@ -522,8 +580,7 @@ fn expose_head(ck: &mut Checker<'_>, e: Expr) -> Option<Expr> {
     };
     Some(t.apps(head, rest))
 }
-/// Whether the head of `e` is an earlier recursor, a projection or a quotient
-/// eliminator, which a field's head exposure does not compute.
+/// Whether a stuck head could need computation outside source exposure.
 fn computed_head(ck: &Checker<'_>, e: Expr) -> bool {
     let t = &ck.en.t;
     let (f, _) = t.spine(e);
@@ -807,8 +864,30 @@ fn check_block_with_store(
     reject_block_nested_names(input, &inds, &ctors)?;
     let recnames = reserved_recursor_names(input, &names);
     check_recursor_names(input, &recnames, &names, &ctors)?;
-    let (generated, recursive, reflexive, nested, result, index_levels) =
-        generate_nested(input, config, checks, &inds, &ctors, &recnames, &recursors)?;
+    // Generation checks the entire mutual package, including nested
+    // auxiliaries. Keep its writes tentative until all comparisons finish.
+    let mut search = config.scoped();
+    let base = input.t.checkpoint();
+    let names_at_entry = input.env.names().len();
+    let attempt = input.with_saved_decls(
+        |result| matches!(result, Ok(None)),
+        |input| match generate_nested(input, search, checks, &inds, &ctors, &recnames, &recursors) {
+            Err(error) if search.replay(&error, checks.diverged) => Ok(None),
+            result => result.map(Some),
+        },
+    )?;
+    let (generated, recursive, reflexive, nested, result, index_levels) = match attempt {
+        Some(generated) => generated,
+        None => {
+            drop(std::mem::take(checks));
+            input.env.rewind_package_names(names_at_entry);
+            input.t.rewind(base);
+            input.refresh_context(false);
+            crate::limits::Budget::from(crate::limits::Limits::declaring()).check_cancel()?;
+            *checks = input.take_package_store();
+            generate_nested(input, search, checks, &inds, &ctors, &recnames, &recursors)?
+        }
+    };
     match recursors {
         BlockRecords::Export(recs) => {
             if inds.iter().any(|i| i.recursive != recursive || i.reflexive != reflexive) {
@@ -2507,7 +2586,7 @@ impl Nested {
     /// rank; all-ordinary blocks are already ordered by `group_order`.
     #[cold]
     #[inline(never)]
-    fn check_zero_rank(&self, input: &mut Input, result: Level) -> Result<()> {
+    fn check_zero_rank(&self, input: &mut Input, result: Level, diverged: &mut bool) -> Result<()> {
         if input.t.positive(result) {
             return Ok(());
         }
@@ -2531,14 +2610,14 @@ impl Nested {
         // The template run may only write to `input.t` (rewound below) and stores it owns.
         let names_before = input.env.names().len();
         let t_cp = input.t.checkpoint();
-        let res = self.check_zero_rank_inner(input);
+        let res = self.check_zero_rank_inner(input, diverged);
         input.t.rewind(t_cp);
         debug_assert_eq!(input.env.names().len(), names_before);
         res
     }
     #[cold]
     #[inline(never)]
-    fn check_zero_rank_inner(&self, input: &mut Input) -> Result<()> {
+    fn check_zero_rank_inner(&self, input: &mut Input, diverged: &mut bool) -> Result<()> {
         let ngroups = self.groups.len();
         let mut group_of: FxHashMap<Name, usize> = FxHashMap::default();
         for g in 0..ngroups {
@@ -2578,7 +2657,7 @@ impl Nested {
             let family = if k_nested == 0 {
                 self.zero_rank_ordinary_family(input, k_np, &k_all, &g_auxs)?
             } else {
-                self.zero_rank_nested_family(input, k_np, &k_all, &g_auxs, &us, &p_args, &mut target_map)?
+                self.zero_rank_nested_family(input, diverged, k_np, &k_all, &g_auxs, &us, &p_args, &mut target_map)?
             };
             // R3 & R4: find matched head mentions and record unmatched auxiliary mentions as constraints.
             zero_rank_scan_family(&input.t, self.np, g, &family, &target_map, &group_of, &mut edges)?;
@@ -2614,6 +2693,7 @@ impl Nested {
     fn zero_rank_nested_family(
         &self,
         input: &mut Input,
+        diverged: &mut bool,
         k_np: usize,
         k_all: &[Name],
         g_auxs: &[Name],
@@ -2656,7 +2736,10 @@ impl Nested {
             });
         }
         let mut tmpl_checks = Store::default();
-        let mut tmpl = Nested::new_template(input, self.config, &mut tmpl_checks, &k_inds, &k_ctors, k_all.to_vec())?;
+        let template = Nested::new_template(input, self.config, &mut tmpl_checks, &k_inds, &k_ctors, k_all.to_vec());
+        // The template owns its values, but its search is part of this package.
+        *diverged |= tmpl_checks.diverged;
+        let mut tmpl = template?;
         tmpl.replace_ctors(input)?;
         // R2: instantiate each template auxiliary at G's levels and parameters and look it up.
         let mut found_pairs: Vec<(Name, Name)> = Vec::with_capacity(tmpl.mapping.len());
@@ -3811,8 +3894,10 @@ fn generate_nested(
     // The declarations are saved while the auxiliary block is generated and restored once its recursors are; on an
     // error they stay as generation left them, as the error reports.
     let (recursive, reflexive, result, index_levels, restored) =
-        input.with_saved_decls(|input| generate_auxiliary(input, config, checks, &nested, inds, ctors, &auxrecnames, &recmap))?;
-    nested.check_zero_rank(input, result)?;
+        input.with_saved_decls(Result::is_ok, |input| {
+            generate_auxiliary(input, config, checks, &nested, inds, ctors, &auxrecnames, &recmap)
+        })?;
+    nested.check_zero_rank(input, result, &mut checks.diverged)?;
     // Check the original constructors, including their nested parameters,
     // with only the group's formers declared, so they cannot mention the
     // group's constructors or recursors.

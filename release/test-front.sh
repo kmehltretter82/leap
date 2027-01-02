@@ -36,7 +36,7 @@ if [ "$os" = Darwin ]; then
 else
   export PATH=/usr/local/bin:/usr/bin:/bin
 fi
-unset LEAP_HOME ELAN_HOME LEAP_GITHUB_TOKEN
+unset LEAP_HOME ELAN_HOME ELAN_TOOLCHAIN LEAP_GITHUB_TOKEN
 mkdir -p "$site/release" "$site/download" "$HOME"
 cp "$here/../install.sh" "$site/"
 
@@ -65,8 +65,11 @@ root=$(cd "$(dirname "$0")/.." && pwd -P)
 echo "$name ${root##*/} $*"
 STUB
   chmod 755 "$root/bin/leap"
-  cp "$root/bin/leap" "$root/bin/lean"
-  cp "$root/bin/leap" "$root/bin/lake"
+  cp "$here/commands.txt" "$root/commands.txt"
+  while IFS= read -r command; do
+    case $command in ''|'#'*|leap) continue ;; esac
+    cp "$root/bin/leap" "$root/bin/$command"
+  done < "$here/commands.txt"
   cp "$launch" "$root/bin/leap-launch"
   printf 'debug info for %s\n' "$name" > "$dir/$name.debug"
   if [ "$tag" = 4.35-0.7 ]; then
@@ -111,8 +114,11 @@ root=$(cd "$(dirname "$0")/.." && pwd -P)
 echo "$name ${root##*/} $*"
 STUB
   chmod 755 "$root/bin/leap"
-  cp "$root/bin/leap" "$root/bin/lean"
-  cp "$root/bin/leap" "$root/bin/lake"
+  cp "$here/commands.txt" "$root/commands.txt"
+  while IFS= read -r command; do
+    case $command in ''|'#'*|leap) continue ;; esac
+    cp "$root/bin/leap" "$root/bin/$command"
+  done < "$here/commands.txt"
   cp "$launch" "$root/bin/leap-launch"
   COPYFILE_DISABLE=1 tar -C "$tmp/build" -czf "$dir/$name.tar.gz" "$name"
   (cd "$dir" && sha256_sum "$name.tar.gz" > SHA256SUMS)
@@ -123,6 +129,26 @@ STUB
 stub_multi "$active_series-0.6" "$active_series.0" "$active"
 stub v0.1.5 4.35.0
 stub 4.35-0.6 4.35.0
+# A login zsh reads both profiles. Each also needs to work on its own.
+(
+  export HOME="$tmp/Example Home" SHELL=/bin/zsh
+  export LEAP_HOME="$HOME/Leap's [1]"
+  mkdir -p "$HOME"
+  touch "$HOME/.zprofile" "$HOME/.zshrc"
+  # Leave a previous installer's line alone.
+  printf '\n# leap\nexport PATH="%s/bin:$PATH"\n' "$LEAP_HOME" > "$HOME/.profile"
+  cp "$HOME/.profile" "$tmp/previous"
+  sh "$site/install.sh" 4.35-0.6 > /dev/null
+  sh "$site/install.sh" 4.35-0.6 > /dev/null
+  cmp "$tmp/previous" "$HOME/.profile"
+  shell=sh
+  if [ "$os" = Darwin ]; then shell=/bin/zsh; fi
+  profiles() { "$shell" -fc 'for file; do . "$HOME/$file"; done; printf "%s" "$PATH"' sh "$@"; }
+  expect "$(profiles .zprofile)" "$LEAP_HOME/bin:$PATH" ".zprofile alone"
+  expect "$(profiles .zshrc)" "$LEAP_HOME/bin:$PATH" ".zshrc alone"
+  expect "$(profiles .zprofile .zshrc)" "$LEAP_HOME/bin:$PATH" "both zsh profiles"
+  expect "$(PATH="$PATH:$LEAP_HOME/bin" profiles .zshrc)" "$PATH:$LEAP_HOME/bin" "inherited PATH"
+)
 bash "$here/test-install-commit.sh" "$site/install.sh" 4.35-0.6 "$active_series-0.6"
 project p35 4.35.0
 project p_base "$active_series.0"
@@ -147,14 +173,18 @@ else
 fi
 [ ! -e "$HOME/.leap/releases" ] && [ -x "$HOME/.leap/toolchains/4.35.0/v0.1.5/bin/leap" ] || fail "releases/ did not move"
 expect "$(readlink "$HOME/.leap/current")" toolchains/4.35.0/4.35-0.6 "current after the update"
-for command in leap lean lake; do
+while IFS= read -r command; do
+  case $command in ''|'#'*) continue ;; esac
   expect "$(readlink "$HOME/.leap/front/bin/$command")" ../../bin/leap "front/bin/$command"
-done
+  expect "$(cd "$tmp/p35" && "$HOME/.leap/front/bin/$command" --probe)" "$command 4.35-0.6 --probe" "$command in a Lean 4.35.0 project"
+done < "$here/commands.txt"
 
 # Each project runs its Lean version's newest release, under the name the front is run as.
 expect "$(cd "$tmp/p35" && "$leap" build X)" "leap 4.35-0.6 build X" "leap in a Lean 4.35.0 project"
 expect "$(cd "$tmp/p35/sub" && "$HOME/.leap/front/bin/lake" serve)" "lake 4.35-0.6 serve" "lake below a Lean 4.35.0 project"
 expect "$(cd "$tmp/p35" && "$HOME/.leap/front/bin/lean" --version)" "lean 4.35-0.6 --version" "lean in a Lean 4.35.0 project"
+expect "$(cd "$tmp/p35" && "$HOME/.leap/front/bin/leanchecker" --fresh Foo)" "leanchecker 4.35-0.6 --fresh Foo" "leanchecker in a Lean 4.35.0 project"
+expect "$(cd "$tmp/p35" && "$HOME/.leap/front/bin/leanchecker" -d ignored Foo)" "leanchecker 4.35-0.6 -d ignored Foo" "leanchecker ignores -d"
 expect "$(cd "$tmp" && "$leap" -d p35 build)" "leap 4.35-0.6 -d p35 build" "leap -d"
 expect "$(cd "$tmp" && "$leap" -q --dir=p35/sub build)" "leap 4.35-0.6 -q --dir=p35/sub build" "leap --dir="
 expect "$(cd "$tmp" && "$leap" --version)" "leap 4.35-0.6 --version" "leap outside a project"
@@ -172,9 +202,40 @@ if [ "$active" != "$active_series.0" ]; then
   expect "$(readlink "$HOME/.leap/toolchains/$active_series.0/$active_series-0.6")" "../$active/$active_series-0.6" "older patch symlink after reinstall"
 fi
 
+# A path in lean-toolchain names no Lean version. Both fronts must run current, never the release in the checkout.
+project p_path 4.35.0/../../../../p_path
+cp -R "$HOME/.leap/toolchains/4.35.0/4.35-0.6" "$tmp/p_path/4.35-0.99"
+for command in leap lake; do
+  out=$(cd "$tmp" && "$HOME/.leap/front/bin/$command" -d p_path check)
+  expect "$out" "$command $active_series-0.6 -d p_path check" "$command ignoring a path in lean-toolchain"
+done
+
 # A Lean version leap has no release for: refused with the ones it has.
 if out=$(cd "$tmp/p30" && "$leap" build 2>&1); then fail "Lean 4.30.0 was not refused: $out"; fi
 case $out in *"leap has no release for Lean 4.30.0: it supports Lean 4.35.0, "*"$active"*) ;; *) fail "refusal: $out" ;; esac
+
+# The version that ELAN_TOOLCHAIN names comes before the directory's, also when leap has none for that; one that leap has no release for, or that
+# is no version, leaves the directory's.
+named() { (cd "$tmp/$2" && ELAN_TOOLCHAIN=$1 "$HOME/.leap/front/bin/lean" --run X 2> /dev/null); }
+expect "$(named "leanprover/lean4:v$active" p30)" "lean $active_series-0.6 --run X" "ELAN_TOOLCHAIN over an unsupported lean-toolchain"
+expect "$(named leanprover/lean4:v4.35.0 p_active)" "lean 4.35-0.6 --run X" "ELAN_TOOLCHAIN over another lean-toolchain"
+for same in 4.35.0 v4.35.0 4.35.0-leap leanprover/lean4:v4.35.0-leap; do expect "$(named "$same" p_active)" "lean 4.35-0.6 --run X" "ELAN_TOOLCHAIN=$same"; done
+for other in leanprover/lean4:v4.30.0 leap ''; do expect "$(named "$other" p35)" "lean 4.35-0.6 --run X" "ELAN_TOOLCHAIN=$other"; done
+if out=$(named leanprover/lean4:v4.30.0 p30); then fail "Lean 4.30.0 was not refused: $out"; fi
+(
+  # Not installed yet: on its first use, as a lean-toolchain's.
+  export HOME=$tmp/named
+  mkdir "$HOME"
+  sh "$site/install.sh" "$active_series-0.6" > /dev/null
+  # A release that can't be had is no reason to run the directory's version.
+  for file in "download/4.35-0.6/SHA256SUMS" release/versions.txt; do
+    mv "$site/$file" "$site/$file.good"
+    if out=$(named leanprover/lean4:v4.35.0 p_active); then fail "a failed install of ELAN_TOOLCHAIN's Lean 4.35.0 was ignored: $out"; fi
+    expect "$out" "" "a failed install of ELAN_TOOLCHAIN's Lean 4.35.0"
+    mv "$site/$file.good" "$site/$file"
+  done
+  expect "$(named leanprover/lean4:v4.35.0 p30)" "lean 4.35-0.6 --run X" "first use of ELAN_TOOLCHAIN's Lean 4.35.0"
+)
 
 # `leap update` updates each installed Lean version; `--prune` keeps the newest of each and current.
 stub 4.35-0.7 4.35.0

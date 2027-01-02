@@ -787,6 +787,30 @@ impl<H: Host> ImportedFunctions<H> {
     }
 
     #[inline(always)]
+    fn quick_has_decl(&self, id: usize) -> bool {
+        match &self.storage {
+            ImportedStorage::Eager(fns) => fns[id].head.is_some(),
+            ImportedStorage::Mapped { src, .. } => src.has_decl_at(id),
+        }
+    }
+
+    #[inline(always)]
+    fn quick_decl_location(&self, id: usize) -> Option<(usize, u32)> {
+        match &self.storage {
+            ImportedStorage::Eager(_) => None,
+            ImportedStorage::Mapped { src, .. } => src.decl_location_at(id),
+        }
+    }
+
+    #[inline(always)]
+    fn imported_images(&self) -> Option<&crate::images::Images> {
+        match &self.storage {
+            ImportedStorage::Eager(_) => None,
+            ImportedStorage::Mapped { src, .. } => Some(src.images()),
+        }
+    }
+
+    #[inline(always)]
     fn quick_decl_addr(&self, id: usize) -> Option<usize> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(Head::source_addr),
@@ -1044,12 +1068,28 @@ impl<H: Host> Functions<H> {
         }
     }
 
+    /// Underlying imported images when functions are backed by a mapped directory.
+    #[inline(always)]
+    pub(crate) fn imported_images(&self) -> Option<&crate::images::Images> {
+        self.imported.imported_images()
+    }
+
+    /// `(module_idx, decl_offset)` of an unchanged mapped imported function without mapping deferred `Section::Ir`.
+    #[inline(always)]
+    pub fn quick_decl_location(&self, id: usize) -> Option<(usize, u32)> {
+        if id < self.imported.len() && !self.is_changed(id) {
+            self.imported.quick_decl_location(id)
+        } else {
+            None
+        }
+    }
+
     #[inline(always)]
     pub fn has_head(&self, id: usize) -> bool {
         let n = self.imported.len();
         if id < n {
             if !self.is_changed(id) {
-                self.imported.quick_decl_addr(id).is_some()
+                self.imported.quick_has_decl(id)
             } else {
                 self.changed[&(id as u32)].head.is_some()
             }
@@ -1347,6 +1387,12 @@ pub trait Host: Sized {
     /// [`Host::task_context`] gave it when it was created). The next runs on the stack whose highest address is
     /// `stack_top` (`None`: the thread's own).
     fn switch_task(_: &mut Rt<Self>, _out: &mut crate::tasks::HostState, _into: &mut crate::tasks::HostState, _finished: bool, _stack_top: Option<usize>) {}
+    /// Where a suspended or queued task whose state is `state` can go on now.
+    fn task_place(_: &Rt<Self>, _state: &crate::tasks::HostState) -> crate::tasks::Place { crate::tasks::Place::Anywhere }
+    /// The scope that the running task works for, unless it goes on in any.
+    fn task_scope(_: &Rt<Self>) -> Option<u64> { None }
+    /// Where what works for scope `scope` can go on now.
+    fn scope_place(_: &Rt<Self>, _scope: u64) -> crate::tasks::Place { crate::tasks::Place::Anywhere }
     /// The IR of function `f`, which the runtime does not have, added with [`Rt::add_decl`]: whether it was.
     fn resolve(_: &mut Rt<Self>, _f: u32) -> R<bool> {
         Ok(false)
@@ -1936,18 +1982,16 @@ impl<H: Host> Rt<H> {
             let filtered: FxHashMap<String, u32> = self
                 .export_symbols
                 .iter()
-                .filter(|&(_, &id)| self.fns.quick_decl_addr(id as usize).is_some())
+                .filter(|&(_, &id)| self.fns.has_head(id as usize))
                 .map(|(sym, &id)| (sym.clone(), id))
                 .collect();
             self.export_symbols = std::sync::Arc::new(filtered);
         }
         self.reduced_original.retain(|&k, &mut v| {
-            self.fns.quick_decl_addr(k as usize).is_some()
-                && self.fns.quick_decl_addr(v as usize).is_some()
+            self.fns.has_head(k as usize) && self.fns.has_head(v as usize)
         });
         self.exported_original.retain(|&k, &mut v| {
-            self.fns.quick_decl_addr(k as usize).is_some()
-                && self.fns.quick_decl_addr(v as usize).is_some()
+            self.fns.has_head(k as usize) && self.fns.has_head(v as usize)
         });
     }
 
@@ -2782,8 +2826,8 @@ impl<H: Host> Rt<H> {
     /// Reset any cached `Entry::Ir` whose declaration address lies in one of `ranges` (sorted by `begin`)
     /// and now has native code in a loaded image, so functions interpreted before a library loads upgrade
     /// on their next call while functions without native code keep `Entry::Ir`.
-    pub(crate) fn reset_ir_entries_in_ranges(&mut self, ranges: &[(usize, usize)]) {
-        if ranges.is_empty() {
+    pub(crate) fn reset_ir_entries_in_ranges(&mut self, ranges: &[(usize, usize)], modules: &[usize]) {
+        if ranges.is_empty() && modules.is_empty() {
             return;
         }
         let len = self.entry.len;
@@ -2799,7 +2843,14 @@ impl<H: Host> Rt<H> {
                 if id >= len {
                     break;
                 }
-                if let Some(addr) = self.fns.quick_decl_addr(id) {
+                if !modules.is_empty()
+                    && let Some((mod_idx, _)) = self.fns.quick_decl_location(id)
+                    && modules.binary_search(&mod_idx).is_ok()
+                {
+                    to_reset.push(id);
+                    continue;
+                }
+                if !ranges.is_empty() && let Some(addr) = self.fns.quick_decl_addr(id) {
                     let i = ranges.partition_point(|&(_, end)| end <= addr);
                     if i < ranges.len() && addr >= ranges[i].0 {
                         to_reset.push(id);
@@ -2954,7 +3005,7 @@ impl<H: Host> Rt<H> {
             let passed: Vec<u64> = head.params.iter().zip(args).filter(|(p, _)| !matches!(p.ty, Ty::Erased)).map(|(_, &a)| a).collect();
             (passed, head.ret)
         };
-        let current = crate::capi::Current::enter(self as *mut Self as *mut (), apply_from_c::<H>, call_export_from_c::<H>);
+        let current = crate::capi::Current::enter(self as *mut Self as *mut (), dispatch_from_c::<H>);
         // SAFETY: `p` was resolved from `@[extern]` via `dlsym` and `passed` matches its non-erased word arguments.
         let r = unsafe { crate::capi::call_c(p, &passed) };
         current.leave()?;
@@ -3388,6 +3439,13 @@ impl<H: Host> Rt<H> {
     }
 
     fn inline_body_of(&mut self, g: u32) -> Option<Code> {
+        // A callee with native code runs faster called than interpreted inline; check before decoding
+        // a lazy mapped chunk so deferred IR sections stay unmapped for native callees.
+        if self.fns.quick_is_pure_ir(g as usize) == Some(true)
+            && (self.fns.quick_native(g as usize).is_some() || self.has_image_native(g))
+        {
+            return None;
+        }
         let fun = &self.fns[g as usize];
         // A callee with native code runs faster called than interpreted inline.
         if !matches!(fun.kind, Kind::Ir) || core_builtin(fun.name()).is_some() || fun.native.is_some() || self.has_image_native(g) {
@@ -3619,6 +3677,13 @@ impl<H: Host> Rt<H> {
 
     fn call_checked(&mut self, f: u32, args: &[u64]) -> R<u64> {
         if let Some(p) = &mut self.profile { p.call(&self.frames); }
+        if !self.trace
+            && !args.is_empty()
+            && self.fns.quick_is_pure_ir(f as usize) == Some(true)
+            && let Some(n) = self.resolve_slot_native(f)
+        {
+            return self.call_native(n, args);
+        }
         let fun = &self.fns[f as usize];
         if let Some((p, own)) = fun.kind.as_prim() {
             if self.trace {
@@ -5192,7 +5257,7 @@ impl<H: Host> Rt<H> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     struct TestHost;
@@ -5544,7 +5609,7 @@ mod tests {
         ORDER.with(|order| assert_eq!(*order.borrow(), [4, 1, 3, 2, 0]));
     }
 
-    static TASK_UV_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static TASK_UV_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn background_result_starts_before_the_runtime_waits() {
@@ -5604,6 +5669,22 @@ mod tests {
         while crate::prims::uv::run_once(&mut rt).unwrap() {}
     }
 
+    /// Has `waits` told once this thread waits: only a wait dispatches the event that does.
+    fn tell_when_waiting(waits: std::sync::mpsc::Sender<()>) {
+        use crate::prims::uv::UvHandle;
+        thread_local! {
+            static WAITS: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
+        }
+        extern "C" fn tell(handle: *mut leap_sys::uv::uv_handle_t) {
+            UvHandle::of_callback(handle).close();
+            let waits = WAITS.with(|w| w.borrow_mut().take());
+            // The other thread can have given up.
+            let _ = waits.map(|waits| waits.send(()));
+        }
+        WAITS.with(|w| *w.borrow_mut() = Some(waits));
+        assert_eq!(UvHandle::timer().unwrap().timer_start(tell, 0, 0), 0);
+    }
+
     #[test]
     fn pending_promise_tasks_cross_runtimes() {
         use std::sync::mpsc::channel;
@@ -5614,17 +5695,17 @@ mod tests {
         let promise = crate::tasks::new_promise(&mut owner);
         // SAFETY: pending promise task carries no thread-local host handles and is marked shared by `PublishedObj::new`.
         let task = unsafe { PublishedObj::new(promise.borrow().task().to_owned()) };
-        let (ready, waiting) = channel();
+        let (waits, waiting) = channel();
         let worker = std::thread::spawn(move || {
             let mut foreign = Rt::new(TestHost);
-            ready.send(()).unwrap();
             let task = task.into_obj();
+            tell_when_waiting(waits);
             let result = obj_word((crate::tasks::io_wait().imp)(&mut foreign, &[0, task.into_raw() as u64, 0]).unwrap());
             assert_eq!(result.borrow().field(0).unbox(), 41);
             drop(result);
+            while crate::prims::uv::run_once(&mut foreign).unwrap() {}
         });
-        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
-        std::thread::sleep(Duration::from_millis(20));
+        waiting.recv_timeout(Duration::from_secs(10)).unwrap();
         crate::tasks::resolve(&mut owner, promise.borrow(), Obj::scalar(41)).unwrap();
         worker.join().unwrap();
 
@@ -5632,16 +5713,19 @@ mod tests {
         let task = promise.borrow().task().to_owned();
         // SAFETY: promise carries no thread-local host handles and is marked shared by `PublishedObj::new`.
         let promise = unsafe { PublishedObj::new(promise) };
+        let (waits, waiting) = channel();
         let worker = std::thread::spawn(move || {
             let mut foreign = Rt::new(TestHost);
             let promise = promise.into_obj();
-            std::thread::sleep(Duration::from_millis(20));
+            waiting.recv_timeout(Duration::from_secs(10)).unwrap();
             crate::tasks::resolve(&mut foreign, promise.borrow(), Obj::scalar(42)).unwrap();
         });
+        tell_when_waiting(waits);
         let result = obj_word((crate::tasks::io_wait().imp)(&mut owner, &[0, task.into_raw() as u64, 0]).unwrap());
         assert_eq!(result.borrow().field(0).unbox(), 42);
         drop(result);
         worker.join().unwrap();
+        while crate::prims::uv::run_once(&mut owner).unwrap() {}
     }
 
     #[test]
@@ -8579,7 +8663,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             let dummy = Obj::ctor(0, [], 0).persist();
             let begin = dummy.addr();
-            let mk_img = || vec![crate::prepared::PreparedImage { name: "Mod".into(), begin, size: 64, hash: [7u8; 32] }];
+            let mk_img = || vec![crate::prepared::PreparedImage { name: "Mod".into(), begin, size: 64, hash: [7u8; 32], module_idx: None }];
 
             let build_prog = |rt: &mut Rt<TestHost>, id_name: &str, f_name_str: &str, hi_var: u32| -> (u32, Prog) {
                 let id_n = Obj::<crate::views::Name>::of_str(id_name).persist();
@@ -9017,34 +9101,54 @@ mod tests {
         drop(arg3);
     }
 
-}
+    #[test]
+    fn overridden_native_function_runs_override_instead_of_native_body() {
+        extern "C" fn native_stub(_ctx: *mut crate::native::NativeCtx, _direct: *const (), _args: *const u64) -> u64 {
+            bx(11) as u64
+        }
+        fn override_prim(_: &mut Rt<TestHost>, _: &[u64]) -> R<u64> {
+            Ok(bx(22) as u64)
+        }
+        let mut rt = Rt::new(TestHost);
+        rt.native = Some(crate::native::State::new::<TestHost>());
+        let f = ir(&mut rt, "native_then_overridden", 1, vec![Op::ValRet { v: bx(1) as u64 }], vec![]);
+        let native = crate::native::NativeFn::for_test(native_stub);
+        rt.set_native(f, native, true);
+        assert_eq!(rt.call(f, &[bx(0) as u64]).unwrap(), bx(11) as u64);
 
-/// `lean_apply_n` from C code that this runtime called ([`Rt::call_foreign`]): `c` and `args` owned.
-///
-/// # Safety
-/// `rt` must point to the active `Rt<H>`, and `c` and every element of `args` must be owned Lean values.
-unsafe fn apply_from_c<H: Host>(rt: *mut (), c: O, args: &[O]) -> R<O> {
-    // SAFETY: caller guarantees `rt`, `c`, and `args` satisfy the C ABI ownership contract; `O` and `u64` share layout.
-    unsafe {
-        let words = std::slice::from_raw_parts(args.as_ptr() as *const u64, args.len());
-        (*(rt as *mut Rt<H>)).apply_words(Obj::from_word(c as u64), words).map(Obj::into_raw)
+        // Overriding the slot's kind and resetting its fast entry leaves `fun.native` set; `call_checked`
+        // must dispatch through the new kind instead of the stale compiled body.
+        rt.fns[f as usize].kind = Kind::prim(override_prim, Own::Borrow);
+        rt.reset_entry(f);
+        assert_eq!(rt.call(f, &[bx(0) as u64]).unwrap(), bx(22) as u64);
     }
+
 }
 
-/// Call, for C code, the declaration named by `name` (`native::encode_name`'s bytes): an `@[export]` one, whose C
-/// definition passes the C caller's arguments as the declaration's parameters take them.
+/// Single entry point for C code calling back into the active [`Rt<H>`] (`lean_apply_*`, `leap_call_export`, and
+/// runtime-dependent `lean.h` functions such as tasks, thunks, `ST.Ref`, and `dbg_*`).
 ///
 /// # Safety
-/// `rt` must point to the active `Rt<H>`, `name` must point to an encoded name buffer, and `args` must match the target's ABI.
-unsafe fn call_export_from_c<H: Host>(rt: *mut (), name: *const u8, args: &[u64]) -> R<u64> {
-    // SAFETY: caller guarantees `rt` points to the active `Rt<H>`.
-    let rt = unsafe { &mut *(rt as *mut Rt<H>) };
-    // SAFETY: the caller's: C code passes the encoding of a name.
-    let bytes = unsafe { crate::native::encoded_at(name) };
-    let Some(f) = rt.find_encoded(bytes) else {
-        let what = crate::name::to_string(crate::native::decode_name(bytes));
-        return trap(format!("C code called {what}, an `@[export]` declaration of no module this process imported"));
-    };
-    rt.call(f, args)
+/// `rt` must point to the active `Rt<H>`, and any raw pointers inside `req` must satisfy the C ABI contract.
+pub(crate) unsafe fn dispatch_from_c<H: Host>(rt: *mut (), req: crate::capi::HostReq<'_>) -> R<u64> {
+    // SAFETY: caller guarantees `rt` points to the active `Rt<H>` and `req` pointers are valid per C ABI.
+    unsafe {
+        let rt = &mut *(rt as *mut Rt<H>);
+        match req {
+            crate::capi::HostReq::Apply(c, args) => {
+                let words = std::slice::from_raw_parts(args.as_ptr() as *const u64, args.len());
+                rt.apply_words(Obj::from_word(c as u64), words).map(|o| o.into_raw() as u64)
+            }
+            crate::capi::HostReq::Export(name, args) => {
+                let bytes = crate::native::encoded_at(name);
+                let Some(f) = rt.find_encoded(bytes) else {
+                    let what = crate::name::to_string(crate::native::decode_name(bytes));
+                    return trap(format!("C code called {what}, an `@[export]` declaration of no module this process imported"));
+                };
+                rt.call(f, args)
+            }
+            crate::capi::HostReq::Op(op) => crate::capi_impl::run_rt_op(rt, op),
+        }
+    }
 }
 

@@ -17,7 +17,7 @@ concurrent host layer (`LeapRefinement.Host.Concurrent`) to `Leap.Statement.kern
    so concurrent out-of-return-order `checkpoint` draws on distinct inputs remain sound), drop
    persistence (`input_absent_after_drop`, `meaningAt_frozen_after_drop`), framing across
    `HostFrameBetween`, and `OwnsActiveCheckpoint ↔ inp.transaction = some cp.owner`.
-3. Per-step `StepGraph` simulation for `newInput` and the 8 pure `Implementation.lift` arms
+3. Per-step `StepGraph` simulation for `newInput` and the 9 pure `Implementation.lift` arms
    (builders, all 11 `InspectOp`s, both `ViewCallOp`s, memory release); the effectful arms are
    simulated directly on `σ.replay`.
 The concurrent bridge over the derived kernel cores is `Layered.Host.Refinement`; the end assembly
@@ -715,7 +715,7 @@ theorem retainedFrame_input_absent {ev : CallEvent} {w : ArmWitness ev.call}
     exact ⟨by simp only [hin x, hne, ↓reduceIte, hx], by rw [hn]; exact Nat.le_succ _⟩
   | mkStrName | whnfUnder | inferUnder | defEqUnder =>
     obtain ⟨⟨inp, inp'⟩, _⟩ := w; obtain ⟨hin, hf⟩ := h; exact frameUpdateInput_absent hin hf hx
-  | mkNumName | level | node | flush | viewOp | releaseCheckingMemory | takeRelease =>
+  | mkNumName | level | node | appendNode | flush | viewOp | releaseCheckingMemory | takeRelease =>
     obtain ⟨inp, inp'⟩ := w; obtain ⟨hin, hf⟩ := h; exact frameUpdateInput_absent hin hf hx
   | inspect => obtain ⟨hin, hf⟩ := h; exact frameUpdateInput_absent hin hf hx
   | declare =>
@@ -1107,51 +1107,51 @@ theorem input_level_univNamesIn {s s' : parse.Input}
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall)
     exact ⟨trivial, htl, rfl⟩
 
-theorem input_node_nodeNamesIn {s s' : parse.Input}
-    {nd : expr_ast.Node} {res : U32} (hp : DenotationArenasOK s)
-    (hcall : parse.Input.node s nd = Result.ok (res, s')) :
-    NodeNamesIn (arenaLen s.env.names) nd ∧
-    term.Terms.node s.t nd = Result.ok (res, s'.t) ∧
-    s' = { s with t := s'.t } := by
-  have hnamed : ∀ (nm : U32) (n1 : expr_ast.Node),
-      (do
-        let i ← lift (UScalar.cast .Usize nm)
-        let i1 ← parse.Input.name_count s
-        massert (i < i1)
-        let (i2, t) ← term.Terms.node s.t n1
-        Result.ok (i2, { s with t })) = Result.ok (res, s') →
-      nm.val < arenaLen s.env.names ∧ term.Terms.node s.t n1 = Result.ok (res, s'.t) ∧
-      s' = { s with t := s'.t } := by
-    intro nm n1 h
+private theorem checked_node_names {s : parse.Input} {nd : expr_ast.Node}
+    (hp : DenotationArenasOK s) (h : parse.Input.check_node_name s nd = Result.ok ()) :
+    NodeNamesIn (arenaLen s.env.names) nd := by
+  unfold parse.Input.check_node_name at h
+  cases nd <;> try trivial
+  all_goals
     simp only [lift, bind_ok] at h
     obtain ⟨cnt, hcnt, h⟩ := bind_eq_ok h
-    obtain ⟨_, hassert, h⟩ := bind_eq_ok h
-    obtain ⟨⟨i, t'⟩, htn, h⟩ := bind_eq_ok h
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     unfold parse.Input.name_count env.Environment.impl.names at hcnt
     simp only [bind_ok] at hcnt
     have hlen : cnt.val = arenaLen s.env.names := arena_len_of_bounded hp.keys.tables.1.bounded hcnt
-    have hlt : nm.val < cnt.val := by
-      unfold massert at hassert
-      split at hassert
-      · rename_i hlt; simpa [U32.cast_Usize_val_eq] using hlt
-      · simp at hassert
-    exact ⟨hlen ▸ hlt, htn, rfl⟩
+    unfold massert at h
+    split at h
+    · rename_i hlt
+      simpa [NodeNamesIn, U32.cast_Usize_val_eq, hlen] using hlt
+    · simp at h
+
+theorem input_node_nodeNamesIn {s s' : parse.Input}
+    {nd : expr_ast.Node} {res : U32} (hp : DenotationArenasOK s)
+    (hcall : parse.Input.node s nd = Result.ok (res, s')) :
+    NodeNamesIn (arenaLen s.env.names) nd ∧ s' = { s with t := s'.t } ∧
+    ∃ hints, Layered.Terms.NodeWrite s.t nd res s'.t hints ∧
+      ∀ str, nd = .Str str → hints = true := by
   unfold parse.Input.node at hcall
-  cases nd with
-  | Const nm us =>
-    simp only [bind_ok] at hcall
-    exact hnamed nm (.Const nm us) hcall
-  | Proj nm idx a =>
-    simp only [bind_ok] at hcall
-    exact hnamed nm (.Proj nm idx a) hcall
-  | Bound _ | Free _ | «Sort» _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Nat _ | Str _ =>
-    obtain ⟨x, hx, hcall⟩ := bind_eq_ok hcall
-    obtain ⟨⟨i, t'⟩, htn, hx⟩ := bind_eq_ok hx
-    cases Result.ok_injective hx
-    simp only at hcall
+  obtain ⟨⟨⟩, guard, hcall⟩ := bind_eq_ok hcall
+  obtain ⟨⟨_, _⟩, write, hcall⟩ := bind_eq_ok hcall
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall)
+  exact ⟨checked_node_names hp guard, rfl, true, Layered.Terms.node_write write, fun _ _ => rfl⟩
+
+theorem input_append_nodeNamesIn {s s' : parse.Input}
+    {nd : expr_ast.Node} {res : U32} (hp : DenotationArenasOK s)
+    (hcall : parse.Input.append_node s nd = Result.ok (res, s')) :
+    NodeNamesIn (arenaLen s.env.names) nd ∧ s' = { s with t := s'.t } ∧
+    ∃ hints, Layered.Terms.NodeWrite s.t nd res s'.t hints ∧
+      ∀ str, nd = .Str str → hints = true := by
+  unfold parse.Input.append_node at hcall
+  obtain ⟨⟨⟩, guard, hcall⟩ := bind_eq_ok hcall
+  refine ⟨checked_node_names hp guard, ?_⟩
+  split at hcall
+  · obtain ⟨⟨_, _⟩, write, hcall⟩ := bind_eq_ok hcall
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall)
-    exact ⟨trivial, htn, rfl⟩
+    exact ⟨rfl, true, Layered.Terms.node_write write, fun _ _ => rfl⟩
+  · obtain ⟨⟨_, _⟩, write, hcall⟩ := bind_eq_ok hcall
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall)
+    exact ⟨rfl, false, Layered.Terms.append_write write, by grind⟩
 
 private theorem level_fits_children {u : level_ast.Univ} {len : Usize}
     (h : verified_level_store.fits u len = Result.ok true) :
@@ -1270,45 +1270,32 @@ theorem terms_node_builder_agrees {s s' : parse.Input}
     {nd : expr_ast.Node} {res : U32}
     (hp : DenotationArenasOK s) (hext : ArenasExtend s s')
     (hnd : NodeNamesIn (arenaLen s.env.names) nd)
-    (hn : term.Terms.node s.t nd = Result.ok (res, s'.t)) :
+    {hints : Bool} (hn : Layered.Terms.NodeWrite s.t nd res s'.t hints) :
     ∃ t, (meaningOfInput s).readNode nd = some t ∧ (meaningOfInput s').term res = some t := by
-  obtain ⟨-, -, -, ⟨old, hcell, hsame⟩⟩ := Layered.Terms.terms_node_store_ok hp.terms.store hn
+  obtain ⟨_, _, _, _, ⟨old, hcell, hsame⟩, _⟩ := hn.store hp.terms.store
   have hbounds : Layered.Terms.NodeLevelsOK (fun l => l.val < arenaLen s.t.u.levels) nd ∧
       match nd with
       | .App a b | .Lam a b | .Pi a b => a.val < termLen s.t.scope ∧ b.val < termLen s.t.scope
       | .Let a v b => a.val < termLen s.t.scope ∧ v.val < termLen s.t.scope ∧ b.val < termLen s.t.scope
       | .Proj _ _ a => a.val < termLen s.t.scope
       | _ => True := by
-    unfold term.Terms.node at hn
-    obtain ⟨⟨o, sc⟩, hc, hn⟩ := bind_eq_ok hn
-    obtain ⟨i', hi', hn⟩ := bind_eq_ok hn
-    cases o with
-    | none => simp [core.option.Option.expect, Result.ofOption] at hi'
-    | some j =>
-      unfold scope_backend.Storage.construct at hc
-      obtain ⟨llen, hllen, hc⟩ := bind_eq_ok hc
-      obtain ⟨bl, hbl, hc⟩ := bind_eq_ok hc
-      split at hc
-      · rename_i hblt
-        obtain ⟨leaf, -, hnode⟩ := bind_eq_ok hc
-        have hlv : Layered.Terms.NodeLevelsOK (fun l => l.val < arenaLen s.t.u.levels) nd := by
-          have := Layered.Terms.levels_before_true (hblt ▸ hbl)
-          rwa [arena_len_of_bounded hp.terms.levels.mem.bounded hllen] at this
-        refine ⟨hlv, ?_⟩
-        unfold scope_backend.Storage.node at hnode
-        cases nd with
-        | Free _ => trivial
-        | Bound _ | «Sort» _ | Const _ _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ | Nat _ | Str _ =>
-          obtain ⟨tlen, htlen, hnode⟩ := bind_eq_ok hnode
-          obtain ⟨bc, hbc, hnode⟩ := bind_eq_ok hnode
-          split at hnode
-          · rename_i hbct
-            have hcb := children_before_true (hbct ▸ hbc)
-            have htlenEq : tlen.val = termLen s.t.scope :=
-              arena_len_of_bounded hp.terms.store.terms.store.packed.bounded htlen
-            rw [← htlenEq]; exact hcb
-          · cases Result.ok_injective hnode
-      · cases Result.ok_injective hc
+    obtain ⟨_, _, _, hllen, hbl, _, hnode⟩ := hn
+    have hlv := Layered.Terms.levels_before_true hbl
+    rw [arena_len_of_bounded hp.terms.levels.mem.bounded hllen] at hlv
+    refine ⟨hlv, ?_⟩
+    unfold scope_backend.Storage.node at hnode
+    cases nd with
+    | Free _ => trivial
+    | Bound _ | «Sort» _ | Const _ _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ | Nat _ | Str _ =>
+      obtain ⟨tlen, htlen, hnode⟩ := bind_eq_ok hnode
+      obtain ⟨bc, hbc, hnode⟩ := bind_eq_ok hnode
+      split at hnode
+      · rename_i hbct
+        have hcb := children_before_true (hbct ▸ hbc)
+        have htlenEq : tlen.val = termLen s.t.scope :=
+          arena_len_of_bounded hp.terms.store.terms.store.packed.bounded htlen
+        rw [← htlenEq]; exact hcb
+      · cases Result.ok_injective hnode
   obtain ⟨hlv, hch⟩ := hbounds
   cases nd <;> cases old <;> simp only [NodeSame] at hsame
   · subst hsame
@@ -1379,7 +1366,7 @@ private theorem stepSimPost_of_builder {c : Call} {st pre post : HostState}
     {iid : InputId} {inp inp' : parse.Input}
     (htarget : (⟨c, ret⟩ : Event).input = iid)
     (hnotrb : ¬ (⟨c, ret⟩ : Event).IsOkRollback)
-    (hcall : match c with | .mkStrName .. | .mkNumName .. | .level .. | .node .. => True | _ => False)
+    (hcall : match c with | .mkStrName .. | .mkNumName .. | .level .. | .node .. | .appendNode .. => True | _ => False)
     (hframe : HostFrameBetween st obs pre) (hms : MeaningMatchesState st msPre)
     (hsimPre : HostSim pre k g tids ownerOf ctr)
     (hinp : pre.inputs iid = some inp) (hf : FrameUpdateInput pre post iid inp')
@@ -1406,7 +1393,7 @@ private theorem stepSimPost_of_builder {c : Call} {st pre post : HostState}
     rw [htarget] at hne
     exact stepMeaningPost_other_of_frame hframe hms hf hne.symm
   cases c with
-  | mkStrName _ _ _ | mkNumName _ _ _ | level _ _ | node _ _ =>
+  | mkStrName _ _ _ | mkNumName _ _ _ | level _ _ | node _ _ | appendNode _ _ =>
     refine ⟨k, g, tids, ownerOf, ctr, hsimPost, fun _ => Nat.le_refl _, fun _ _ => rfl, fun _ _ => rfl,
       fun i j => by unfold ModelEventSim; split <;> exact ⟨rfl, rfl⟩,
       ⟨hbuilt, trivial, hkept, hother, trivial, trivial⟩, fun _ => rfl, fun _ _ => rfl⟩
@@ -1416,7 +1403,7 @@ theorem stepGraph_sim_builders {st : HostState} {ev : CallEvent}
     {msPre : InputId → HandleInterp} {k : InputId → Model.K} {g : InputId → RepGhost}
     {tids : InputId → List TokenId} {ownerOf : Nat → U64} {ctr : InputId → Nat}
     (hcall : match ev.call with
-      | .mkStrName .. | .mkNumName .. | .level .. | .node .. => True
+      | .mkStrName .. | .mkNumName .. | .level .. | .node .. | .appendNode .. => True
       | _ => False)
     (hsim : HostSim st k g tids ownerOf ctr) (hms : MeaningMatchesState st msPre)
     (hstep : StepGraph st ev) :
@@ -1547,8 +1534,8 @@ theorem stepGraph_sim_builders {st : HostState} {ev : CallEvent}
       split at hlive
       · exact hlive.2.2.1
       · exact hlive.2.2.1.core
-    obtain ⟨hnd, htn, hshape⟩ := input_node_nodeNamesIn ⟨hp.keys, hp.terms, hp.termNames⟩ hop
-    obtain ⟨hpf', hext, -, -, -⟩ := rep_phys_node hp hnd hop
+    obtain ⟨hnd, hshape, _, htn, _⟩ := input_node_nodeNamesIn ⟨hp.keys, hp.terms, hp.termNames⟩ hop
+    obtain ⟨hpf', hext, -, -, -⟩ := rep_phys_node hp hnd htn hshape
     have hrep := rep_after_term_builder (k := k iid) (g := g iid) (ctr := ctr iid)
       (s := inp) (t' := inp'.t) (by rw [← hshape]; exact hpf') (by rw [← hshape]; exact hext)
     have hlive' : if (k iid).failed then RepFailed inp' (k iid) (g iid) (ctr iid)
@@ -1558,6 +1545,33 @@ theorem stepGraph_sim_builders {st : HostState} {ev : CallEvent}
       | true => simp only [hfk, ↓reduceIte] at hlive ⊢; exact hrep.1 hlive
       | false => simp only [hfk, Bool.false_eq_true, ↓reduceIte] at hlive ⊢; exact hrep.2 hlive
     have hbuilt : BuilderAgrees msPre ⟨.node iid nd, ret⟩ (stepMeaningPost msPre post) := by
+      have hpre := msPre_eq_of_pre_input hframe hms hinp
+      have hpost : stepMeaningPost msPre post iid = meaningOfInput inp' := by
+        unfold stepMeaningPost; rw [hf.1 iid]; simp
+      dsimp only [BuilderAgrees]
+      rw [hpre, hpost]
+      exact terms_node_builder_agrees ⟨hp.keys, hp.terms, hp.termNames⟩ hext hnd htn
+    exact stepSimPost_of_builder rfl (by simp [Event.IsOkRollback]) trivial hframe hms hsimPre hinp hf
+      hext hlive' hbuilt
+  | appendNode iid nd =>
+    obtain ⟨hframe, inp, inp', hinp, hop, hf⟩ := hstep
+    have hsimPre := hostSim_frame_between hsim hframe
+    have hlive := hsimPre.liveInv iid inp hinp
+    have hp : RepPhysFailed inp (g iid).rows := by
+      split at hlive
+      · exact hlive.2.2.1
+      · exact hlive.2.2.1.core
+    obtain ⟨hnd, hshape, _, htn, _⟩ := input_append_nodeNamesIn ⟨hp.keys, hp.terms, hp.termNames⟩ hop
+    obtain ⟨hpf', hext, -, -, -⟩ := rep_phys_node hp hnd htn hshape
+    have hrep := rep_after_term_builder (k := k iid) (g := g iid) (ctr := ctr iid)
+      (s := inp) (t' := inp'.t) (by rw [← hshape]; exact hpf') (by rw [← hshape]; exact hext)
+    have hlive' : if (k iid).failed then RepFailed inp' (k iid) (g iid) (ctr iid)
+                  else Rep inp' (k iid) (g iid) (ctr iid) := by
+      rw [hshape]
+      cases hfk : (k iid).failed with
+      | true => simp only [hfk, ↓reduceIte] at hlive ⊢; exact hrep.1 hlive
+      | false => simp only [hfk, Bool.false_eq_true, ↓reduceIte] at hlive ⊢; exact hrep.2 hlive
+    have hbuilt : BuilderAgrees msPre ⟨.appendNode iid nd, ret⟩ (stepMeaningPost msPre post) := by
       have hpre := msPre_eq_of_pre_input hframe hms hinp
       have hpost : stepMeaningPost msPre post iid = meaningOfInput inp' := by
         unfold stepMeaningPost; rw [hf.1 iid]; simp
@@ -1835,22 +1849,22 @@ theorem stepGraph_sim_memory {st : HostState} {ev : CallEvent}
     exact ⟨trivial, trivial, fun _ _ => meaning_le_refl _, fun _ _ => rfl, trivial, trivial⟩
   | _ => exact hcall.elim
 
-/-- Single-step `StepGraph` simulation assembling the 8 pure `Implementation.lift` arms
-(`strName`, `numName`, `level`, `node`, `inspect`, `viewOp`, `releaseMem`, `takeRelease`). The
+/-- Single-step `StepGraph` simulation assembling the 9 pure `Implementation.lift` arms
+(`strName`, `numName`, `level`, `node`, `appendNode`, `inspect`, `viewOp`, `releaseMem`, `takeRelease`). The
 effectful arms (`newInput`, `declare`, `flush`, `checkpoint`, `commitCp`, `rollbackCp`, queries)
 are simulated directly on `σ.replay`. -/
 theorem stepGraph_sim {st : HostState} {ev : CallEvent}
     {msPre : InputId → HandleInterp} {k : InputId → Model.K} {g : InputId → RepGhost}
     {tids : InputId → List TokenId} {ownerOf : Nat → U64} {ctr : InputId → Nat}
     (hpure : match ev.call with
-      | .mkStrName .. | .mkNumName .. | .level .. | .node ..
+      | .mkStrName .. | .mkNumName .. | .level .. | .node .. | .appendNode ..
       | .inspect .. | .viewOp .. | .releaseCheckingMemory _ | .takeRelease _ => True
       | _ => False)
     (hsim : HostSim st k g tids ownerOf ctr) (hms : MeaningMatchesState st msPre)
     (hstep : StepGraph st ev) :
     StepSimPost st ev msPre (stepMeaningPost msPre ev.post) k g tids ownerOf ctr := by
   match hc : ev.call with
-  | .mkStrName .. | .mkNumName .. | .level .. | .node .. =>
+  | .mkStrName .. | .mkNumName .. | .level .. | .node .. | .appendNode .. =>
     exact stepGraph_sim_builders (by rw [hc]; trivial) hsim hms hstep
   | .inspect iid op =>
     exact stepGraph_sim_inspect hc hsim hms hstep

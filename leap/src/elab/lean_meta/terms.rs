@@ -22,6 +22,7 @@ pub(super) mod sharing;
 mod normalize;
 pub(super) mod transform;
 mod classify;
+mod arg_kinds;
 // Lean 4.34 has no private QuickResult or ProofOrDecidableResult. Leap runs
 // its markNestedSubsingletons visitor from the matching toolchain IR.
 mod apps;
@@ -38,6 +39,7 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     normalize::register(rt);
     transform::register(rt);
     classify::register(rt);
+    arg_kinds::register(rt);
     apps::register(rt);
 }
 
