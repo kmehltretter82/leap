@@ -74,4 +74,16 @@ theorem choose (p : Prop) [Decidable p] (x : Nat) :
   · simp [h]
   · simp [h]
 
+-- Equation generation must yield a checked theorem, including after an import.
+def predOrZero : Nat → Nat
+  | 0 => 0
+  | n + 1 => n
+
+theorem predOrZero_succ (n : Nat) : predOrZero (n + 1) = n := by
+  rw [predOrZero]
+
+open Lean in
+run_meta do
+  let some (.thmInfo _) := (← getEnv).find? ``predOrZero.eq_2
+    | throwError "expected an equation theorem for the successor case"
 end Backport

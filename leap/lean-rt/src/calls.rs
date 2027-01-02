@@ -3519,7 +3519,6 @@ pub fn native_init_order<H: Host>(rt: &mut Rt<H>, env: Ref<'_, Any>, mod_idx: Re
     rt.call_stub(584, (env, mod_idx, regular, builtin, ))
 }
 
-/// Each function's name and signature, by its index.
 /// `Leap.extraConstNames : Lean.Environment → Bool → Array Lean.Name`
 #[inline(always)]
 pub fn extra_const_names<H: Host>(rt: &mut Rt<H>, env: Obj<Any>, ir: bool) -> R<Obj<Array<Name>>> {

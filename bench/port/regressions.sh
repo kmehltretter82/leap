@@ -28,6 +28,13 @@ cat > Consumer.lean <<'LEAN'
 import Backport
 import Input
 
+open Lean in
+run_meta do
+  let some (.thmInfo _) := (← getEnv).find? ``Backport.predOrZero.eq_2
+    | throwError "expected a generated theorem after import"
+
+example (n : Nat) : Backport.predOrZero (n + 1) = n := Backport.predOrZero_succ n
+
 example : Backport.step 3 = 0 := rfl
 example : marker = 41 := rfl
 LEAN
