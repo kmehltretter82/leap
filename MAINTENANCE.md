@@ -57,6 +57,27 @@ The cache belongs to the Leap binary from the same archive pair.
 
 ## Checks on GitHub
 
+### Development
+
+`dev/lean-4.35` integrates the changes from [upstream Lean 4.36 through #1911](https://github.com/zksecurity/leap/commit/878c072c6afea01693a44687295fdbe580ed1ee6).
+It keeps the 4.35.0 source and Mathlib pins, runtime layout and generated bindings.
+The new compiled names in the module format require a fresh set of artifacts.
+The upstream kernel and its verification sources stay together at the 4.36 revision.
+The CI tests exercise that kernel on the port. They do not prove the entire port correct.
+
+Push code changes here to run **Leap development**. Each Linux runner checks the Rust
+code, generated bindings, runtime signatures and artifact formats, rebuilds the core
+libraries, runs the smoke and [proof regression tests](bench/port/Backport.lean),
+and builds the pinned Mathlib. The regression script also checks that changing an
+import invalidates a proof and restoring it makes the proof pass again. A separate
+x86-64 job runs the kernel tests. A newer push supersedes an unfinished run.
+
+Development builds use read-only repository permissions. Download the matching archives
+and failure logs from the Actions run. They expire after 14 days. The development workflow
+cannot publish to the numbered release or the rolling prerelease.
+
+### Releases
+
 Pushes to `lean-4.35` run independent Linux x86-64 and ARM64 builds, except for Markdown-only
 changes. Each checks Rust and bindings, compares Lean core with stock, tests LeapMeta and the
 smoke project, builds all of Mathlib and verifies the packaged Leap on a separate project.
