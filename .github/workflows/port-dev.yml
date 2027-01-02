@@ -32,6 +32,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      - name: Install the kernel fixture toolchain
+        run: |
+          bash bench/ci/elan.sh kernel/verification/refinement/lean-toolchain
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Prepare kernel fixtures
+        run: python3 -B kernel/tests/fixtures/generate.py
       - name: Kernel unit and integration tests
         working-directory: leap
         run: cargo test --manifest-path ../kernel/Cargo.toml --release --locked --no-fail-fast
