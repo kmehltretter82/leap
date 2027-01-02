@@ -74,7 +74,8 @@ changes. Each checks Rust and bindings, compares Lean core with stock, tests Lea
 smoke project, builds all of Mathlib and verifies the packaged Leap on a separate project.
 The first passing platform creates **leap 4.34-0.20** at the tested commit. The other platform
 adds its files when ready. Later commits with the same version keep publishing commit-named
-archives to the existing `4.34.1-builds` prerelease. The numbered tag stays fixed. This release leaves the Latest badge on the newer line.
+archives to the existing `4.34.1-builds` prerelease. The numbered tag stays fixed.
+Only numbered releases for Lean 4.33 get the **Latest** badge on this fork.
 
 On the fork's default branch, choose **Actions → Leap 4.34 for Apple Silicon → Run workflow**
 and use `main`. This builds the same release commit and adds its two downloads to the
