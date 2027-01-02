@@ -3263,9 +3263,9 @@ assert!(get(nowhere, &[]).is_none(), "had");
         let refs = DerivedRefs { set: crate::artifact::hex(&set.key), roots: vec!["B".into()], image: None, image_bytes: 0, modules: vec!["B".into()], snapshot: Some(snapshot_id.clone()) };
         write_manifest(&key, &Manifest { packs: vec![id], index, derived: vec![refs], singles: None }, &out).unwrap();
         let gate = PathBuf::from(format!("{}.gate", out.join(pack_path(&snapshot_id)).display()));
-        let server = serve(out.clone());
         let cache = root.join("cache");
-        let staged = || match download_from(&server, &key, &cache, Needed::All, Some(asked(&set_graph(), || Err("a toolchain image made".into()))), &Watch::default(), || {}).unwrap() {
+        // Each from a server of its own, as one answers a request after the other, and a gate holds up the next.
+        let staged = || match download_from(&serve(out.clone()), &key, &cache, Needed::All, Some(asked(&set_graph(), || Err("a toolchain image made".into()))), &Watch::default(), || {}).unwrap() {
             Fetched::Staged(staged) => staged,
             _ => panic!("a staged download"),
         };
