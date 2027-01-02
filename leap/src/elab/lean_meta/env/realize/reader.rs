@@ -30,7 +30,7 @@ enum Handle {
     InteractiveDiagnostics,
     Header(Name),
     Trie(lazy::Prefix),
-    ModuleData(ModuleDataSource, bool, Persistent),
+    ModuleData(ModuleDataSource, bool),
     Server(usize),
     Opaque(usize),
     Ir(usize),
@@ -571,7 +571,7 @@ impl<C: Core> Writer<'_, C> {
             K_SERVER_EXTS => Handle::Server(data),
             K_MODULE_DATA => {
                 let v = &rt.host.exts.module_data_views[data];
-                Handle::ModuleData(v.source, v.private, Persistent::of(v.root).expect("permanent module data"))
+                Handle::ModuleData(v.source, v.private)
             }
             K_CONSTS => {
                 let c = constants_ref(o);
@@ -663,8 +663,8 @@ impl Reader<'_> {
                 }
                 Handle::InteractiveDiagnostics => Obj::<lean_rt::view::StRef<Any>>::unattached(Obj::scalar(0)).erase(),
                 Handle::Header(module) => header(self.rt, *module).map_err(|Trap(t)| t)?.into_obj(),
-                Handle::ModuleData(source, private, root) => match source {
-                    ModuleDataSource::Image(i) => artifact_module_data(self.rt, *i, *private, root.get()).to_owned(),
+                Handle::ModuleData(source, private) => match source {
+                    ModuleDataSource::Image(i) => artifact_module_data(self.rt, *i, *private).to_owned(),
                     ModuleDataSource::Build(m) => build_module_data(self.rt, *m, *private).map_err(|Trap(t)| t)?.into_obj(),
                 },
                 Handle::Server(data) => Obj::external_word(K_SERVER_EXTS, *data),

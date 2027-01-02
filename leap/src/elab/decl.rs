@@ -2120,6 +2120,7 @@ impl<C: Core> Elab<C> {
             }
             let checked = HeaderCheck::new(kind, &modifiers, me.level_names.to_vec(), me.in_example);
             me.check_def_header(&header_ref, &checked, None)?;
+            me.errors_are_final();
             me.instance_header_reducibility(kind, decl_name, header, &modifiers.attrs)?;
             Ok((me.header_level_names(&scope_univs), binder_ids, bound, header, is_prop))
         })?;
