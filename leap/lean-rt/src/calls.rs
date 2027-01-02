@@ -3588,19 +3588,19 @@ pub fn native_init_order<H: Host>(rt: &mut Rt<H>, env: Ref<'_, Any>, mod_idx: Re
 /// `Leap.extraConstNames : Lean.Environment → Bool → Array Lean.Name`
 #[inline(always)]
 pub fn extra_const_names<H: Host>(rt: &mut Rt<H>, env: Obj<Any>, ir: bool) -> R<Obj<Array<Name>>> {
-    rt.call_stub(594, (env, ir, ))
+    rt.call_stub(596, (env, ir, ))
 }
 
 /// `Leap.constTrie : Array Lean.Name → Array Lean.ConstantInfo → Option (Lean.ConstTrie Lean.ConstantInfo)`
 #[inline(always)]
 pub fn const_trie<H: Host>(rt: &mut Rt<H>, names: Ref<'_, Array<Name>>, constants: Ref<'_, Array<ConstantInfo>>) -> R<Obj<Opt<ConstTrie<ConstantInfo>>>> {
-    rt.call_stub(595, (names, constants, ))
+    rt.call_stub(597, (names, constants, ))
 }
 
 /// `Leap.extraConstTrie : Array Lean.Name → Option (Lean.ConstTrie Unit)`
 #[inline(always)]
 pub fn extra_const_trie<H: Host>(rt: &mut Rt<H>, names: Ref<'_, Array<Name>>) -> R<Obj<Opt<ConstTrie<Any>>>> {
-    rt.call_stub(596, (names, ))
+    rt.call_stub(598, (names, ))
 }
 
 /// Each function's name and signature, by its index.
